@@ -12,9 +12,26 @@ export interface BrandLayerSpec {
   hexDark?: string;
 }
 
+export interface BrandGradientBlob {
+  cx: number;
+  cy: number;
+  rInner: number;
+  rOuter: number;
+  rgb: readonly [number, number, number];
+  alpha?: number;
+}
+
+export interface BrandMaskedGradientSpec {
+  clipPath: string;
+  offsetY?: number;
+  baseHex: string;
+  blobs: readonly BrandGradientBlob[];
+}
+
 export interface BrandMarkSpec {
   viewBox: number;
   layers: readonly BrandLayerSpec[];
+  maskedGradient?: BrandMaskedGradientSpec;
 }
 
 export const BRAND_MARKS: Record<string, BrandMarkSpec> = {
@@ -88,14 +105,26 @@ export const BRAND_MARKS: Record<string, BrandMarkSpec> = {
     ],
   },
   antigravity: {
-    viewBox: 24,
-    layers: [
-      {
-        path: "M12 2c.35 3.85 1.85 6.45 4.2 8.2C18.55 11.95 20.15 12 22 12c-1.85 0-3.45.05-5.8 1.8C13.85 15.55 12.35 18.15 12 22c-.35-3.85-1.85-6.45-4.2-8.2C5.45 12.05 3.85 12 2 12c1.85 0 3.45-.05 5.8-1.8C10.15 8.45 11.65 5.85 12 2z",
-        fillRule: "nonzero",
-        mode: "fill",
-        tone: "brand-gemini",
-      },
-    ],
+    viewBox: 16,
+    layers: [],
+    maskedGradient: {
+      clipPath:
+        "M14.0777 13.984C14.945 14.6345 16.2458 14.2008 15.0533 13.0084C11.476 9.53949 12.2349 0 7.79033 0C3.34579 0 4.10461 9.53949 0.527295 13.0084C-0.773543 14.3092 0.635692 14.6345 1.50293 13.984C4.86344 11.7076 4.64663 7.69664 7.79033 7.69664C10.934 7.69664 10.7172 11.7076 14.0777 13.984Z",
+      offsetY: 0.5,
+      baseHex: "#3186FF",
+      // Layered Gaussian-soft radial blobs matching the official Antigravity SVG mesh in paint order.
+      blobs: [
+        { cx: 4.3, cy: -2.7, rInner: 1.5, rOuter: 6.4, rgb: [255, 228, 50], alpha: 1.0 },
+        { cx: 15.3, cy: 3.1, rInner: 2.2, rOuter: 10.8, rgb: [252, 65, 61], alpha: 0.96 },
+        { cx: -0.9, cy: 4.3, rInner: 2.8, rOuter: 10.6, rgb: [0, 185, 92], alpha: 0.95 },
+        { cx: -0.5, cy: 5.5, rInner: 2.0, rOuter: 9.2, rgb: [0, 185, 92], alpha: 0.92 },
+        { cx: 11.5, cy: 16.0, rInner: 2.4, rOuter: 10.4, rgb: [49, 134, 255], alpha: 0.95 },
+        { cx: 7.7, cy: -3.2, rInner: 2.4, rOuter: 9.8, rgb: [251, 188, 4], alpha: 0.96 },
+        { cx: 7.8, cy: 13.8, rInner: 3.0, rOuter: 10.8, rgb: [49, 134, 255], alpha: 0.96 },
+        { cx: 14.9, cy: 7.5, rInner: 1.0, rOuter: 6.6, rgb: [116, 155, 255], alpha: 0.78 },
+        { cx: 14.6, cy: 1.8, rInner: 2.2, rOuter: 8.8, rgb: [252, 65, 61], alpha: 0.94 },
+        { cx: 1.8, cy: 2.1, rInner: 1.0, rOuter: 5.8, rgb: [255, 238, 72], alpha: 0.85 },
+      ],
+    },
   },
 };

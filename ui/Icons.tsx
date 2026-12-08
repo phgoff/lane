@@ -1,6 +1,6 @@
 // Authentic Hugeicons Free (@hugeicons/core-free-icons@4.4.0) 24x24 vector renderer
 import { Canvas, type CanvasRenderingContext2D, colorScheme, Path2D, token } from "nsh";
-import { BRAND_MARKS } from "./brand-icons-data";
+import { BRAND_MARKS, type BrandMaskedGradientSpec } from "./brand-icons-data";
 import {
   HUGEICONS_DATA,
   type HugeIconPrimitive,
@@ -164,6 +164,31 @@ function resolveBrandLayerColor(
   return token(tone);
 }
 
+function drawMaskedBrandGradient(
+  cx: CanvasRenderingContext2D,
+  vb: number,
+  gradSpec: BrandMaskedGradientSpec,
+): void {
+  cx.save();
+  if (gradSpec.offsetY) cx.translate(0, gradSpec.offsetY);
+  const clip = new Path2D(gradSpec.clipPath);
+  cx.clip(clip);
+  cx.fillStyle = gradSpec.baseHex;
+  cx.fillRect(-2, -2, vb + 4, vb + 4);
+  for (const blob of gradSpec.blobs) {
+    const [r, g, b] = blob.rgb;
+    const a = blob.alpha ?? 1;
+    const grad = cx.createRadialGradient(blob.cx, blob.cy, blob.rInner, blob.cx, blob.cy, blob.rOuter);
+    grad.addColorStop(0, `rgba(${r},${g},${b},${a})`);
+    grad.addColorStop(0.4, `rgba(${r},${g},${b},${(a * 0.82).toFixed(3)})`);
+    grad.addColorStop(0.72, `rgba(${r},${g},${b},${(a * 0.34).toFixed(3)})`);
+    grad.addColorStop(1, `rgba(${r},${g},${b},0)`);
+    cx.fillStyle = grad;
+    cx.fillRect(blob.cx - blob.rOuter, blob.cy - blob.rOuter, blob.rOuter * 2, blob.rOuter * 2);
+  }
+  cx.restore();
+}
+
 export function HarnessIcon(props: {
   harness: string;
   size?: number;
@@ -187,6 +212,11 @@ export function HarnessIcon(props: {
             const isDark = scheme === "dark";
             const vb = spec().viewBox;
             cx.scale(size.width / vb, size.height / vb);
+
+            const mg = spec().maskedGradient;
+            if (mg) {
+              drawMaskedBrandGradient(cx, vb, mg);
+            }
 
             for (const layer of spec().layers) {
               const color = resolveBrandLayerColor(layer, isDark, Boolean(props.inverted));
