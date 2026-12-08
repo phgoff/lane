@@ -12,7 +12,7 @@ import {
   selectPreviewFrame, setCanvasTool, setPreviewFrameStates, toggleDeviceChrome, type PreviewTransition,
 } from "../store";
 import { frameThumbnailUrl, latestFrameThumbnailUrl, snapshotRevisionForPreview } from "../store/index";
-import { raceThumbnailUrl, SNAPSHOT_TILE_MIN_HEIGHT, type ViewportCamera } from "../store/snapshots";
+import { raceThumbnailUrl, type ViewportCamera } from "../store/snapshots";
 import type { DesignFrame } from "../types";
 import { HarnessIcon, UiButton, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
 import { chromeOffsets } from "../ui/device-catalog";
@@ -28,6 +28,7 @@ import { formatCandidateDisplay, isRaceBlinded } from "./race-format";
 import { syncFrameWebViewConfig } from "./workspace-camera";
 
 const STAGE_PAD = 28;
+const TALL_PREVIEW_MIN_HEIGHT = 1600;
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 16.0;
 const ZOOM_STOPS = [0.1, 0.15, 0.25, 0.33, 0.5, 0.67, 0.75, 0.85, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0, 16.0];
@@ -68,7 +69,7 @@ const TRANSITION_SPECS: Record<EffTransition, (w: number, h: number) => Transiti
 
 const clampAxis = (v: number, max: number) => (max <= 0 ? 0 : Math.max(-max, Math.min(max, v)));
 const defaultZoomMode = (f: Pick<DesignFrame, "width" | "height"> | null): ZoomMode =>
-  f && f.height > SNAPSHOT_TILE_MIN_HEIGHT && f.height > f.width * 1.4 ? "fit-width" : "fit";
+  f && f.height > TALL_PREVIEW_MIN_HEIGHT && f.height > f.width * 1.4 ? "fit-width" : "fit";
 const clampPreviewZoom = (scale: number, fit = MIN_ZOOM) =>
   Number.isFinite(scale) ? Math.max(Math.min(MIN_ZOOM, Math.max(0.02, fit * 0.5)), Math.min(MAX_ZOOM, scale)) : 1;
 
@@ -242,7 +243,8 @@ function createPreviewCamera(isVisible: () => boolean, activeFrame: () => Design
     if (!g || st.width <= 0 || st.height <= 0 || mode === "fit") return { x: 0, y: 0 };
     const prevY = computePanBounds(g.outerW, g.outerH, live.scale, st, "fit-width").maxY;
     const nextY = computePanBounds(g.outerW, g.outerH, resolveScale(g, mode, custom), st, "fit-width").maxY;
-    return mode === "fit-width" || (prevY === 0 && nextY > 0) ? { x: 0, y: nextY } : { x: live.panX, y: live.panY };
+    const atTop = prevY === 0 || Math.abs(live.panY - prevY) <= 1;
+    return mode === "fit-width" || (atTop && nextY > 0) ? { x: 0, y: nextY } : { x: live.panX, y: live.panY };
   };
 
   const setFit = () => { panTool.set(false); apply("fit", live.customZoom, 0, 0, true); };

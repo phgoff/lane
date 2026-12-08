@@ -374,7 +374,7 @@ export function RaceBoard(props: {
             <UiIconButton
               icon="X"
               size={12}
-              accessibilityLabel="Close"
+              accessibilityLabel="Close Race Board"
               tooltip="Close"
               onPress={closeRaceBoard}
               class="size-6"

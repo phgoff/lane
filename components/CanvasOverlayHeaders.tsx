@@ -143,6 +143,7 @@ function ScreenTrackedHeader(props: {
   fadeStart: number; fadeSpan: number; forceOpaque?: boolean; interactiveMinW?: number;
   drag?: { dx: AnimatedNode; dy: AnimatedNode }; cursor?: "default" | "grab" | "grabbing";
   testID?: string; wrapTestId?: boolean; accessibilityLabel?: string; class: string;
+  rebaseOnSettle?: boolean;
   renderTrailing?: () => JSX.Element; trailingFadeStart?: number; trailingReserve?: number; trailingSlotW?: number;
   leadingBoxW?: number; zIndex?: number;
   onPressDown?: (e: { pagePosition: Point; modifiers?: { platform?: boolean; shift?: boolean } }) => void;
@@ -153,17 +154,26 @@ function ScreenTrackedHeader(props: {
   const trailingSlotW = props.trailingSlotW ?? (props.trailingReserve ?? 96);
   const hasTrailing = Boolean(props.renderTrailing);
 
-  const anchor = computed(() => {
+  const anchor = computed<{ wx: number; wy: number; left: number; anchorY: number }>((prev) => {
     void props.camera.initialCameraReady();
     const o = props.camera.worldOrigin();
     const wx = props.docX - o.x, wy = props.docY - o.y;
-    const cam = untracked(() => props.camera.viewportCamera());
-    return {
-      wx,
-      wy,
-      left: Math.round(cam.panX + wx * cam.zoom),
-      anchorY: Math.round(cam.panY + wy * cam.zoom),
-    };
+    const cam = props.camera.viewportCamera();
+    const nextLeft = Math.round(cam.panX + wx * cam.zoom);
+    const nextAnchorY = Math.round(cam.panY + wy * cam.zoom);
+    const moved = !prev || prev.wx !== wx || prev.wy !== wy;
+    const prevOffscreen = Boolean(
+      prev && (
+        prev.left < -boxW ||
+        prev.left > cam.viewportW ||
+        prev.anchorY - props.yOffset < -props.height ||
+        prev.anchorY - props.yOffset > cam.viewportH
+      ),
+    );
+    const left = moved || props.rebaseOnSettle || prevOffscreen ? nextLeft : prev.left;
+    const anchorY = moved || props.rebaseOnSettle || prevOffscreen ? nextAnchorY : prev.anchorY;
+    if (prev && prev.wx === wx && prev.wy === wy && prev.left === left && prev.anchorY === anchorY) return prev;
+    return { wx, wy, left, anchorY };
   });
   const transform = computed(() => {
     const p = anchor();
@@ -177,17 +187,26 @@ function ScreenTrackedHeader(props: {
     props.forceOpaque ? 1 : makeZoomOpacity(props.camera.zoomAnim, props.docW, props.fadeStart, props.fadeSpan),
   );
 
-  const rightAnchor = computed(() => {
+  const rightAnchor = computed<{ wx: number; wy: number; left: number; anchorY: number }>((prev) => {
     void props.camera.initialCameraReady();
     const o = props.camera.worldOrigin();
     const wx = props.docX + props.docW - o.x, wy = props.docY - o.y;
-    const cam = untracked(() => props.camera.viewportCamera());
-    return {
-      wx,
-      wy,
-      left: Math.round(cam.panX + wx * cam.zoom),
-      anchorY: Math.round(cam.panY + wy * cam.zoom),
-    };
+    const cam = props.camera.viewportCamera();
+    const nextLeft = Math.round(cam.panX + wx * cam.zoom);
+    const nextAnchorY = Math.round(cam.panY + wy * cam.zoom);
+    const moved = !prev || prev.wx !== wx || prev.wy !== wy;
+    const prevOffscreen = Boolean(
+      prev && (
+        prev.left - trailingSlotW < -trailingSlotW ||
+        prev.left - trailingSlotW > cam.viewportW ||
+        prev.anchorY - props.yOffset < -props.height ||
+        prev.anchorY - props.yOffset > cam.viewportH
+      ),
+    );
+    const left = moved || props.rebaseOnSettle || prevOffscreen ? nextLeft : prev.left;
+    const anchorY = moved || props.rebaseOnSettle || prevOffscreen ? nextAnchorY : prev.anchorY;
+    if (prev && prev.wx === wx && prev.wy === wy && prev.left === left && prev.anchorY === anchorY) return prev;
+    return { wx, wy, left, anchorY };
   });
   const rightTransform = computed(() => {
     const p = rightAnchor();
@@ -333,7 +352,8 @@ export function FrameMeasureGuideLayer(props: { guides: () => FrameMeasureGuide[
 
 export function CanvasOverlayHeaders(props: {
   slug: string; camera: WorkspaceCamera; pointer: CanvasPointerController;
-  isTurnBusy: () => boolean; isRustReady: () => boolean; currentTool: () => string;
+  isTurnBusy: () => boolean; isRustReady: () => boolean; nativeFrameTitles?: () => boolean;
+  currentTool: () => string;
   isSpaceHeld: () => boolean; activeAgentLabel: () => string;
   visibleHeaderFrames: () => DesignFrame[]; visibleHeaderReferences: () => CanvasReference[];
   visibleCanvasRaceLayouts: () => CanvasRaceLayout[]; totalRaceCount: () => number;
@@ -470,11 +490,13 @@ export function CanvasOverlayHeaders(props: {
           const work = () => props.workingFrameIdSet().has(f().id);
           const drag = () => props.pointer.draggedFrameIdSet().has(f().id);
           const ren = () => props.renamingFrameId() === f().id;
+          const nativeTitle = () => Boolean(props.nativeFrameTitles?.()) && !ren() && !drag();
           const off = () => chromeOffsets(f(), isDeviceChromeEnabled());
           return (
             <ScreenTrackedHeader
               camera={props.camera} docX={f().x} docY={f().y} docW={f().width + off().padLeft + off().padRight}
               yOffset={FRAME_HEADER_HEIGHT} height={FRAME_HEADER_HEIGHT} fadeStart={20} fadeSpan={20} forceOpaque={ren()} interactiveMinW={28}
+              rebaseOnSettle={nativeTitle()}
               drag={drag() ? dragAnim : undefined} cursor={drag() ? "grabbing" : "default"}
               testID={`frame-header-${f().id}`} accessibilityLabel={`Frame ${f().title}`}
               class="px-0.5"
@@ -497,7 +519,10 @@ export function CanvasOverlayHeaders(props: {
                       </If>
                       <Text
                         testID={`frame-title-${f().id}`}
-                        style={{ maxWidth: Math.max(24, leadingW() - (props.isTurnBusy() ? 18 : 4)) }}
+                        style={{
+                          maxWidth: Math.max(24, leadingW() - (props.isTurnBusy() ? 18 : 4)),
+                          opacity: nativeTitle() ? 0.001 : 1,
+                        }}
                         class={`min-w-0 shrink overflow-hidden ${CTRL} line-clamp-1`}
                         classList={{ "text-accent": work() || (sel() && !hasSelectedLayer(f().id)), "text-muted-foreground": !work() && (!sel() || hasSelectedLayer(f().id)) }}
                       >

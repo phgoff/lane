@@ -494,7 +494,7 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
   };
 
   const isDoublePick = (id: string, x: number, y: number, now: number) =>
-    lastClick?.kind === "pick" && lastClick.id === id && now - lastClick.ts < 380 && Math.hypot(x - lastClick.x, y - lastClick.y) < 10;
+    lastClick?.kind === "pick" && lastClick.id === id && now - lastClick.ts < 500 && Math.hypot(x - lastClick.x, y - lastClick.y) < 10;
   const handleInlineEditPressDown = (frame: DesignFrame, x: number, y: number, now: number) => {
     const activeEl = pickedElements()[0];
     if (activeEl && isPointInsidePickedRect(x, y, activeEl, 4)) {

@@ -280,7 +280,7 @@ function addProjectSnapshotKeys(slug: string, keys: readonly string[]): void {
 }
 
 const STARTUP_REFRESH_DELAYS_MS = [120, 400, 1000] as const;
-const POST_CAPTURE_POLL_DELAYS_MS = [70, 110, 160, 240, 360, 550, 850, 1300, 2000, 3200, 5000] as const;
+const POST_CAPTURE_POLL_DELAYS_MS = [40, 80, 120, 180, 250, 350, 500, 800, 1400, 2500, 4000] as const;
 const startupRefreshTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
 const prefetchedUrls = new Set<string>();
 
@@ -591,7 +591,7 @@ type SnapshotCapture =
     };
 
 const GESTURE_DEFER_MS = 350;
-const COLD_BATCH_DELAY_MS = 16;
+const COLD_BATCH_DELAY_MS = 0;
 const FOLLOWUP_DRAIN_DELAY_MS = 80;
 const MAX_ASYNC_DISPATCH_PER_DRAIN = 8;
 const priorityCaptures = new Map<string, SnapshotCapture>();

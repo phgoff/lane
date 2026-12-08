@@ -566,6 +566,9 @@ impl DesignCore {
         if let Ok(mut slot) = FRAME_SERVER_ORIGIN.write() {
             *slot = Some(origin.clone());
         }
+        // Lazily warm one offscreen WKWebView XPC host while the user browses Projects
+        // so first cold project open skips macOS WebKit process cold-boot (~400ms saved).
+        snapshots::prewarm_capture_host();
         Ok(origin)
     }
 

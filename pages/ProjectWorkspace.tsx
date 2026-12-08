@@ -113,7 +113,12 @@ function selectVisibleHeaderFrames(
     if (large && !isFrameInPaddedViewport(f, cam, 0.25)) continue;
     passive.push(f);
   }
-  if (passive.length <= MAX_PASSIVE_HEADERS) return [...priority, ...passive];
+  if (passive.length <= MAX_PASSIVE_HEADERS) {
+    const keepIds = new Set<string>();
+    for (const f of priority) keepIds.add(f.id);
+    for (const f of passive) keepIds.add(f.id);
+    return frames.filter((f) => keepIds.has(f.id));
+  }
   const vpCx = cam.viewportW * 0.5;
   const vpCy = cam.viewportH * 0.5;
   const scored = passive.map((f) => ({
@@ -1078,7 +1083,13 @@ export function ProjectWorkspace(props: { slug: string }) {
                   workingFrameIdSet={workingFrameIdSet}
                   draggedFrameIdSet={pointer.draggedFrameIdSet}
                   draggedRaceId={() => { const v = pointer.visual(); return v.kind === "race-drag" ? v.raceId : null; }}
+                  renamingFrameId={renamingFrameId}
+                  isTurnBusy={isTurnBusy}
                 />
+              </If>
+
+              <If when={useMetalCanvas()}>
+                <View testID={stage.vectorStageId} class="absolute inset-0 pointer-events-none" style={{ pointerEvents: "none" }} />
               </If>
 
               <View
@@ -1123,10 +1134,13 @@ export function ProjectWorkspace(props: { slug: string }) {
                 </Each>
               </View>
 
-              <View testID={stage.vectorStageId} class="absolute inset-0 pointer-events-none" style={{ pointerEvents: "none" }} />
+              <If when={!useMetalCanvas()}>
+                <View testID={stage.vectorStageId} class="absolute inset-0 pointer-events-none" style={{ pointerEvents: "none" }} />
+              </If>
 
               <CanvasOverlayHeaders
                 slug={props.slug} camera={camera} pointer={pointer} isTurnBusy={isTurnBusy} isRustReady={isRustReady}
+                nativeFrameTitles={() => useMetalCanvas() && currentCanvasTool() !== "play"}
                 currentTool={currentCanvasTool} isSpaceHeld={isSpaceHeld} activeAgentLabel={activeAgentLabel}
                 visibleHeaderFrames={visibleHeaderFrames} visibleHeaderReferences={visibleHeaderReferences}
                 visibleCanvasRaceLayouts={stage.visibleCanvasRaceLayouts} totalRaceCount={() => canvasRaceLayouts().length}

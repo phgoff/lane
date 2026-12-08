@@ -22,6 +22,7 @@ const WORLD_PAD = 120;
 const STAGE_CROSS_THRESHOLDS = [0.86, 0.999] as const;
 const GIANT_AREA = 2_500_000;
 const MEDIUM_AREA = 1_200_000;
+const MEDIUM_MIXED_TOTAL_AREA = 3_200_000;
 
 export const GIANT_INTERACTIVE_ZOOM = 0.45;
 export const PIXEL_CRISP_ON_ZOOM = 3.0;
@@ -63,9 +64,22 @@ export function shouldUsePixelCrisp(zoom: number, previous = false): boolean {
 export function effectiveLiveFrameLimit(frames: ReadonlyArray<Pick<DesignFrame, "width" | "height">>, baseLimit = 4): number {
   const safeBase = Math.max(1, Math.floor(baseLimit));
   let maxArea = 0;
-  for (const f of frames) maxArea = Math.max(maxArea, Math.max(0, f.width) * Math.max(0, f.height));
+  let totalArea = 0;
+  for (const f of frames) {
+    const area = Math.max(0, f.width) * Math.max(0, f.height);
+    maxArea = Math.max(maxArea, area);
+    totalArea += area;
+  }
   if (maxArea >= GIANT_AREA) return 1;
-  return maxArea >= MEDIUM_AREA ? Math.min(safeBase, 2) : safeBase;
+  if (maxArea >= MEDIUM_AREA) {
+    // Allow small mixed desktop+mobile pages (e.g. 1 desktop + 1 web + 1 phone <= 3.2 MP total)
+    // to keep all frames live so mobile frames aren't starved of layers or pick overlays.
+    if (frames.length > 1 && frames.length <= safeBase && totalArea <= MEDIUM_MIXED_TOTAL_AREA) {
+      return frames.length;
+    }
+    return Math.min(safeBase, 2);
+  }
+  return safeBase;
 }
 
 function rankByViewportDistance<T extends CanvasExtraBox>(items: ReadonlyArray<T>, cam: ViewportCamera, limit?: number): T[] {

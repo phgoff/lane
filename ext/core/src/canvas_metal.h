@@ -116,6 +116,7 @@ void dl_metal_canvas_destroy(void *view);
 // Coordination helpers for DLCanvasPerfProbe & DLVectorStage
 void *dl_metal_canvas_active_view(void);
 void dl_metal_canvas_invalidate_active_key(const char *snapshot_key_utf8);
+void dl_metal_canvas_notify_active_key(const char *snapshot_key_utf8);
 void dl_metal_canvas_reset_perf_window(void *view);
 void dl_metal_canvas_set_presents_with_transaction(void *view, bool enabled);
 

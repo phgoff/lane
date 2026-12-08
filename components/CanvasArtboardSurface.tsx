@@ -3,8 +3,8 @@ import {
   View, WebView, type PixelSize, type Point, type WebViewRef,
 } from "nsh";
 import {
-  canvasSelectionRevision, copiedFramePresentations, deletePickedElement, framePreviewUrl,
-  handleWebViewBridgeMessage, hasSelectedLayer, isDeviceChromeEnabled,
+  activeFrameId, canvasSelectionRevision, copiedFramePresentations, deletePickedElement, framePreviewUrl,
+  handleWebViewBridgeMessage, hasSelectedLayer, isDeviceChromeEnabled, isDomInlineEditing,
   liveAgentTargetsForFrame, localFrameHtml, raceCandidatePreviewUrl, setActiveCommentId,
   setActiveFrameId, setPendingCommentPin, squadPlayerForFrame,
 } from "../store";
@@ -127,7 +127,10 @@ export function CanvasFrameArtboard(props: {
   const ready = () => !(liveUrl() || sampleHtml()) || paint.painted() === (liveUrl() ?? sampleHtml());
   const offsets = () => chromeOffsets(props.frame, isDeviceChromeEnabled());
   const metalCoversFrame = () => Boolean(props.metalBackdrop?.()) && !dragged() && !isUnpresentedCopy(props.frame);
-  const transparentSurface = () => metalCoversFrame() && !(mountWebView() && ready());
+  // Keep DeviceChromeShell outer/inner backdrops transparent whenever Metal paints them underneath
+  // so DLVectorStage (layered between Metal and canvas-world) shows through cleanly beneath iOS
+  // status bars, Dynamic Island, home indicators, comment pins, and selection rings with zero flash.
+  const transparentSurface = () => metalCoversFrame();
   let applyingDelete = false;
 
   effect(() => {
@@ -261,7 +264,11 @@ export function CanvasFrameArtboard(props: {
 
           <If when={mountWebView() && props.currentTool() === "select"}>
             <View
-              testID={`frame-pick-overlay-${props.frame.id}`}
+              testID={
+                isDomInlineEditing() && activeFrameId() === props.frame.id
+                  ? `frame-inline-edit-overlay-${props.frame.id}`
+                  : `frame-pick-overlay-${props.frame.id}`
+              }
               accessibilityLabel={liveUrl() ? `Pick element in ${props.frame.title}` : `Select ${props.frame.title}`}
               class="absolute cursor-default inset-0" style={{ zIndex: 5 }}
               onWheel={props.camera.onViewportWheel} onPinch={props.camera.onViewportPinch} onPress={() => {}}
@@ -372,7 +379,7 @@ export function CanvasRaceSectionArtboards(props: {
             Boolean(props.metalBackdrop?.()) && !dragged() && Boolean(thumb()) &&
             props.layout.race.status !== "running" && cand().status !== "running";
           const candReady = () => Boolean(url()) && loaded() === url();
-          const transparentCand = () => metalCoversCand() && !candReady();
+          const transparentCand = () => metalCoversCand();
           const running = () => cand().status === "running";
           const failed = () => cand().status === "failed";
           const elapsedText = () => formatElapsedMs(cand().elapsedMs);

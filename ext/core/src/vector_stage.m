@@ -582,6 +582,9 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
         }
         cl.cornerRadius = cr;
         cl.maskedCorners = corners;
+        if (@available(macOS 10.15, *)) {
+            cl.cornerCurve = (cr > 4.0) ? kCACornerCurveContinuous : kCACornerCurveCircular;
+        }
     });
 }
 

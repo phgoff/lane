@@ -26,7 +26,7 @@ const MAX_MIP1_WIDTH: u32 = 1440;
 const MAX_MIP1_HEIGHT: u32 = 16384;
 const MIN_MIP_SOURCE_DIM: u32 = 16;
 const MTIME_TOUCH_INTERVAL_SECS: u64 = 3600;
-const CAPTURE_WORKERS: usize = 1;
+const CAPTURE_WORKERS: usize = 3;
 const CACHE_BYTES_UNINIT: u64 = u64::MAX;
 const MAX_CACHED_MANIFESTS: usize = 64;
 const MAX_CACHED_SLUG_INDICES: usize = 128;
@@ -752,21 +752,21 @@ fn build_m1_from_tiles(key: &str, tiles: &[(usize, Vec<u8>)]) -> Option<RgbImage
 }
 
 fn save_mipmap_pyramid(cache_root: &Path, slug: &str, key: &str, m1: &RgbImage) -> Option<Vec<u8>> {
-    let m1_jpeg = encode_rgb_jpeg(m1, 86)?;
+    let m1_jpeg = encode_rgb_jpeg(m1, 90)?;
     let _ = save_snapshot(cache_root, slug, &format!("{key}-m1"), &m1_jpeg);
 
     let m2 = downsample_linear_srgb(m1, (m1.width() / 2).max(1), (m1.height() / 2).max(1));
-    if let Some(bytes) = encode_rgb_jpeg(&m2, 84) {
+    if let Some(bytes) = encode_rgb_jpeg(&m2, 88) {
         let _ = save_snapshot(cache_root, slug, &format!("{key}-m2"), &bytes);
     }
 
     let m4 = downsample_linear_srgb(&m2, (m2.width() / 2).max(1), (m2.height() / 2).max(1));
-    if let Some(bytes) = encode_rgb_jpeg(&m4, 82) {
+    if let Some(bytes) = encode_rgb_jpeg(&m4, 86) {
         let _ = save_snapshot(cache_root, slug, &format!("{key}-m4"), &bytes);
     }
 
     let m8 = downsample_linear_srgb(&m4, (m4.width() / 2).max(1), (m4.height() / 2).max(1));
-    if let Some(bytes) = encode_rgb_jpeg(&m8, 80) {
+    if let Some(bytes) = encode_rgb_jpeg(&m8, 84) {
         let _ = save_snapshot(cache_root, slug, &format!("{key}-m8"), &bytes);
     }
     Some(m1_jpeg)
@@ -1312,27 +1312,55 @@ fn enqueue_tiled_capture(job: TiledCaptureJob) -> Result<String, String> {
     capture_pool().enqueue(
         dedup_key,
         Box::new(move || {
-            if let Some((overview, tiles)) = native_ffi::capture_canvas_tiled(
+            let mut published_overview = false;
+            let verify_fresh_for_ov = job.verify_fresh.clone();
+            let cache_root_for_ov = cache_root.clone();
+            let slug_for_ov = job.slug.clone();
+            let key_for_ov = job.key.clone();
+            let rev_for_ov = job.revision.clone();
+            let mut on_overview = |ov_bytes: &[u8]| {
+                if ov_bytes.is_empty() {
+                    return;
+                }
+                let fresh = verify_fresh_for_ov.as_ref().is_none_or(|(dir, file)| {
+                    frame_server::frame_revision_in_dir(dir, file).as_deref() == Ok(&rev_for_ov)
+                });
+                if fresh && save_snapshot(&cache_root_for_ov, &slug_for_ov, &key_for_ov, ov_bytes).is_ok() {
+                    published_overview = true;
+                    native_ffi::notify_metal_key(&key_for_ov);
+                }
+            };
+            if let Some((overview, tiles)) = native_ffi::capture_canvas_tiled_with_progress(
                 &job.webview_id,
                 &job.url,
                 &job.revision,
                 &job.theme,
                 job.width,
                 job.height,
+                Some(&mut on_overview),
             ) {
                 let fresh = job.verify_fresh.as_ref().is_none_or(|(dir, file)| {
                     frame_server::frame_revision_in_dir(dir, file).as_deref() == Ok(&job.revision)
                 });
                 if fresh {
                     if !overview.is_empty() {
+                        let mut saved_any_tile = false;
                         for (tile_idx, tile_bytes) in &tiles {
                             let tile_key = format!("{}{TILE_SUFFIX}{tile_idx}", job.key);
-                            if validate_key(&tile_key).is_ok() {
-                                let _ = save_snapshot(&cache_root, &job.slug, &tile_key, tile_bytes);
+                            if validate_key(&tile_key).is_ok()
+                                && save_snapshot(&cache_root, &job.slug, &tile_key, tile_bytes).is_ok()
+                            {
+                                saved_any_tile = true;
                             }
                         }
-                        if save_snapshot(&cache_root, &job.slug, &job.key, &overview).is_ok() {
-                            native_ffi::invalidate_metal_key(&job.key);
+                        if !published_overview {
+                            if save_snapshot(&cache_root, &job.slug, &job.key, &overview).is_ok() {
+                                native_ffi::notify_metal_key(&job.key);
+                            }
+                        } else if saved_any_tile {
+                            // Non-evicting wakeup: lets Metal decode the newly landed 2x PNG strips
+                            // seamlessly over the already-painted overview with zero white flash.
+                            native_ffi::notify_metal_key(&job.key);
                         }
                         let mip_root = cache_root.clone();
                         let mip_slug = job.slug.clone();
@@ -1349,8 +1377,8 @@ fn enqueue_tiled_capture(job: TiledCaptureJob) -> Result<String, String> {
                                         if let Some(ref crisp_overview) = m1_jpeg {
                                             let _ = save_snapshot(&mip_root, &mip_slug, &mip_key, crisp_overview);
                                         }
+                                        native_ffi::invalidate_metal_key(&mip_key);
                                     }
-                                    native_ffi::invalidate_metal_key(&mip_key);
                                 } else {
                                     save_mips_from_overview(&mip_root, &mip_slug, &mip_key, &overview);
                                 }
@@ -1513,6 +1541,7 @@ mod native_ffi {
     use std::ffi::{c_char, c_void, CString};
 
     pub(super) type TiledCapture = (Vec<u8>, Vec<(usize, Vec<u8>)>);
+    pub(super) type OverviewCallback<'a> = &'a mut dyn FnMut(&[u8]);
 
     extern "C" {
         fn dl_capture_canvas_tiled(
@@ -1545,7 +1574,9 @@ mod native_ffi {
         fn dl_vector_stage_eval(stage_id: *const c_char, frame_id: *const c_char, script: *const c_char);
         fn dl_vector_stage_destroy(stage_id: *const c_char);
         fn dl_set_capture_paused(paused: bool);
+        fn dl_prewarm_capture_host();
         fn dl_metal_canvas_invalidate_active_key(snapshot_key_utf8: *const c_char);
+        fn dl_metal_canvas_notify_active_key(snapshot_key_utf8: *const c_char);
     }
 
     fn cstr(s: &str) -> Option<CString> {
@@ -1560,17 +1591,39 @@ mod native_ffi {
         w: i32,
         h: i32,
     ) -> Option<TiledCapture> {
+        capture_canvas_tiled_with_progress(id, url, rev, theme, w, h, None)
+    }
+
+    pub(super) fn capture_canvas_tiled_with_progress(
+        id: &str,
+        url: &str,
+        rev: &str,
+        theme: &str,
+        w: i32,
+        h: i32,
+        on_overview: Option<OverviewCallback<'_>>,
+    ) -> Option<TiledCapture> {
+        struct CaptureCtx<'a> {
+            out: TiledCapture,
+            on_overview: Option<OverviewCallback<'a>>,
+        }
         extern "C" fn rx(ctx: *mut c_void, idx: i32, ptr: *const u8, len: usize) {
-            let out = unsafe { &mut *ctx.cast::<TiledCapture>() };
-            let buf = unsafe { std::slice::from_raw_parts(ptr, len).to_vec() };
+            let state = unsafe { &mut *ctx.cast::<CaptureCtx<'_>>() };
+            let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
             if idx < 0 {
-                out.0 = buf;
+                if let Some(cb) = state.on_overview.as_deref_mut() {
+                    cb(slice);
+                }
+                state.out.0 = slice.to_vec();
             } else {
-                out.1.push((idx as usize, buf));
+                state.out.1.push((idx as usize, slice.to_vec()));
             }
         }
         let (id, url, rev, theme) = (cstr(id)?, cstr(url)?, cstr(rev)?, cstr(theme)?);
-        let mut out: TiledCapture = (Vec::new(), Vec::new());
+        let mut state = CaptureCtx {
+            out: (Vec::new(), Vec::new()),
+            on_overview,
+        };
         unsafe {
             dl_capture_canvas_tiled(
                 id.as_ptr(),
@@ -1580,10 +1633,10 @@ mod native_ffi {
                 w,
                 h,
                 rx,
-                (&mut out as *mut TiledCapture).cast(),
+                (&mut state as *mut CaptureCtx<'_>).cast(),
             );
         }
-        (!out.0.is_empty() || !out.1.is_empty()).then_some(out)
+        (!state.out.0.is_empty() || !state.out.1.is_empty()).then_some(state.out)
     }
 
     pub fn extract_video_frame_jpeg(video_path: &str, time_ms: f64) -> Option<Vec<u8>> {
@@ -1661,10 +1714,24 @@ mod native_ffi {
         }
     }
 
+    pub fn prewarm_capture_host() {
+        unsafe {
+            dl_prewarm_capture_host();
+        }
+    }
+
     pub fn invalidate_metal_key(key: &str) {
         if let Some(k) = cstr(key) {
             unsafe {
                 dl_metal_canvas_invalidate_active_key(k.as_ptr());
+            }
+        }
+    }
+
+    pub fn notify_metal_key(key: &str) {
+        if let Some(k) = cstr(key) {
+            unsafe {
+                dl_metal_canvas_notify_active_key(k.as_ptr());
             }
         }
     }
@@ -1673,7 +1740,19 @@ mod native_ffi {
 #[cfg(not(target_os = "macos"))]
 mod native_ffi {
     pub(super) type TiledCapture = (Vec<u8>, Vec<(usize, Vec<u8>)>);
+    pub(super) type OverviewCallback<'a> = &'a mut dyn FnMut(&[u8]);
     pub(super) fn capture_canvas_tiled(_: &str, _: &str, _: &str, _: &str, _: i32, _: i32) -> Option<TiledCapture> {
+        None
+    }
+    pub(super) fn capture_canvas_tiled_with_progress(
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: i32,
+        _: i32,
+        _: Option<OverviewCallback<'_>>,
+    ) -> Option<TiledCapture> {
         None
     }
     pub fn extract_video_frame_jpeg(_: &str, _: f64) -> Option<Vec<u8>> {
@@ -1687,12 +1766,14 @@ mod native_ffi {
     pub fn vector_stage_eval(_: &str, _: &str, _: &str) {}
     pub fn vector_stage_destroy(_: &str) {}
     pub fn set_capture_paused(_: bool) {}
+    pub fn prewarm_capture_host() {}
     pub fn invalidate_metal_key(_: &str) {}
+    pub fn notify_metal_key(_: &str) {}
 }
 
 pub use native_ffi::{
-    cursor_in_view, extract_video_frame_jpeg, invalidate_metal_key, vector_stage_destroy,
-    vector_stage_eval, vector_stage_set_camera, vector_stage_sync,
+    cursor_in_view, extract_video_frame_jpeg, invalidate_metal_key, prewarm_capture_host,
+    vector_stage_destroy, vector_stage_eval, vector_stage_set_camera, vector_stage_sync,
 };
 
 pub fn capture_frame_snapshot_png(

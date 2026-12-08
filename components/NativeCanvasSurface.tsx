@@ -4,14 +4,16 @@ import {
 } from "nsh";
 import { nativeRendererMode, nativeResolveCacheRoot } from "../bridge/core";
 import {
-  copiedFramePresentations, currentPreviewRevision, framePreviewUrl, isDeviceChromeEnabled,
+  copiedFramePresentations, currentPreviewRevision, framePreviewUrl, hasSelectedLayer,
+  isDeviceChromeEnabled,
 } from "../store";
 import {
-  resolveFrameSnapshotKeyFast, resolveRaceSnapshotKeyFast, snapshotEpochForProject,
-  snapshotRevisionForPreview,
+  frameSnapshotKeyFor, resolveFrameSnapshotKeyFast, resolveRaceSnapshotKeyFast,
+  snapshotEpochForProject, snapshotRevisionForPreview,
 } from "../store/snapshots";
 import type { DesignFrame } from "../types";
 import { chromeOffsets } from "../ui/device-catalog";
+import { FRAME_HEADER_HEIGHT } from "./canvas-frame-index";
 import { RACE_CANDIDATE_GAP, type CanvasRaceLayout } from "./canvas-vector-stage";
 import type { WorkspaceCamera } from "./workspace-camera";
 
@@ -103,6 +105,17 @@ interface MetalSceneItem {
   zOrder: number;
 }
 
+interface MetalLabelItem {
+  id: string;
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  insetX: number;
+  yOffset: number;
+  accent: boolean;
+}
+
 function appendFrameMetalItems(
   out: MetalSceneItem[],
   slug: string,
@@ -137,7 +150,10 @@ function appendFrameMetalItems(
   }
   const preview = untracked(() => framePreviewUrl(slug, frame.file));
   const rev = preview ? snapshotRevisionForPreview(preview) : null;
-  const snapshotKey = resolveFrameSnapshotKeyFast(slug, frame, rev, theme);
+  // Fall back to the deterministic expected snapshotKey on cold open / theme switch so Rust's
+  // `invalidate_metal_key` wakes Metal in 8ms the instant files land on disk (zero JS poll wait).
+  const cachedKey = resolveFrameSnapshotKeyFast(slug, frame, rev, theme);
+  const snapshotKey = cachedKey || (rev ? frameSnapshotKeyFor(frame, rev, theme) : "");
   out.push({
     id: frame.id,
     x: frame.x + off.padLeft,
@@ -203,6 +219,8 @@ export function NativeCanvasSurface(props: {
   workingFrameIdSet: () => ReadonlySet<string>;
   draggedFrameIdSet: () => ReadonlySet<string>;
   draggedRaceId?: () => string | null;
+  renamingFrameId?: () => string | null;
+  isTurnBusy?: () => boolean;
   canvasRef?: (ref: NativeComponentRef) => void;
 }) {
   const cacheRoot = resolveCacheRootOnce();
@@ -214,6 +232,8 @@ export function NativeCanvasSurface(props: {
     const working = props.workingFrameIdSet();
     const dragged = props.draggedFrameIdSet();
     const draggedRace = props.draggedRaceId?.() ?? null;
+    const renamingId = props.renamingFrameId?.() ?? null;
+    const busy = Boolean(props.isTurnBusy?.());
     const chrome = isDeviceChromeEnabled();
     const theme = colorScheme();
     void snapshotEpochForProject(props.slug);
@@ -222,13 +242,18 @@ export function NativeCanvasSurface(props: {
     const bezelBorder = token("bezel-border");
     const windowBg = token("card");
     const windowBorder = theme === "dark" ? token("border") : token("hairline");
+    const labelColor = token("muted-foreground");
+    const labelAccentColor = token("accent");
 
     const items: MetalSceneItem[] = [];
+    const labels: MetalLabelItem[] = [];
     for (let i = 0; i < frames.length; i += 1) {
       const f = frames[i];
       if (dragged.has(f.id)) continue;
       const copy = copiedFramePresentations.get(f);
       if (copy && !copy.presented()) continue;
+      const isSel = selected.has(f.id);
+      const isWork = working.has(f.id);
       appendFrameMetalItems(
         items,
         props.slug,
@@ -236,20 +261,36 @@ export function NativeCanvasSurface(props: {
         i * 2,
         chrome,
         theme,
-        selected.has(f.id),
-        working.has(f.id),
+        isSel,
+        isWork,
         bezelBg,
         bezelBorder,
         windowBg,
         windowBorder,
       );
+      if (renamingId !== f.id) {
+        const off = chromeOffsets(f, chrome);
+        labels.push({
+          id: f.id,
+          text: f.title,
+          x: f.x,
+          y: f.y,
+          w: f.width + off.padLeft + off.padRight,
+          insetX: busy ? 18 : 2,
+          yOffset: FRAME_HEADER_HEIGHT,
+          accent: isWork || (isSel && !hasSelectedLayer(f.id)),
+        });
+      }
     }
     appendRaceMetalItems(items, props.slug, races, theme, frames.length * 2 + 10, draggedRace);
     return JSON.stringify({
       slug: props.slug,
       cacheRoot,
       tileHeight: 720,
+      labelColor,
+      labelAccentColor,
       frames: items,
+      labels,
     });
   });
 

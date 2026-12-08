@@ -59,7 +59,9 @@ static NSData *dlEncodeCGImage(CGImageRef cgImage, CFStringRef utType, CGFloat q
     if (dest) {
         NSDictionary *props = CFEqual(targetType, CFSTR("public.jpeg"))
             ? @{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(quality)}
-            : nil;
+            : @{(__bridge NSString *)kCGImagePropertyPNGDictionary: @{
+                  (__bridge NSString *)kCGImagePropertyPNGCompressionFilter: @(IMAGEIO_PNG_FILTER_SUB),
+              }};
         CGImageDestinationAddImage(dest, cgImage, (__bridge CFDictionaryRef)props);
         BOOL ok = CGImageDestinationFinalize(dest);
         CFRelease(dest);
@@ -73,6 +75,27 @@ static NSData *dlEncodeCGImage(CGImageRef cgImage, CFStringRef utType, CGFloat q
     return [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 }
 
+static CGImageRef dlDownscaleOverviewIfNeeded(CGImageRef src, int cssW, int cssH) {
+    if (!src) return NULL;
+    size_t sw = CGImageGetWidth(src), sh = CGImageGetHeight(src);
+    if (sw == 0 || sh == 0) return NULL;
+    CGFloat maxW = 1440.0, maxH = 2560.0;
+    CGFloat targetScale = MIN(2.0, MIN(maxW / MAX(1.0, (CGFloat)cssW), MIN(maxH / MAX(1.0, (CGFloat)cssH), sqrt(2000000.0 / MAX(1.0, (CGFloat)cssW * (CGFloat)cssH)))));
+    size_t dstW = (size_t)MAX(1.0, round((CGFloat)cssW * targetScale));
+    size_t dstH = (size_t)MAX(1.0, round((CGFloat)cssH * targetScale));
+    if (sw <= dstW && sh <= dstH) return CGImageRetain(src);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(NULL, dstW, dstH, 8, dstW * 4, cs,
+                                             kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return CGImageRetain(src);
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, (CGFloat)dstW, (CGFloat)dstH), src);
+    CGImageRef scaled = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    return scaled ?: CGImageRetain(src);
+}
+
 @interface DLOffscreenWindow : NSWindow
 @end
 @implementation DLOffscreenWindow
@@ -82,25 +105,55 @@ static NSData *dlEncodeCGImage(CGImageRef cgImage, CFStringRef utType, CGFloat q
 @interface DLOffscreenCaptureHost : NSObject <WKNavigationDelegate>
 @property (nonatomic, strong) DLOffscreenWindow *window;
 @property (nonatomic, strong) WKWebView *webView;
+@property (nonatomic, assign) BOOL busy;
 @end
+
+static const NSUInteger DL_MAX_OFFSCREEN_HOSTS = 3;
 
 @implementation DLOffscreenCaptureHost {
     void (^_pendingFinish)(BOOL ok);
+    WKNavigation *_activeNav;
     NSUInteger _teardownGen;
 }
 
-+ (instancetype)shared {
-    static DLOffscreenCaptureHost *inst = nil;
++ (NSMutableArray<DLOffscreenCaptureHost *> *)pool {
+    static NSMutableArray<DLOffscreenCaptureHost *> *hosts = nil;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ inst = [DLOffscreenCaptureHost new]; });
-    return inst;
+    dispatch_once(&once, ^{ hosts = [NSMutableArray arrayWithCapacity:DL_MAX_OFFSCREEN_HOSTS]; });
+    return hosts;
+}
+
++ (DLOffscreenCaptureHost *)acquireHost {
+    NSMutableArray<DLOffscreenCaptureHost *> *hosts = [self pool];
+    for (DLOffscreenCaptureHost *h in hosts) {
+        if (!h.busy) {
+            h.busy = YES;
+            return h;
+        }
+    }
+    if (hosts.count < DL_MAX_OFFSCREEN_HOSTS) {
+        DLOffscreenCaptureHost *h = [DLOffscreenCaptureHost new];
+        h.busy = YES;
+        [hosts addObject:h];
+        return h;
+    }
+    return nil;
+}
+
+- (void)releaseAndScheduleIdleTeardown {
+    self.busy = NO;
+    [self scheduleIdleTeardown];
+}
+
+- (void)scheduleIdleTeardownAfter:(double)delaySec {
+    NSUInteger gen = ++_teardownGen;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if (self->_teardownGen == gen && !self.busy && self->_pendingFinish == nil) [self teardown];
+    });
 }
 
 - (void)scheduleIdleTeardown {
-    NSUInteger gen = ++_teardownGen;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (self->_teardownGen == gen && self->_pendingFinish == nil) [self teardown];
-    });
+    [self scheduleIdleTeardownAfter:4.5];
 }
 
 - (void)teardown {
@@ -126,7 +179,10 @@ static NSData *dlEncodeCGImage(CGImageRef cgImage, CFStringRef utType, CGFloat q
         win.collectionBehavior = NSWindowCollectionBehaviorIgnoresCycle | NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorStationary;
         [win orderBack:nil];
         WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
-        cfg.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+        static WKWebsiteDataStore *sSharedOffscreenStore = nil;
+        static dispatch_once_t sStoreOnce;
+        dispatch_once(&sStoreOnce, ^{ sSharedOffscreenStore = [WKWebsiteDataStore nonPersistentDataStore]; });
+        cfg.websiteDataStore = sSharedOffscreenStore;
         WKWebView *web = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, w, h) configuration:cfg];
         web.navigationDelegate = self;
         win.contentView = web;
@@ -137,22 +193,54 @@ static NSData *dlEncodeCGImage(CGImageRef cgImage, CFStringRef utType, CGFloat q
     }
 }
 
-- (void)finishNavigation:(BOOL)ok { void (^cb)(BOOL) = _pendingFinish; _pendingFinish = nil; if (cb) cb(ok); }
+- (void)finishNavigation:(BOOL)ok {
+    _activeNav = nil;
+    void (^cb)(BOOL) = _pendingFinish;
+    _pendingFinish = nil;
+    if (cb) cb(ok);
+}
 
 - (void)loadURL:(NSURL *)url size:(NSSize)size completion:(void (^)(BOOL ok))completion {
     _teardownGen++;
     [self finishNavigation:NO];
     [self ensureWebViewForSize:size];
-    _pendingFinish = [completion copy];
     [self.webView stopLoading];
-    [self.webView loadRequest:[NSURLRequest requestWithURL:url]];
+    _pendingFinish = [completion copy];
+    _activeNav = [self.webView loadRequest:[NSURLRequest requestWithURL:url]];
 }
 
-- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n { (void)w; (void)n; [self finishNavigation:YES]; }
-- (void)webView:(WKWebView *)w didFailNavigation:(WKNavigation *)n withError:(NSError *)e { (void)w; (void)n; (void)e; [self finishNavigation:NO]; }
-- (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e { (void)w; (void)n; (void)e; [self finishNavigation:NO]; }
+- (void)webView:(WKWebView *)w didFinishNavigation:(WKNavigation *)n {
+    (void)w;
+    if (!_activeNav || n != _activeNav) return;
+    [self finishNavigation:YES];
+}
+- (void)webView:(WKWebView *)w didFailNavigation:(WKNavigation *)n withError:(NSError *)e {
+    (void)w; (void)e;
+    if (!_activeNav || n != _activeNav) return;
+    [self finishNavigation:NO];
+}
+- (void)webView:(WKWebView *)w didFailProvisionalNavigation:(WKNavigation *)n withError:(NSError *)e {
+    (void)w; (void)e;
+    if (!_activeNav || n != _activeNav) return;
+    [self finishNavigation:NO];
+}
 
 @end
+
+void dl_prewarm_capture_host(void) {
+    if (!NSApp) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!NSApp) return;
+        NSMutableArray<DLOffscreenCaptureHost *> *hosts = [DLOffscreenCaptureHost pool];
+        if (hosts.count > 0) return;
+        DLOffscreenCaptureHost *h = [DLOffscreenCaptureHost new];
+        h.busy = NO;
+        [hosts addObject:h];
+        [h ensureWebViewForSize:NSMakeSize(393.0, 852.0)];
+        [h.webView loadHTMLString:@"<!doctype html><html><body></body></html>" baseURL:nil];
+        [h scheduleIdleTeardownAfter:8.0];
+    });
+}
 
 void dl_extract_video_frame_jpeg(const char *videoPath, double timeMs, void (*receive)(void *, const unsigned char *, size_t), void *context) {
     @autoreleasepool {
@@ -319,35 +407,76 @@ bool dl_cursor_in_view(const char *testID, double *outX, double *outY) {
 // All-Frame 2x Retina Tiled Snapshot Capture (Respecting Gesture Capture Pause)
 // ============================================================================
 
-static void finishCapture(WKWebView *web, dispatch_semaphore_t done) {
-    if (web == [DLOffscreenCaptureHost shared].webView) [[DLOffscreenCaptureHost shared] scheduleIdleTeardown];
+static void finishCapture(DLOffscreenCaptureHost *offHost, dispatch_semaphore_t done) {
+    if (offHost) [offHost releaseAndScheduleIdleTeardown];
     dispatch_semaphore_signal(done);
 }
 
 static void captureRectsSequentially(
-    WKWebView *web, int width, int height, BOOL includeTiles, int step, int tileCount,
+    WKWebView *web, DLOffscreenCaptureHost *offHost, int width, int height, BOOL includeTiles, int step, int tileCount,
     double deadlineSec, NSMutableDictionary<NSNumber *, id> *results, dispatch_semaphore_t done
 ) {
-    if (step >= tileCount) { finishCapture(web, done); return; }
+    if (step >= tileCount) { finishCapture(offHost, done); return; }
 
     // Yield cleanly (50ms backoff up to deadline) if an interactive pan/pinch gesture is active
     if (dl_is_capture_paused()) {
         if (dlNowSec() >= deadlineSec) {
-            finishCapture(web, done);
+            finishCapture(offHost, done);
             return;
         }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.050 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            captureRectsSequentially(web, width, height, includeTiles, step, tileCount, deadlineSec, results, done);
+            captureRectsSequentially(web, offHost, width, height, includeTiles, step, tileCount, deadlineSec, results, done);
         });
         return;
     }
 
     CGFloat winBacking = MAX(1.0, web.window.backingScaleFactor);
     NSScreen *best = dlPreferredRetinaScreen();
-    CGFloat desiredScale = MAX(2.0, best ? best.backingScaleFactor : 2.0), targetScale;
+    CGFloat desiredScale = MAX(2.0, best ? best.backingScaleFactor : 2.0);
+
+    // Fast single-shot 2x Retina path for standard frames (<= 1440pt tall & <= 2.2M CSS px,
+    // covering 1440x900 Web, 1280x800, iPad, and all iPhone sizes): 1 GPU readback instead of 3,
+    // then zero-copy CGImageCreateWithImageInRect strip slicing on the exact same paint frame.
+    if (step < 0 && includeTiles && height <= 1440 && (int64_t)width * (int64_t)height <= 2200000) {
+        CGFloat fullScale = MIN(desiredScale, MIN(2880.0 / MAX(1.0, (CGFloat)width), 2880.0 / MAX(1.0, (CGFloat)height)));
+        WKSnapshotConfiguration *config = [WKSnapshotConfiguration new];
+        config.rect = CGRectMake(0.0, 0.0, (CGFloat)width, (CGFloat)height);
+        config.snapshotWidth = @(MAX(1.0, (CGFloat)width * fullScale / winBacking));
+        [web takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *err) {
+            if (!err && image) {
+                CGImageRef fullCg = dlBestCGImage(image);
+                if (fullCg) {
+                    results[@(-1)] = (__bridge id)fullCg;
+                    size_t fullW = CGImageGetWidth(fullCg);
+                    size_t fullH = CGImageGetHeight(fullCg);
+                    if (fullW > 0 && fullH > 0) {
+                        for (int s = 0; s < tileCount; ++s) {
+                            int tileY = s * DL_TILE_HEIGHT;
+                            int tileH = MIN(DL_TILE_HEIGHT, height - tileY);
+                            if (tileH <= 0) break;
+                            size_t py0 = (size_t)llround((double)tileY * (double)fullH / (double)height);
+                            size_t py1 = (size_t)llround((double)(tileY + tileH) * (double)fullH / (double)height);
+                            if (py0 >= fullH) break;
+                            if (py1 > fullH) py1 = fullH;
+                            if (py1 <= py0) continue;
+                            CGImageRef stripCg = CGImageCreateWithImageInRect(
+                                fullCg,
+                                CGRectMake(0.0, (CGFloat)py0, (CGFloat)fullW, (CGFloat)(py1 - py0))
+                            );
+                            if (stripCg) results[@(s)] = (__bridge_transfer id)stripCg;
+                        }
+                    }
+                }
+            }
+            finishCapture(offHost, done);
+        }];
+        return;
+    }
+
+    CGFloat targetScale;
     WKSnapshotConfiguration *config = [WKSnapshotConfiguration new];
     if (step < 0) {
-        // Width-normalized crisp 1x overview for all frame sizes (1440x900, 1440x1600, 1440x5100, mobile)
+        // Width-normalized crisp 1x overview for tall frames (1440x1600, 1440x5100, etc.)
         CGFloat maxWidthScale = 1440.0 / MAX(1.0, (CGFloat)width);
         CGFloat maxHeightScale = 2560.0 / MAX(1.0, (CGFloat)height);
         CGFloat areaScale = sqrt(2000000.0 / MAX(1.0, (CGFloat)width * (CGFloat)height));
@@ -356,14 +485,14 @@ static void captureRectsSequentially(
     } else {
         // Exact 2x Retina vertical strip tile (DL_TILE_HEIGHT = 720 -> 2880x1440 for 1440pt frames)
         int tileY = step * DL_TILE_HEIGHT, tileH = MIN(DL_TILE_HEIGHT, height - tileY);
-        if (tileH <= 0) { finishCapture(web, done); return; }
+        if (tileH <= 0) { finishCapture(offHost, done); return; }
         targetScale = MIN(desiredScale, MIN(2880.0 / MAX(1.0, (CGFloat)width), 2880.0 / MAX(1.0, (CGFloat)tileH)));
         config.rect = CGRectMake(0.0, (CGFloat)tileY, (CGFloat)width, (CGFloat)tileH);
     }
     config.snapshotWidth = @(MAX(1.0, (CGFloat)width * targetScale / winBacking));
     [web takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *err) {
         if (!err && image) { CGImageRef cg = dlBestCGImage(image); if (cg) results[@(step)] = (__bridge id)cg; }
-        captureRectsSequentially(web, width, height, includeTiles, (step < 0) ? (includeTiles ? 0 : tileCount) : (step + 1), tileCount, deadlineSec, results, done);
+        captureRectsSequentially(web, offHost, width, height, includeTiles, (step < 0) ? (includeTiles ? 0 : tileCount) : (step + 1), tileCount, deadlineSec, results, done);
     }];
 }
 
@@ -383,18 +512,40 @@ static void loadOffscreenAndCapture(
         return;
     }
 
+    DLOffscreenCaptureHost *host = [DLOffscreenCaptureHost acquireHost];
+    if (!host) {
+        if (dlNowSec() >= deadlineSec) {
+            dispatch_semaphore_signal(done);
+            return;
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.025 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            loadOffscreenAndCapture(base, scheme, version, width, height, includeTiles, tileCount, deadlineSec, results, done);
+        });
+        return;
+    }
+
     NSMutableString *full = [NSMutableString stringWithFormat:@"%@?theme=%@", base, scheme];
     if (version.length > 0) [full appendFormat:@"&v=%@", version];
     NSURL *reqURL = [NSURL URLWithString:full]
         ?: [NSURL URLWithString:[full stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet] ?: @""];
-    if (!reqURL) { dispatch_semaphore_signal(done); return; }
-    [[DLOffscreenCaptureHost shared] loadURL:reqURL size:NSMakeSize(width, height) completion:^(BOOL ok) {
-        if (!ok) { [[DLOffscreenCaptureHost shared] scheduleIdleTeardown]; dispatch_semaphore_signal(done); return; }
-        WKWebView *off = [DLOffscreenCaptureHost shared].webView;
-        static NSString *const waitJS = @DL_JS_WAIT_RENDER_READY "return await __dlWaitReady(document,320);";
+    if (!reqURL) { finishCapture(host, done); return; }
+    [host loadURL:reqURL size:NSMakeSize(width, height) completion:^(BOOL ok) {
+        if (!ok) { finishCapture(host, done); return; }
+        WKWebView *off = host.webView;
+        if (!off) { finishCapture(host, done); return; }
+        // Offscreen alphaValue=0 windows have rAF throttled by AppKit/WebKit, so awaiting
+        // rAF->rAF always hit the full 320ms timeout. Await fonts + image decodes + 16ms flush instead.
+        static NSString *const waitJS =
+            @"return await Promise.race(["
+             "Promise.all(["
+             "(document.fonts?document.fonts.ready:Promise.resolve()),"
+             "...Array.from(document.images||[]).map(i=>i.complete?Promise.resolve():(i.decode?i.decode().catch(()=>{}):Promise.resolve()))"
+             "]).then(()=>new Promise(r=>setTimeout(()=>r(true),16))),"
+             "new Promise(r=>setTimeout(()=>r(true),260))"
+             "]);";
         [off callAsyncJavaScript:waitJS arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld
                completionHandler:^(__unused id v, __unused NSError *e) {
-            captureRectsSequentially(off, width, height, includeTiles, -1, tileCount, deadlineSec, results, done);
+            captureRectsSequentially(off, host, width, height, includeTiles, -1, tileCount, deadlineSec, results, done);
         }];
     }];
 }
@@ -431,7 +582,7 @@ void dl_capture_canvas_tiled(
                 NSURL *capturedURL = liveWeb.URL;
                 [liveWeb evaluateJavaScript:probe completionHandler:^(id value, NSError *error) {
                     if (!error && [value isEqual:scheme] && [capturedURL isEqual:liveWeb.URL]) {
-                        captureRectsSequentially(liveWeb, width, height, includeTiles, -1, tileCount, deadlineSec, results, done);
+                        captureRectsSequentially(liveWeb, nil, width, height, includeTiles, -1, tileCount, deadlineSec, results, done);
                     } else {
                         loadOffscreenAndCapture(base, scheme, version, width, height, includeTiles, tileCount, deadlineSec, results, done);
                     }
@@ -442,18 +593,29 @@ void dl_capture_canvas_tiled(
         });
 
         if (!dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC))) {
-            NSArray<NSNumber *> *sortedKeys = [[results allKeys] sortedArrayUsingSelector:@selector(compare:)];
-            NSUInteger count = sortedKeys.count;
+            // Progressive publish: encode & deliver the fast overview JPEG (~6ms) IMMEDIATELY
+            // so Rust/Metal paints the frame ~100-200ms before lossless 2x PNG strips finish.
+            CGImageRef ovCg = (__bridge CGImageRef)results[@(-1)];
+            if (ovCg) {
+                CGImageRef overviewCg = dlDownscaleOverviewIfNeeded(ovCg, width, height);
+                NSData *ovData = dlEncodeCGImage(overviewCg, CFSTR("public.jpeg"), 0.88);
+                if (overviewCg) CGImageRelease(overviewCg);
+                if (ovData.length) receive(context, -1, ovData.bytes, ovData.length);
+            }
+
+            NSMutableArray<NSNumber *> *stripKeys = [NSMutableArray array];
+            for (NSNumber *k in results.allKeys) {
+                if (k.intValue >= 0) [stripKeys addObject:k];
+            }
+            [stripKeys sortUsingSelector:@selector(compare:)];
+            NSUInteger count = stripKeys.count;
             if (count > 0) {
                 NSMutableArray<id> *encoded = [NSMutableArray arrayWithCapacity:count];
                 for (NSUInteger i = 0; i < count; ++i) [encoded addObject:NSNull.null];
                 dispatch_apply(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
                     @autoreleasepool {
-                        NSNumber *tileKey = sortedKeys[i];
-                        CGImageRef cg = (__bridge CGImageRef)results[tileKey];
-                        NSData *data = (tileKey.intValue < 0)
-                            ? dlEncodeCGImage(cg, CFSTR("public.jpeg"), 0.84)
-                            : dlEncodeCGImage(cg, CFSTR("public.png"), 0.0);
+                        CGImageRef cg = (__bridge CGImageRef)results[stripKeys[i]];
+                        NSData *data = dlEncodeCGImage(cg, CFSTR("public.png"), 0.0);
                         if (data.length) {
                             @synchronized(encoded) { encoded[i] = data; }
                         }
@@ -463,7 +625,7 @@ void dl_capture_canvas_tiled(
                     id obj = encoded[i];
                     if ([obj isKindOfClass:NSData.class]) {
                         NSData *data = (NSData *)obj;
-                        receive(context, sortedKeys[i].intValue, data.bytes, data.length);
+                        receive(context, stripKeys[i].intValue, data.bytes, data.length);
                     }
                 }
             }

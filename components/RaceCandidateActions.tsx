@@ -2,7 +2,7 @@ import { type MouseEvent, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import type { RaceCandidate, RaceSession } from "../bridge/race";
 import { canPromoteRaceCandidate, playRaceCandidate, promoteRaceWinnerForProject } from "../store";
-import { UiIcon, UiIconButton } from "../ui";
+import { UiIcon, UiIconButton, toolTooltip } from "../ui";
 import { formatCandidateDisplay } from "./race-format";
 
 const CAP = "text-(--type-caption-size)/(--type-caption-leading)";
@@ -28,7 +28,7 @@ export function RaceCandidateActions(props: {
   const canPlay = () => props.candidate.status !== "running" && props.candidate.status !== "failed";
   const canPromote = () => canPromoteRaceCandidate(props.race, props.candidate);
   const useCustomTooltip = () => Boolean(props.onHoverTooltip);
-  const promoteTip = () => (switching() ? "Switch workspace to this contender" : "Promote contender to canvas");
+  const promoteTip = () => (switching() ? "Switch workspace to this contender" : "Promote to canvas");
 
   // Canvas artboard headers stay frameless & quiet (zero puffy white pills); Race Board rows keep subtle keylines.
   const iconChrome = props.onCanvas
@@ -66,6 +66,7 @@ export function RaceCandidateActions(props: {
             <Button
               testID="race-promote"
               accessibilityLabel={actionLabel()}
+              tooltip={useCustomTooltip() ? undefined : toolTooltip(promoteTip())}
               disabled={!canPromote()}
               onPress={() => {
                 props.onLeaveTooltip?.();

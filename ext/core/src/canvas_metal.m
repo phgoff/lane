@@ -26,16 +26,16 @@
 //   after 3 clean frames -> 0% idle CPU/GPU.
 
 enum {
-    DL_OVERVIEW_TEX_SIZE    = 64,
+    DL_OVERVIEW_TEX_SIZE    = 128,
     DL_OVERVIEW_CAPACITY    = 1024,
     DL_DETAIL_TEX_SIZE      = 512,
     DL_DETAIL_CONTENT       = 510, // 1px apron on each side for zero-seam filtering
-    DL_DETAIL_INITIAL_CAP   = 32,
-    DL_DETAIL_GROW_STEP     = 32,
-    DL_DETAIL_CAPACITY      = 128,
+    DL_DETAIL_INITIAL_CAP   = 48,
+    DL_DETAIL_GROW_STEP     = 24,
+    DL_DETAIL_CAPACITY      = 120,
     DL_DEFAULT_TILE_H       = 720,
     DL_PERF_RING_CAP        = 512,
-    DL_MAX_DECODE_INFLIGHT  = 6,
+    DL_MAX_DECODE_INFLIGHT  = 8,
     DL_MAX_SUBTILES_PER_JOB = 8,
     DL_SPATIAL_GRID_CELL    = 1024,
 };
@@ -51,10 +51,10 @@ static inline NSString *dlStripTierTag(int32_t tier) {
 
 static inline uint32_t dlStripTierMaxPx(int32_t tier) {
     switch (tier) {
-        case 0: return DL_DETAIL_TEX_SIZE;
-        case 1: return DL_DETAIL_CONTENT * 2; // 1020px (2x1 slices for 2:1 strips)
-        case 2: return DL_DETAIL_CONTENT * 4; // 2040px (4x2 slices for 2:1 strips)
-        default: return 0;                    // native full resolution
+        case 0: return DL_DETAIL_TEX_SIZE - 1; // 511px (1:1 slot fit without 512->511 double-resample!)
+        case 1: return DL_DETAIL_CONTENT * 2;  // 1020px (2x1 slices for 2:1 strips)
+        case 2: return DL_DETAIL_CONTENT * 4;  // 2040px (4x2 slices for 2:1 strips)
+        default: return 0;                     // native full resolution
     }
 }
 
@@ -510,7 +510,9 @@ static NSString *const kDLMetalShaderSource = @""
 "    float clipA = clamp(0.5 - d * scale, 0.0, 1.0);\n"
 "    if (clipA <= 0.001) discard_fragment();\n"
 "\n"
-"    float4 sampleCol = texArray.sample(tileSampler, in.uv, in.sliceIndex);\n"
+"    // Negative LOD bias (-0.5) keeps UI typography on sharp mip 0 up to ~1.4x minification\n"
+"    // before smoothly trilinear-blending into linear-sRGB mip 1 (zero blurry text haze).\n"
+"    float4 sampleCol = texArray.sample(tileSampler, in.uv, in.sliceIndex, bias(-0.5));\n"
 "    float factor = clipA * in.opacity;\n"
 "    float4 outCol = sampleCol * factor;\n"
 "    if (outCol.a <= 0.001) discard_fragment();\n"
@@ -545,6 +547,81 @@ static NSString *const kDLMetalShaderSource = @""
 @end
 @implementation DLSceneFrameItem
 @end
+
+@interface DLSceneLabelItem : NSObject {
+@public
+    NSString *labelId;
+    NSString *text;
+    double x, y, w;
+    double insetX;
+    double yOffset;
+    CGFloat naturalWidth;
+    BOOL accent;
+    BOOL forceOpaque;
+}
+@end
+@implementation DLSceneLabelItem
+@end
+
+@interface DLTextLabelLayer : CATextLayer {
+@public
+    uint32_t lastRgba;
+}
+@end
+@implementation DLTextLabelLayer
+@end
+
+static NSDictionary<NSString *, id<CAAction>> *dlLabelNoAnimActions(void) {
+    static NSDictionary<NSString *, id<CAAction>> *actions = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        id<CAAction> nullAct = (id<CAAction>)[NSNull null];
+        actions = @{
+            @"position": nullAct,
+            @"bounds": nullAct,
+            @"frame": nullAct,
+            @"opacity": nullAct,
+            @"hidden": nullAct,
+            @"foregroundColor": nullAct,
+            @"contents": nullAct,
+            @"contentsScale": nullAct,
+            @"string": nullAct,
+            @"sublayers": nullAct,
+        };
+    });
+    return actions;
+}
+
+static NSFont *dlFrameLabelFont(void) {
+    static NSFont *font = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
+    });
+    return font;
+}
+
+static CGFloat dlMeasureLabelWidth(NSString *text) {
+    if (!text.length) return 0.0;
+    static NSMutableDictionary<NSString *, NSNumber *> *cache = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionaryWithCapacity:128]; });
+    NSNumber *hit = cache[text];
+    if (hit) return (CGFloat)hit.doubleValue;
+    CGSize sz = [text sizeWithAttributes:@{NSFontAttributeName: dlFrameLabelFont()}];
+    CGFloat w = ceil(sz.width);
+    if (cache.count > 1024) [cache removeAllObjects];
+    cache[text] = @(w);
+    return w;
+}
+
+static CGColorRef dlCreateSrgbCGColor(uint32_t rgba) {
+    CGFloat r = (CGFloat)((rgba >> 24) & 0xFFu) / 255.0;
+    CGFloat g = (CGFloat)((rgba >> 16) & 0xFFu) / 255.0;
+    CGFloat b = (CGFloat)((rgba >> 8) & 0xFFu) / 255.0;
+    CGFloat a = (CGFloat)(rgba & 0xFFu) / 255.0;
+    return CGColorRetain([NSColor colorWithSRGBRed:r green:g blue:b alpha:a].CGColor);
+}
 
 @interface DLStripMeta : NSObject {
 @public
@@ -899,19 +976,25 @@ static NSString *dlResolveDiskFile(NSString *cacheRoot, NSString *slug, NSString
 
 static NSString *dlResolveOverviewDiskFile(NSString *cacheRoot, NSString *slug, NSString *key, int32_t poolId) {
     if (!cacheRoot.length || !slug.length || !key.length) return nil;
-    // Prefer pre-filtered linear-sRGB disk mipmaps (-m8/-m4 for 128px overview, -m2/-m1 for 512px detail)
+    // Prefer pre-filtered linear-sRGB disk mipmaps that are >= the target pool resolution
+    // so we never upscale -m8 (49x106) into 128px overview or -m2 (196x426) into 512px hi: slots.
     if (poolId == 0) {
-        NSString *m8 = dlResolveDiskFile(cacheRoot, slug, [key stringByAppendingString:@"-m8"], NO);
-        if (m8) return m8;
         NSString *m4 = dlResolveDiskFile(cacheRoot, slug, [key stringByAppendingString:@"-m4"], NO);
         if (m4) return m4;
-    } else {
         NSString *m2 = dlResolveDiskFile(cacheRoot, slug, [key stringByAppendingString:@"-m2"], NO);
         if (m2) return m2;
         NSString *m1 = dlResolveDiskFile(cacheRoot, slug, [key stringByAppendingString:@"-m1"], NO);
         if (m1) return m1;
+        NSString *base = dlResolveDiskFile(cacheRoot, slug, key, NO);
+        if (base) return base;
+        return dlResolveDiskFile(cacheRoot, slug, [key stringByAppendingString:@"-m8"], NO);
+    } else {
+        NSString *m1 = dlResolveDiskFile(cacheRoot, slug, [key stringByAppendingString:@"-m1"], NO);
+        if (m1) return m1;
+        NSString *base = dlResolveDiskFile(cacheRoot, slug, key, NO);
+        if (base) return base;
+        return dlResolveDiskFile(cacheRoot, slug, [key stringByAppendingString:@"-m2"], NO);
     }
-    return dlResolveDiskFile(cacheRoot, slug, key, NO);
 }
 
 static NSString *dlNormalizeLocalPath(NSString *raw) {
@@ -950,14 +1033,20 @@ static NSData *dlRasterizeCGImageIntoSquareSlot(
     if (outSrcW) *outSrcW = (int32_t)iw;
     if (outSrcH) *outSrcH = (int32_t)ih;
 
-    // Fit aspect-preserving inside (texSize - 1) so we have a 1px edge clamp margin
-    double maxDim = (double)(texSize - 1);
-    double scale = fmin(maxDim / (double)iw, maxDim / (double)ih);
-    if (scale > 1.0) scale = 1.0;
-    uint32_t dstW = (uint32_t)fmax(1.0, round((double)iw * scale));
-    uint32_t dstH = (uint32_t)fmax(1.0, round((double)ih * scale));
-    if (dstW > texSize) dstW = texSize;
-    if (dstH > texSize) dstH = texSize;
+    // Fit aspect-preserving inside (texSize - 1) so we have a 1px edge clamp margin.
+    // When the decoded image already fits 1:1 (iw <= maxDim && ih <= maxDim), blit with
+    // kCGInterpolationNone so we never introduce a destructive 512->511 fractional resample!
+    uint32_t maxDimInt = texSize - 1;
+    uint32_t dstW = (uint32_t)iw;
+    uint32_t dstH = (uint32_t)ih;
+    BOOL exactCopy = (iw <= (size_t)maxDimInt && ih <= (size_t)maxDimInt);
+    if (!exactCopy) {
+        double scale = fmin((double)maxDimInt / (double)iw, (double)maxDimInt / (double)ih);
+        dstW = (uint32_t)fmax(1.0, round((double)iw * scale));
+        dstH = (uint32_t)fmax(1.0, round((double)ih * scale));
+    }
+    if (dstW > maxDimInt) dstW = maxDimInt;
+    if (dstH > maxDimInt) dstH = maxDimInt;
 
     size_t bytesPerRow = (size_t)texSize * 4;
     NSMutableData *buf = [NSMutableData dataWithLength:bytesPerRow * texSize];
@@ -974,28 +1063,27 @@ static NSData *dlRasterizeCGImageIntoSquareSlot(
     );
     if (!ctx) return nil;
 
-    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextSetInterpolationQuality(ctx, exactCopy ? kCGInterpolationNone : kCGInterpolationHigh);
     // Place top-aligned in memory (row 0..dstH-1) -> CG y = texSize - dstH
     CGContextDrawImage(ctx, CGRectMake(0.0, (CGFloat)(texSize - dstH), (CGFloat)dstW, (CGFloat)dstH), img);
     CGContextRelease(ctx);
 
-    // Replicate edge texels into unused padding so mipmaps/bilinear never bleed black edges
+    // Replicate edge texels across the full unused padding so ALL mip levels (down to 1x1)
+    // never bleed transparent black into the right or bottom edges of the artboard.
     uint32_t *px = (uint32_t *)buf.mutableBytes;
     if (dstW < texSize) {
         for (uint32_t y = 0; y < dstH; ++y) {
-            uint32_t edge = px[y * texSize + (dstW - 1)];
-            uint32_t fillEnd = (dstW + 4 < texSize) ? (dstW + 4) : texSize;
-            for (uint32_t x = dstW; x < fillEnd; ++x) {
-                px[y * texSize + x] = edge;
+            uint32_t *row = px + (size_t)y * texSize;
+            uint32_t edge = row[dstW - 1];
+            for (uint32_t x = dstW; x < texSize; ++x) {
+                row[x] = edge;
             }
         }
     }
     if (dstH < texSize) {
-        uint32_t fillEndY = (dstH + 4 < texSize) ? (dstH + 4) : texSize;
-        uint32_t copyW = (dstW + 4 < texSize) ? (dstW + 4) : texSize;
-        const uint32_t *lastRow = px + (dstH - 1) * texSize;
-        for (uint32_t y = dstH; y < fillEndY; ++y) {
-            memcpy(px + y * texSize, lastRow, copyW * sizeof(uint32_t));
+        const uint32_t *lastRow = px + (size_t)(dstH - 1) * texSize;
+        for (uint32_t y = dstH; y < texSize; ++y) {
+            memcpy(px + (size_t)y * texSize, lastRow, (size_t)texSize * sizeof(uint32_t));
         }
     }
 
@@ -1068,33 +1156,32 @@ static NSData *dlRasterizeSubTileWithApron(
     CGContextRelease(ctx);
     CGImageRelease(sub);
 
-    // Clamp-replicate edges into any unfilled 1px apron and margin so seams are strictly zero
+    // Clamp-replicate edges into any unfilled 1px apron and all remaining padding so seams
+    // and deep mipmap levels (e.g. short bottom strip r1) are strictly free of dark bleed.
     uint32_t *px = (uint32_t *)buf.mutableBytes;
     if (dstX == 1) {
         for (int32_t y = dstY; y < dstY + cropH; ++y) {
-            px[y * T + 0] = px[y * T + 1];
+            px[(size_t)y * T + 0] = px[(size_t)y * T + 1];
         }
     }
     int32_t rightEnd = dstX + cropW;
     if (rightEnd < (int32_t)T) {
-        int32_t fillXEnd = MIN((int32_t)T, rightEnd + 4);
         for (int32_t y = dstY; y < dstY + cropH; ++y) {
-            uint32_t edge = px[y * T + (rightEnd - 1)];
-            for (int32_t x = rightEnd; x < fillXEnd; ++x) {
-                px[y * T + x] = edge;
+            uint32_t *row = px + (size_t)y * T;
+            uint32_t edge = row[rightEnd - 1];
+            for (int32_t x = rightEnd; x < (int32_t)T; ++x) {
+                row[x] = edge;
             }
         }
     }
-    int32_t rowCopyW = MIN((int32_t)T, rightEnd + 4);
     if (dstY == 1) {
-        memcpy(px + 0 * T, px + 1 * T, (size_t)rowCopyW * sizeof(uint32_t));
+        memcpy(px + 0 * T, px + 1 * T, (size_t)T * sizeof(uint32_t));
     }
     int32_t bottomEnd = dstY + cropH;
     if (bottomEnd < (int32_t)T) {
-        int32_t fillYEnd = MIN((int32_t)T, bottomEnd + 4);
-        const uint32_t *lastRow = px + (bottomEnd - 1) * T;
-        for (int32_t y = bottomEnd; y < fillYEnd; ++y) {
-            memcpy(px + y * T, lastRow, (size_t)rowCopyW * sizeof(uint32_t));
+        const uint32_t *lastRow = px + (size_t)(bottomEnd - 1) * T;
+        for (int32_t y = bottomEnd; y < (int32_t)T; ++y) {
+            memcpy(px + (size_t)y * T, lastRow, (size_t)T * sizeof(uint32_t));
         }
     }
 
@@ -1150,6 +1237,7 @@ static CGImageRef dlCreateFullImageFromPath(NSString *path) {
 - (void)setCanvasActive:(BOOL)active;
 - (BOOL)isLiveActive;
 - (void)invalidateSnapshotKey:(NSString *)snapshotKey;
+- (void)notifySnapshotAvailable:(NSString *)snapshotKey;
 - (void)setPresentsWithTransactionEnabled:(BOOL)enabled;
 - (void)displayMetalLayer:(CALayer *)layer;
 - (void)resetPerfWindow;
@@ -1217,6 +1305,11 @@ static CVReturn dlCvDisplayLinkCallback(
     NSMutableDictionary<NSString *, DLStripMeta *> *_stripMetaCache;
 
     NSArray<DLSceneFrameItem *> *_sceneItems;
+    NSArray<DLSceneLabelItem *> *_sceneLabels;
+    CALayer *_labelHostLayer;
+    NSMutableDictionary<NSString *, DLTextLabelLayer *> *_labelLayers;
+    uint32_t _labelDefaultRgba;
+    uint32_t _labelAccentRgba;
     NSMutableDictionary<NSNumber *, NSMutableArray<DLSceneFrameItem *> *> *_spatialGrid;
     NSMutableArray<DLSceneFrameItem *> *_visibleScratch;
     BOOL _sceneHasOverlaps;
@@ -1297,6 +1390,10 @@ static CVReturn dlCvDisplayLinkCallback(
         _camera = (DLMetalCamera){0.0, 0.0, 1.0, 0.0, 0.0};
         _startTimeSec = dlNowSec();
         _sceneItems = @[];
+        _sceneLabels = @[];
+        _labelLayers = [NSMutableDictionary dictionaryWithCapacity:32];
+        _labelDefaultRgba = 0x737378FFu;
+        _labelAccentRgba = 0x2463EBFFu;
         _spatialGrid = [NSMutableDictionary dictionary];
         _visibleScratch = [NSMutableArray array];
         _pendingDecodes = [NSMutableSet set];
@@ -1459,7 +1556,7 @@ static CVReturn dlCvDisplayLinkCallback(
         sd.minFilter = MTLSamplerMinMagFilterLinear;
         sd.magFilter = MTLSamplerMinMagFilterLinear;
         sd.mipFilter = MTLSamplerMipFilterLinear;
-        sd.maxAnisotropy = 4;
+        sd.maxAnisotropy = 8;
         sd.sAddressMode = MTLSamplerAddressModeClampToEdge;
         sd.tAddressMode = MTLSamplerAddressModeClampToEdge;
         _overviewSampler = [_device newSamplerStateWithDescriptor:sd];
@@ -1468,8 +1565,8 @@ static CVReturn dlCvDisplayLinkCallback(
         dsd.minFilter = MTLSamplerMinMagFilterLinear;
         dsd.magFilter = MTLSamplerMinMagFilterLinear;
         dsd.mipFilter = MTLSamplerMipFilterLinear;
-        dsd.maxAnisotropy = 4;
-        dsd.lodMaxClamp = 2.0f; // Keep sub-tiles sharp within their active LOD band
+        dsd.maxAnisotropy = 8;
+        dsd.lodMaxClamp = 2.5f; // Allow clean trilinear downsampling while keeping active tier sharp
         dsd.sAddressMode = MTLSamplerAddressModeClampToEdge;
         dsd.tAddressMode = MTLSamplerAddressModeClampToEdge;
         _detailSampler = [_device newSamplerStateWithDescriptor:dsd];
@@ -1698,6 +1795,137 @@ static CVReturn dlCvDisplayLinkCallback(
         layer.drawableSize = targetPx;
         _dirty = YES;
     }
+    if (_sceneLabels.count > 0) {
+        [self syncFrameLabelLayers];
+    }
+}
+
+// 120Hz native CoreText frame labels locked in the exact same CoreAnimation transaction as Metal.
+// Truncates live on character boundaries (`kCATruncationEnd`) when frame screen width < natural width,
+// and keeps constant layer bounds whenever the full title fits (zero unnecessary re-rasterization!).
+- (void)syncFrameLabelLayers {
+    if (_tornDown || !self.layer) return;
+    if (!_active || _sceneLabels.count == 0) {
+        if (_labelHostLayer) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            _labelHostLayer.hidden = YES;
+            [CATransaction commit];
+        }
+        return;
+    }
+
+    NSSize vpPt = self.bounds.size;
+    if (vpPt.width < 1.0 || vpPt.height < 1.0) return;
+    CAMetalLayer *metalLayer = [self metalLayer];
+    CGFloat backingScale = fmax(1.0, metalLayer ? metalLayer.contentsScale : 2.0);
+    double vpW = (double)vpPt.width;
+    double vpH = (double)vpPt.height;
+    double z = fmax(0.01, _camera.zoom);
+    double panX = _camera.pan_x;
+    double panY = _camera.pan_y;
+    double originX = _camera.world_origin_x;
+    double originY = _camera.world_origin_y;
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+
+    if (!_labelHostLayer) {
+        _labelHostLayer = [CALayer layer];
+        _labelHostLayer.anchorPoint = CGPointZero;
+        _labelHostLayer.masksToBounds = YES;
+        _labelHostLayer.zPosition = 10.0;
+        _labelHostLayer.actions = dlLabelNoAnimActions();
+        [self.layer addSublayer:_labelHostLayer];
+    }
+    _labelHostLayer.hidden = NO;
+    CGRect hostRect = CGRectMake(0.0, 0.0, vpPt.width, vpPt.height);
+    if (!CGRectEqualToRect(_labelHostLayer.frame, hostRect)) {
+        _labelHostLayer.frame = hostRect;
+    }
+    if (fabs(_labelHostLayer.contentsScale - backingScale) > 0.01) {
+        _labelHostLayer.contentsScale = backingScale;
+    }
+
+    BOOL flipped = _labelHostLayer.contentsAreFlipped;
+    NSFont *font = dlFrameLabelFont();
+    static const CGFloat kLabelH = 17.0;
+    static const NSUInteger kMaxVisibleLabels = 48;
+
+    uint32_t defRgba = _labelDefaultRgba ? _labelDefaultRgba : (_darkMode ? 0x9A9AA0FFu : 0x737378FFu);
+    uint32_t accRgba = _labelAccentRgba ? _labelAccentRgba : _accentRgba;
+    CGColorRef defColor = dlCreateSrgbCGColor(defRgba);
+    CGColorRef accColor = dlCreateSrgbCGColor(accRgba);
+
+    NSMutableSet<NSString *> *usedIds = [NSMutableSet setWithCapacity:MIN(_sceneLabels.count, kMaxVisibleLabels)];
+    for (DLSceneLabelItem *lbl in _sceneLabels) {
+        if (usedIds.count >= kMaxVisibleLabels) break;
+        double sx = (lbl->x - originX) * z + panX;
+        double sy = (lbl->y - originY) * z + panY;
+        double sw = lbl->w * z;
+        if (sx + sw < -24.0 || sx > vpW + 24.0 || sy < -4.0 || sy - lbl->yOffset > vpH + 24.0) {
+            continue;
+        }
+        float alpha = lbl->forceOpaque
+            ? 1.0f
+            : (float)fmin(1.0, fmax(0.0, (sw - 16.0) / 18.0));
+        if (alpha <= 0.01f) continue;
+
+        [usedIds addObject:lbl->labelId];
+        DLTextLabelLayer *tl = _labelLayers[lbl->labelId];
+        if (!tl) {
+            tl = [DLTextLabelLayer layer];
+            tl.anchorPoint = CGPointZero;
+            tl.font = (__bridge CFTypeRef)font;
+            tl.fontSize = 13.0;
+            tl.wrapped = NO;
+            tl.truncationMode = kCATruncationEnd;
+            tl.alignmentMode = kCAAlignmentLeft;
+            tl.allowsFontSubpixelQuantization = YES;
+            tl.actions = dlLabelNoAnimActions();
+            tl->lastRgba = 0;
+            [_labelHostLayer addSublayer:tl];
+            _labelLayers[lbl->labelId] = tl;
+        }
+
+        if (![tl.string isKindOfClass:NSString.class] || ![(NSString *)tl.string isEqualToString:lbl->text]) {
+            tl.string = lbl->text;
+        }
+        if (fabs(tl.contentsScale - backingScale) > 0.01) {
+            tl.contentsScale = backingScale;
+        }
+        uint32_t wantRgba = lbl->accent ? accRgba : defRgba;
+        if (tl->lastRgba != wantRgba) {
+            tl.foregroundColor = lbl->accent ? accColor : defColor;
+            tl->lastRgba = wantRgba;
+        }
+
+        double availW = fmax(12.0, floor(sw - lbl->insetX - 2.0));
+        double targetW = (lbl->naturalWidth <= availW) ? (ceil(lbl->naturalWidth) + 2.0) : availW;
+        targetW = fmin(targetW, fmax(12.0, vpW));
+        if (fabs(tl.bounds.size.width - targetW) > 0.5 || fabs(tl.bounds.size.height - kLabelH) > 0.5) {
+            tl.bounds = CGRectMake(0.0, 0.0, (CGFloat)targetW, kLabelH);
+        }
+
+        double topY = sy - lbl->yOffset + 2.5;
+        CGFloat lx = (CGFloat)(round((sx + lbl->insetX) * backingScale) / backingScale);
+        CGFloat ly = flipped
+            ? (CGFloat)(round(topY * backingScale) / backingScale)
+            : (CGFloat)(round((vpH - topY - (double)kLabelH) * backingScale) / backingScale);
+        tl.position = CGPointMake(lx, ly);
+        tl.opacity = alpha;
+        tl.hidden = NO;
+    }
+
+    for (NSString *existingId in _labelLayers) {
+        if (![usedIds containsObject:existingId]) {
+            _labelLayers[existingId].hidden = YES;
+        }
+    }
+
+    CGColorRelease(defColor);
+    CGColorRelease(accColor);
+    [CATransaction commit];
 }
 
 - (void)updateViewportRectCache {
@@ -1866,6 +2094,7 @@ static CVReturn dlCvDisplayLinkCallback(
     }
     _camera = camera;
     _hasCamera = YES;
+    [self syncFrameLabelLayers];
     [self markDirty];
 }
 
@@ -1883,6 +2112,7 @@ static CVReturn dlCvDisplayLinkCallback(
     _cardBgRgba = cardBg;
     _borderRgba = border;
     _accentRgba = accent;
+    [self syncFrameLabelLayers];
     [self markDirty];
 }
 
@@ -1907,6 +2137,7 @@ static CVReturn dlCvDisplayLinkCallback(
     if (!active) {
         _dirty = NO;
         [self setDisplayLinkPaused:YES];
+        [self syncFrameLabelLayers];
         // Release detail texture pool when canvas is hidden (Projects launcher / inactive tab);
         // overview pool stays warm for instant reopen while freeing ~60-110 MB of IOAccelerator RAM.
         _detailPool = nil;
@@ -1916,6 +2147,8 @@ static CVReturn dlCvDisplayLinkCallback(
         } else {
             [self syncFrameWithObservedHost];
         }
+        [self prewarmCachedOverviewsSyncForItems:_sceneItems];
+        [self syncFrameLabelLayers];
         [self markDirty];
     }
 }
@@ -1952,6 +2185,90 @@ static CVReturn dlCvDisplayLinkCallback(
         if ([k containsString:snapshotKey]) [_negativeRetryUntil removeObjectForKey:k];
     }
     [self markDirty];
+}
+
+// Non-evicting wakeup: clears negative retry & fallback strip metadata when overview.jpg or
+// -rN.png strips land on disk, without evicting already-resident GPU textures (zero flash!).
+- (void)notifySnapshotAvailable:(NSString *)snapshotKey {
+    if (_tornDown) return;
+    if (!snapshotKey.length) {
+        [_stripMetaCache removeAllObjects];
+        [_negativeRetryUntil removeAllObjects];
+        [self markDirty];
+        return;
+    }
+    NSArray<NSString *> *metaKeys = [_stripMetaCache.allKeys copy];
+    for (NSString *k in metaKeys) {
+        if ([k containsString:snapshotKey]) [_stripMetaCache removeObjectForKey:k];
+    }
+    NSArray<NSString *> *negKeys = [_negativeRetryUntil.allKeys copy];
+    for (NSString *k in negKeys) {
+        if ([k containsString:snapshotKey]) [_negativeRetryUntil removeObjectForKey:k];
+    }
+    [self markDirty];
+}
+
+// Parallel warm-open preload: decodes up to 16 tiny 128px overview tiles synchronously before
+// Frame 0 draws (~1-2ms total across Apple Silicon cores), eliminating warm-open white flashes.
+- (void)prewarmCachedOverviewsSyncForItems:(NSArray<DLSceneFrameItem *> *)items {
+    if (_tornDown || !_active || !_device || !items.count) return;
+    static const NSUInteger kMaxSyncWarm = 16;
+    NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:kMaxSyncWarm];
+    NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithCapacity:kMaxSyncWarm];
+    NSMutableSet<NSString *> *seen = [NSMutableSet setWithCapacity:kMaxSyncWarm];
+
+    for (DLSceneFrameItem *item in items) {
+        if (keys.count >= kMaxSyncWarm) break;
+        NSString *baseId = item->snapshotKey.length > 0 ? item->snapshotKey : item->overviewPath;
+        if (!baseId.length) continue;
+        NSString *ovKey = [@"ov:" stringByAppendingString:baseId];
+        if ([seen containsObject:ovKey]) continue;
+        if (_overviewPool && [_overviewPool lookupKey:ovKey frameSeq:_frameSeq outSlot:NULL] >= 0) continue;
+        NSString *path = item->overviewPath.length > 0
+            ? ((access(item->overviewPath.fileSystemRepresentation, R_OK) == 0) ? item->overviewPath : nil)
+            : dlResolveOverviewDiskFile(_cacheRoot, _slug, item->snapshotKey, 0);
+        if (!path.length) continue;
+        [seen addObject:ovKey];
+        [keys addObject:ovKey];
+        [paths addObject:path];
+    }
+    NSUInteger count = keys.count;
+    if (count == 0) return;
+
+    NSMutableArray<id> *decoded = [NSMutableArray arrayWithCapacity:count];
+    for (NSUInteger i = 0; i < count; ++i) [decoded addObject:NSNull.null];
+    dispatch_apply(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+        @autoreleasepool {
+            CGImageRef img = dlCreateThumbnailFromPath(paths[i], DL_OVERVIEW_TEX_SIZE - 1);
+            if (!img) return;
+            float uvX = 0, uvY = 0, uvW = 1, uvH = 1;
+            int32_t sw = 0, sh = 0;
+            NSData *bgra = dlRasterizeCGImageIntoSquareSlot(img, DL_OVERVIEW_TEX_SIZE, &uvX, &uvY, &uvW, &uvH, &sw, &sh);
+            CGImageRelease(img);
+            if (!bgra) return;
+            NSArray<NSData *> *mips = dlBuildMipChainBGRA8sRGB(bgra, DL_OVERVIEW_TEX_SIZE);
+            if (!mips) return;
+            DLDecodedTileUpload *u = [DLDecodedTileUpload new];
+            u->poolId = 0;
+            u->cacheKey = keys[i];
+            u->mipLevels = mips;
+            u->uvX = uvX;
+            u->uvY = uvY;
+            u->uvW = uvW;
+            u->uvH = uvH;
+            u->srcPixelW = sw;
+            u->srcPixelH = sh;
+            @synchronized(decoded) { decoded[i] = u; }
+        }
+    });
+
+    NSMutableArray<DLDecodedTileUpload *> *ready = [NSMutableArray arrayWithCapacity:count];
+    for (id obj in decoded) {
+        if ([obj isKindOfClass:DLDecodedTileUpload.class]) [ready addObject:(DLDecodedTileUpload *)obj];
+    }
+    if (ready.count > 0) {
+        [self uploadDecodedBatch:ready];
+    }
 }
 
 - (void)appendItemsFromArray:(NSArray *)arr
@@ -2111,6 +2428,51 @@ static CVReturn dlCvDisplayLinkCallback(
         [self appendItemsFromArray:root[@"races"] into:items defaultTileHeight:defaultTileH isRefList:NO];
         [self appendItemsFromArray:root[@"refs"] into:items defaultTileHeight:defaultTileH isRefList:YES];
         [self appendItemsFromArray:root[@"references"] into:items defaultTileHeight:defaultTileH isRefList:YES];
+
+        if (root[@"labelColor"]) {
+            _labelDefaultRgba = dlParseColorValue(root[@"labelColor"], _darkMode ? 0x9A9AA0FFu : 0x737378FFu);
+        }
+        if (root[@"labelAccentColor"]) {
+            _labelAccentRgba = dlParseColorValue(root[@"labelAccentColor"], _accentRgba);
+        }
+        NSMutableArray<DLSceneLabelItem *> *parsedLabels = [NSMutableArray array];
+        if ([root[@"labels"] isKindOfClass:NSArray.class]) {
+            for (id obj in (NSArray *)root[@"labels"]) {
+                if (![obj isKindOfClass:NSDictionary.class]) continue;
+                NSDictionary *ld = (NSDictionary *)obj;
+                NSString *lid = [ld[@"id"] isKindOfClass:NSString.class] ? ld[@"id"] : nil;
+                NSString *txt = [ld[@"text"] isKindOfClass:NSString.class] ? ld[@"text"] : nil;
+                double lw = [ld[@"w"] doubleValue];
+                if (!lid.length || !txt.length || lw <= 0.0) continue;
+                DLSceneLabelItem *li = [DLSceneLabelItem new];
+                li->labelId = [lid copy];
+                li->text = [txt copy];
+                li->x = [ld[@"x"] doubleValue];
+                li->y = [ld[@"y"] doubleValue];
+                li->w = lw;
+                li->insetX = ld[@"insetX"] ? [ld[@"insetX"] doubleValue] : 2.0;
+                li->yOffset = ld[@"yOffset"] ? [ld[@"yOffset"] doubleValue] : 22.0;
+                li->accent = [ld[@"accent"] boolValue];
+                li->forceOpaque = [ld[@"forceOpaque"] boolValue];
+                li->naturalWidth = dlMeasureLabelWidth(li->text);
+                [parsedLabels addObject:li];
+            }
+        }
+        _sceneLabels = parsedLabels;
+        if (_labelLayers.count > 0) {
+            NSMutableSet<NSString *> *liveLabelIds = [NSMutableSet setWithCapacity:parsedLabels.count];
+            for (DLSceneLabelItem *li in parsedLabels) [liveLabelIds addObject:li->labelId];
+            NSArray<NSString *> *existingKeys = [_labelLayers.allKeys copy];
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            for (NSString *k in existingKeys) {
+                if (![liveLabelIds containsObject:k]) {
+                    [_labelLayers[k] removeFromSuperlayer];
+                    [_labelLayers removeObjectForKey:k];
+                }
+            }
+            [CATransaction commit];
+        }
     }
 
     [items sortUsingComparator:^NSComparisonResult(DLSceneFrameItem *a, DLSceneFrameItem *b) {
@@ -2184,6 +2546,8 @@ static CVReturn dlCvDisplayLinkCallback(
     _sceneHasOverlaps = hasOverlaps;
     // Clear negative retry timers so freshly captured snapshot keys load immediately
     [_negativeRetryUntil removeAllObjects];
+    [self prewarmCachedOverviewsSyncForItems:items];
+    [self syncFrameLabelLayers];
     [self markDirty];
 }
 
@@ -2287,7 +2651,8 @@ static CVReturn dlCvDisplayLinkCallback(
 
             DLDecodedTileUpload *upload = nil;
             if (path.length > 0) {
-                CGImageRef img = dlCreateThumbnailFromPath(path, targetSize);
+                // Request (targetSize - 1) so dlRasterizeCGImageIntoSquareSlot copies 1:1 without a second resample.
+                CGImageRef img = dlCreateThumbnailFromPath(path, targetSize - 1);
                 if (img) {
                     float uvX = 0, uvY = 0, uvW = 1, uvH = 1;
                     int32_t sw = 0, sh = 0;
@@ -2359,7 +2724,8 @@ static CVReturn dlCvDisplayLinkCallback(
 
             DLDecodedTileUpload *upload = nil;
             if (path.length > 0) {
-                CGImageRef img = dlCreateThumbnailFromPath(path, DL_DETAIL_TEX_SIZE);
+                // Request (DL_DETAIL_TEX_SIZE - 1) = 511 so rasterize blits 1:1 with zero fractional resample blur.
+                CGImageRef img = dlCreateThumbnailFromPath(path, DL_DETAIL_TEX_SIZE - 1);
                 if (img) {
                     float uvX = 0, uvY = 0, uvW = 1, uvH = 1;
                     int32_t sw = 0, sh = 0;
@@ -2714,6 +3080,7 @@ static CVReturn dlCvDisplayLinkCallback(
         if (!dlEnsureArrayCapacity((void **)&_frameInstScratch, &_frameInstCap, frameCount + 1, sizeof(DLGpuFrameInstance))) {
             oom = YES; break;
         }
+        NSUInteger frameInstIdx = frameCount;
         DLGpuFrameInstance fi;
         fi.x = (float)sx;
         fi.y = (float)sy;
@@ -2740,9 +3107,10 @@ static CVReturn dlCvDisplayLinkCallback(
         if (!baseId.length) continue;
 
         double screenMaxPx = fmax(sw, sh) * (double)backingScale;
-        double screenWPx = sw * (double)backingScale;
+        double stripDocHForTier = (item->tileCount > 0) ? fmin((double)item->tileHeight, item->h) : item->h;
+        double stripMaxScreenPx = fmax(sw, stripDocHForTier * z) * (double)backingScale;
 
-        // Tier 0: 64px mipmapped overview (always kept warm for instant zero-blank fallback)
+        // Tier 0: 128px mipmapped overview (always kept warm for instant zero-blank fallback)
         NSString *ovKey = [@"ov:" stringByAppendingString:baseId];
         DLMetalPoolSlot ovSlot = {0};
         int32_t ovSlice = _overviewPool ? [_overviewPool lookupKey:ovKey frameSeq:seq outSlot:&ovSlot] : -1;
@@ -2763,29 +3131,47 @@ static CVReturn dlCvDisplayLinkCallback(
             [self requestOverviewDecodeForKey:ovKey poolId:0 snapshotKey:item->snapshotKey explicitPath:item->overviewPath now:now];
         }
 
-        // True 2x strip pyramid selection (prevents Retina detail-pool thrashing by bounding visible working set <= ~48 slices):
-        //   Tier 0 (sf1,  510px, 1x1 = 1 slice/strip):  screenWPx <= 560px
-        //   Tier 1 (sf2, 1020px, 2x1 = 2 slices/strip): 560px < screenWPx <= 1120px  (Retina 21%-38% overview/side-by-side!)
-        //   Tier 2 (sf4, 2040px, 4x2 = 8 slices/strip): 1120px < screenWPx <= 2200px (Retina 40%-75% medium zoom!)
-        //   Tier 3 (st,  native 2x Retina 2880px):      screenWPx > 2200px           (Close-up zoom!)
+        // True 2x strip pyramid selection keyed on the strip's LONGEST physical screen edge
+        // (`stripMaxScreenPx`), matching `dlStripTierMaxPx` (which caps max(w, h)).
+        // Thresholds stay strictly BELOW each tier's resolution (460 < 511, 960 < 1020, 1920 < 2040)
+        // so neither portrait iOS strips nor landscape Web strips ever suffer bilinear upscaling blur:
+        //   Tier -1 (hi:, 511px whole-frame from -m1):   stripMaxScreenPx <= 220px
+        //   Tier 0  (sf1, 511px, 1 slice/strip):         220px < stripMaxScreenPx <= 460px
+        //   Tier 1  (sf2, 1020px, 2 slices/strip):       460px < stripMaxScreenPx <= 960px
+        //   Tier 2  (sf4, 2040px, 4-8 slices/strip):     960px < stripMaxScreenPx <= 1920px
+        //   Tier 3  (st,  native 2x Retina 2880px):      stripMaxScreenPx > 1920px
         int32_t targetTier = -1;
         if (item->tileCount > 1) {
-            if (screenWPx > 2200.0) targetTier = 3;
-            else if (screenWPx > 1120.0) targetTier = 2;
-            else if (screenWPx > 560.0) targetTier = 1;
-            else if (screenWPx > 160.0 || screenMaxPx > 260.0) targetTier = 0;
+            if (stripMaxScreenPx > 1920.0) targetTier = 3;
+            else if (stripMaxScreenPx > 960.0) targetTier = 2;
+            else if (stripMaxScreenPx > 460.0) targetTier = 1;
+            else if (stripMaxScreenPx > 220.0) targetTier = 0;
         } else {
-            if (screenMaxPx > 2200.0) targetTier = 3;
-            else if (screenMaxPx > 1120.0) targetTier = 2;
-            else if (screenMaxPx > 600.0) targetTier = 1;
+            if (screenMaxPx > 1920.0) targetTier = 3;
+            else if (screenMaxPx > 960.0) targetTier = 2;
+            else if (screenMaxPx > 460.0) targetTier = 1;
+            else if (item->tileCount == 1 && screenMaxPx > 220.0) targetTier = 0;
         }
 
-        // Tier 1 (whole-frame 512px overview): only used for short/un-tiled frames or small zoom before strip tiers take over.
-        // Skipping hi: for tall multi-strip frames at targetTier >= 0 avoids wasting detail slices on blurry 144px-wide proxies.
-        if (screenMaxPx > 72.0 && (item->tileCount <= 1 || targetTier < 0)) {
-            NSString *hiKey = [@"hi:" stringByAppendingString:baseId];
-            DLMetalPoolSlot hiSlot = {0};
-            int32_t hiSlice = _detailPool ? [_detailPool lookupKey:hiKey frameSeq:seq outSlot:&hiSlot] : -1;
+        // Tier 1 (whole-frame 511px overview decoded from -m1): active when targetTier < 0 (or un-tiled refs),
+        // AND also painted as a zero-flash warm fallback if already resident while targetTier decodes.
+        NSString *hiKey = [@"hi:" stringByAppendingString:baseId];
+        DLMetalPoolSlot hiSlot = {0};
+        BOOL wantHiPrimary = (screenMaxPx > 104.0 && (item->tileCount <= 0 || targetTier < 0));
+        int32_t hiSlice = _detailPool ? [_detailPool lookupKey:hiKey frameSeq:seq outSlot:&hiSlot] : -1;
+        // While a cold uncached frame is still capturing (no overview or detail texture yet), use a calm
+        // matte canvas-tinted surface instead of a stark pure-white card flash.
+        if (ovSlice < 0 && hiSlice < 0 && !item->hasCustomBg) {
+            uint32_t placeholderRgba = _darkMode ? 0x19191CFFu : 0xECECEFFFu;
+            dlUnpackRgbaLinear(
+                placeholderRgba,
+                &_frameInstScratch[frameInstIdx].bgR,
+                &_frameInstScratch[frameInstIdx].bgG,
+                &_frameInstScratch[frameInstIdx].bgB,
+                &_frameInstScratch[frameInstIdx].bgA
+            );
+        }
+        if (wantHiPrimary) {
             if (hiSlice >= 0) {
                 frameHits++;
                 if (!dlEnsureArrayCapacity((void **)&_dtInstScratch, &_dtInstCap, dtCount + 1, sizeof(DLGpuTileInstance))) {
@@ -2812,6 +3198,7 @@ static CVReturn dlCvDisplayLinkCallback(
             int32_t stripCount = (item->tileCount > 0) ? item->tileCount : 1;
             double stripDocH = (item->tileCount > 0) ? (double)item->tileHeight : item->h;
             NSString *targetTag = dlStripTierTag(targetTier);
+            BOOL emittedHiFallback = NO;
 
             for (int32_t sIdx = 0; sIdx < stripCount && !oom; ++sIdx) {
                 double docY0 = (double)sIdx * stripDocH;
@@ -2849,7 +3236,8 @@ static CVReturn dlCvDisplayLinkCallback(
                         };
                         _dtInstScratch[dtCount++] = ti;
                     } else {
-                        // Fall back to any cached finer tier (sf2/sf4/st) while sf1 decodes on zoom-out!
+                        // Fall back to any cached finer tier (sf2/sf4/st) or warm hi: while sf1 decodes on zoom-out!
+                        BOOL drewFiner = NO;
                         for (int32_t fbTier = 1; fbTier <= 3 && !oom; ++fbTier) {
                             NSString *fbTag = dlStripTierTag(fbTier);
                             DLStripMeta *fbMeta = _stripMetaCache[[NSString stringWithFormat:@"meta:%@:%@:%d", fbTag, baseId, sIdx]];
@@ -2893,7 +3281,21 @@ static CVReturn dlCvDisplayLinkCallback(
                                     }
                                 }
                             }
-                            if (drewAny) break;
+                            if (drewAny) { drewFiner = YES; break; }
+                        }
+                        if (!drewFiner && !wantHiPrimary && !emittedHiFallback && hiSlice >= 0 && !oom) {
+                            if (dlEnsureArrayCapacity((void **)&_dtInstScratch, &_dtInstCap, dtCount + 1, sizeof(DLGpuTileInstance))) {
+                                DLGpuTileInstance ti = {
+                                    (float)sx, (float)sy, (float)sw, (float)sh,
+                                    hiSlot.uvX, hiSlot.uvY, hiSlot.uvW, hiSlot.uvH,
+                                    (float)sx, (float)sy, (float)sw, (float)sh,
+                                    screenRadius, (uint32_t)hiSlice, 1.0f, 0.0f
+                                };
+                                _dtInstScratch[dtCount++] = ti;
+                                emittedHiFallback = YES;
+                            } else {
+                                oom = YES;
+                            }
                         }
                         frameMisses++;
                         if (detailCanDecode) {
@@ -2942,9 +3344,23 @@ static CVReturn dlCvDisplayLinkCallback(
                 }
 
                 // If target tier isn't 100% resident yet, paint any cached neighbor tiers underneath (coarser first, then finer)
-                // so neither zooming in nor zooming out ever dips back to blurry 64px overview!
+                // so neither zooming in nor zooming out ever dips back to blurry 128px overview!
                 if (!targetComplete && _detailPool) {
-                    if (item->tileCount > 1) {
+                    if (!wantHiPrimary && !emittedHiFallback && hiSlice >= 0 && !oom) {
+                        if (dlEnsureArrayCapacity((void **)&_dtInstScratch, &_dtInstCap, dtCount + 1, sizeof(DLGpuTileInstance))) {
+                            DLGpuTileInstance ti = {
+                                (float)sx, (float)sy, (float)sw, (float)sh,
+                                hiSlot.uvX, hiSlot.uvY, hiSlot.uvW, hiSlot.uvH,
+                                (float)sx, (float)sy, (float)sw, (float)sh,
+                                screenRadius, (uint32_t)hiSlice, 1.0f, 0.0f
+                            };
+                            _dtInstScratch[dtCount++] = ti;
+                            emittedHiFallback = YES;
+                        } else {
+                            oom = YES;
+                        }
+                    }
+                    if (!oom && item->tileCount >= 1) {
                         NSString *sfKey = [NSString stringWithFormat:@"sf1:%@:%d", baseId, sIdx];
                         DLMetalPoolSlot sfSlot = {0};
                         int32_t sfSlice = [_detailPool lookupKey:sfKey frameSeq:seq outSlot:&sfSlot];
@@ -3360,6 +3776,12 @@ static CVReturn dlCvDisplayLinkCallback(
     [_spatialGrid removeAllObjects];
     [_visibleScratch removeAllObjects];
     _sceneItems = @[];
+    _sceneLabels = @[];
+    if (_labelHostLayer) {
+        [_labelHostLayer removeFromSuperlayer];
+        _labelHostLayer = nil;
+    }
+    [_labelLayers removeAllObjects];
     free(_frameInstScratch); _frameInstScratch = NULL; _frameInstCap = 0;
     free(_ovInstScratch); _ovInstScratch = NULL; _ovInstCap = 0;
     free(_dtInstScratch); _dtInstScratch = NULL; _dtInstCap = 0;
@@ -3569,6 +3991,24 @@ void dl_metal_canvas_invalidate_active_key(const char *snapshot_key_utf8) {
     dlMetalOnMain(^{
         for (DLMetalCanvasView *v in views) {
             [v invalidateSnapshotKey:key];
+        }
+    });
+}
+
+void dl_metal_canvas_notify_active_key(const char *snapshot_key_utf8) {
+    NSArray<DLMetalCanvasView *> *views = nil;
+    os_unfair_lock_lock(&gActiveMetalViewLock);
+    if (gLiveMetalViews) {
+        views = gLiveMetalViews.allObjects;
+    } else if (gActiveMetalCanvasView) {
+        views = @[gActiveMetalCanvasView];
+    }
+    os_unfair_lock_unlock(&gActiveMetalViewLock);
+    if (!views.count) return;
+    NSString *key = snapshot_key_utf8 ? @(snapshot_key_utf8) : @"";
+    dlMetalOnMain(^{
+        for (DLMetalCanvasView *v in views) {
+            [v notifySnapshotAvailable:key];
         }
     });
 }
