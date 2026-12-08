@@ -99,10 +99,11 @@ function CanvasHeaderTooltipView(props: { state: () => CanvasTooltipState | null
   );
 }
 
-function clampLeadingMaxWidth(visualW: number, vpW: number, trailingReserve: number, boxCap: number): number {
-  const cap = Math.max(48, Math.min(boxCap, Math.floor(vpW)));
-  const raw = Math.min(cap, Math.floor(visualW)) - trailingReserve;
-  return Math.max(48, Math.floor(raw / 16) * 16);
+export function clampLeadingMaxWidth(visualW: number, vpW: number, trailingReserve: number, boxCap: number): number {
+  const maxFit = Math.max(0, Math.min(boxCap, Math.floor(vpW), Math.floor(visualW)));
+  const raw = Math.max(0, maxFit - trailingReserve);
+  if (raw < 24) return raw;
+  return Math.min(raw, Math.max(24, Math.floor(raw / 8) * 8));
 }
 
 function makeZoomOpacity(zoomAnim: AnimatedNode, docW: number, fadeStart: number, fadeSpan: number): AnimatedNode {
@@ -154,26 +155,18 @@ function ScreenTrackedHeader(props: {
   const trailingSlotW = props.trailingSlotW ?? (props.trailingReserve ?? 96);
   const hasTrailing = Boolean(props.renderTrailing);
 
-  const anchor = computed<{ wx: number; wy: number; left: number; anchorY: number }>((prev) => {
-    void props.camera.initialCameraReady();
+  const anchor = computed<{ wx: number; wy: number; ready: boolean; left: number; anchorY: number }>((prev) => {
+    const ready = props.camera.initialCameraReady();
     const o = props.camera.worldOrigin();
     const wx = props.docX - o.x, wy = props.docY - o.y;
-    const cam = props.camera.viewportCamera();
+    const cam = props.rebaseOnSettle ? props.camera.viewportCamera() : untracked(() => props.camera.viewportCamera());
     const nextLeft = Math.round(cam.panX + wx * cam.zoom);
     const nextAnchorY = Math.round(cam.panY + wy * cam.zoom);
-    const moved = !prev || prev.wx !== wx || prev.wy !== wy;
-    const prevOffscreen = Boolean(
-      prev && (
-        prev.left < -boxW ||
-        prev.left > cam.viewportW ||
-        prev.anchorY - props.yOffset < -props.height ||
-        prev.anchorY - props.yOffset > cam.viewportH
-      ),
-    );
-    const left = moved || props.rebaseOnSettle || prevOffscreen ? nextLeft : prev.left;
-    const anchorY = moved || props.rebaseOnSettle || prevOffscreen ? nextAnchorY : prev.anchorY;
-    if (prev && prev.wx === wx && prev.wy === wy && prev.left === left && prev.anchorY === anchorY) return prev;
-    return { wx, wy, left, anchorY };
+    const moved = !prev || prev.ready !== ready || prev.wx !== wx || prev.wy !== wy;
+    const left = moved || props.rebaseOnSettle ? nextLeft : prev.left;
+    const anchorY = moved || props.rebaseOnSettle ? nextAnchorY : prev.anchorY;
+    if (prev && prev.ready === ready && prev.wx === wx && prev.wy === wy && prev.left === left && prev.anchorY === anchorY) return prev;
+    return { wx, wy, ready, left, anchorY };
   });
   const transform = computed(() => {
     const p = anchor();
@@ -187,26 +180,18 @@ function ScreenTrackedHeader(props: {
     props.forceOpaque ? 1 : makeZoomOpacity(props.camera.zoomAnim, props.docW, props.fadeStart, props.fadeSpan),
   );
 
-  const rightAnchor = computed<{ wx: number; wy: number; left: number; anchorY: number }>((prev) => {
-    void props.camera.initialCameraReady();
+  const rightAnchor = computed<{ wx: number; wy: number; ready: boolean; left: number; anchorY: number }>((prev) => {
+    const ready = props.camera.initialCameraReady();
     const o = props.camera.worldOrigin();
     const wx = props.docX + props.docW - o.x, wy = props.docY - o.y;
-    const cam = props.camera.viewportCamera();
+    const cam = props.rebaseOnSettle ? props.camera.viewportCamera() : untracked(() => props.camera.viewportCamera());
     const nextLeft = Math.round(cam.panX + wx * cam.zoom);
     const nextAnchorY = Math.round(cam.panY + wy * cam.zoom);
-    const moved = !prev || prev.wx !== wx || prev.wy !== wy;
-    const prevOffscreen = Boolean(
-      prev && (
-        prev.left - trailingSlotW < -trailingSlotW ||
-        prev.left - trailingSlotW > cam.viewportW ||
-        prev.anchorY - props.yOffset < -props.height ||
-        prev.anchorY - props.yOffset > cam.viewportH
-      ),
-    );
-    const left = moved || props.rebaseOnSettle || prevOffscreen ? nextLeft : prev.left;
-    const anchorY = moved || props.rebaseOnSettle || prevOffscreen ? nextAnchorY : prev.anchorY;
-    if (prev && prev.wx === wx && prev.wy === wy && prev.left === left && prev.anchorY === anchorY) return prev;
-    return { wx, wy, left, anchorY };
+    const moved = !prev || prev.ready !== ready || prev.wx !== wx || prev.wy !== wy;
+    const left = moved || props.rebaseOnSettle ? nextLeft : prev.left;
+    const anchorY = moved || props.rebaseOnSettle ? nextAnchorY : prev.anchorY;
+    if (prev && prev.ready === ready && prev.wx === wx && prev.wy === wy && prev.left === left && prev.anchorY === anchorY) return prev;
+    return { wx, wy, ready, left, anchorY };
   });
   const rightTransform = computed(() => {
     const p = rightAnchor();
@@ -566,11 +551,6 @@ export function CanvasOverlayHeaders(props: {
           const doneCount = () => race().candidates.filter((c) => c.status === "completed" || c.status === "promoted").length;
           const totalCount = () => race().candidates.length;
           const anyRunning = () => race().status === "running" || race().candidates.some((c) => c.status === "running");
-          const raceTag = () => {
-            const n = rl().roundNumber;
-            if (anyRunning()) return `Race ${n} · ${doneCount()}/${totalCount()}`;
-            return rl().rowIndex === 0 && props.totalRaceCount() > 1 ? `Race ${n} · Latest` : `Race ${n}`;
-          };
 
           return (
             <>
@@ -638,33 +618,55 @@ export function CanvasOverlayHeaders(props: {
                 )}
                 onPressDown={(e) => props.pointer.startRacePressDown(race().raceId, e.pagePosition, rl().sectionX, rl().sectionY)}
               >
-                {(leadingW) => (
-                  <View class="flex-row items-center gap-2 min-w-0 px-0.5" style={{ maxWidth: leadingW() }}>
-                    <View class="shrink-0 flex-row items-center gap-1.5">
-                      <View
-                        class="size-1.5 rounded-full shrink-0"
-                        classList={{
-                          "bg-accent": anyRunning(),
-                          "bg-live": !anyRunning() && race().status === "promoted",
-                          "bg-muted-foreground": !anyRunning() && race().status !== "promoted",
-                        }}
-                      />
-                      <Text class={`text-foreground ${CTRL} tabular-nums font-[${token("weight-emphasis")}]`}>
-                        {raceTag()}
-                      </Text>
-                    </View>
-                    <If when={blinded()}>
-                      <View class="shrink-0 rounded bg-selection-row px-1.5 py-0.5">
-                        <Text class={`text-foreground ${CAP} font-[${token("weight-emphasis")}]`}>Blind</Text>
+                {(leadingW) => {
+                  const compactTag = () => {
+                    const n = rl().roundNumber;
+                    if (anyRunning()) return leadingW() >= 112 ? `Race ${n} · ${doneCount()}/${totalCount()}` : `Race ${n}`;
+                    if (rl().rowIndex === 0 && props.totalRaceCount() > 1 && leadingW() >= 120) return `Race ${n} · Latest`;
+                    return `Race ${n}`;
+                  };
+                  const showBlindBadge = () => blinded() && leadingW() >= 112;
+                  const tagEstW = () => Math.min(leadingW(), Math.ceil(compactTag().length * 7.4 + 22));
+                  const blindEstW = () => (showBlindBadge() ? 46 : 0);
+                  const promptMaxW = () => Math.max(0, leadingW() - tagEstW() - blindEstW() - 12);
+                  const showPrompt = () => Boolean(prompt()) && promptMaxW() >= 44;
+                  return (
+                    <View
+                      class="flex-row items-center gap-2 min-w-0 shrink overflow-hidden px-0.5"
+                      style={{ maxWidth: leadingW() }}
+                    >
+                      <View class="min-w-0 shrink flex-row items-center gap-1.5 overflow-hidden">
+                        <View
+                          class="size-1.5 rounded-full shrink-0"
+                          classList={{
+                            "bg-accent": anyRunning(),
+                            "bg-live": !anyRunning() && race().status === "promoted",
+                            "bg-muted-foreground": !anyRunning() && race().status !== "promoted",
+                          }}
+                        />
+                        <Text
+                          class={`min-w-0 shrink overflow-hidden text-foreground ${CTRL} tabular-nums line-clamp-1 font-[${token("weight-emphasis")}]`}
+                          style={{ maxWidth: Math.max(0, leadingW() - 14) }}
+                        >
+                          {compactTag()}
+                        </Text>
                       </View>
-                    </If>
-                    <If when={Boolean(prompt())}>
-                      <Text class={`min-w-0 shrink overflow-hidden text-muted-foreground ${CTRL} line-clamp-1`}>
-                        {prompt()}
-                      </Text>
-                    </If>
-                  </View>
-                )}
+                      <If when={showBlindBadge()}>
+                        <View class="shrink-0 rounded bg-selection-row px-1.5 py-0.5">
+                          <Text class={`text-foreground ${CAP} font-[${token("weight-emphasis")}]`}>Blind</Text>
+                        </View>
+                      </If>
+                      <If when={showPrompt()}>
+                        <Text
+                          class={`min-w-0 shrink overflow-hidden text-muted-foreground ${CTRL} line-clamp-1`}
+                          style={{ maxWidth: promptMaxW() }}
+                        >
+                          {prompt()}
+                        </Text>
+                      </If>
+                    </View>
+                  );
+                }}
               </ScreenTrackedHeader>
 
               <Each of={race().candidates} key={(c) => `${race().raceId}:${c.candidateId}`}>
@@ -708,7 +710,7 @@ export function CanvasOverlayHeaders(props: {
                         )}
                       >
                         {(leadingW) => (
-                          <View class="flex-row items-center gap-1.5 min-w-0 px-0.5" style={{ maxWidth: leadingW() }}>
+                          <View class="flex-row items-center gap-1.5 min-w-0 shrink overflow-hidden px-0.5" style={{ maxWidth: leadingW() }}>
                             <If
                               when={display().blinded}
                               else={
@@ -730,7 +732,10 @@ export function CanvasOverlayHeaders(props: {
                                 "text-destructive": failed() && !winner(),
                                 "text-foreground": !winner() && !failed(),
                               }}
-                              style={{ fontWeight: winner() ? token("weight-emphasis") : undefined }}
+                              style={{
+                                maxWidth: Math.max(0, leadingW() - 22),
+                                fontWeight: winner() ? token("weight-emphasis") : undefined,
+                              }}
                             >
                               {display().primary}
                             </Text>

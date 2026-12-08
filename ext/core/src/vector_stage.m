@@ -102,6 +102,20 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 @interface DLVectorStageWebView : WKWebView
 @end
 @implementation DLVectorStageWebView
+- (instancetype)initWithFrame:(NSRect)frame configuration:(WKWebViewConfiguration *)configuration {
+    if ((self = [super initWithFrame:frame configuration:configuration])) {
+        [super unregisterDraggedTypes];
+    }
+    return self;
+}
+- (void)registerForDraggedTypes:(NSArray<NSPasteboardType> *)newTypes {
+    // Never hijack Finder/OS file drops meant for the canvas viewport below.
+    (void)newTypes;
+}
+- (void)viewDidMoveToWindow {
+    [super viewDidMoveToWindow];
+    [super unregisterDraggedTypes];
+}
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 @end
 
@@ -169,14 +183,18 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     _hiddenUnderlyingWebView = nil;
     if (uw && uw.hidden) {
         dlvsNoAnim(^{ uw.hidden = NO; });
+        dlUnregisterDraggedTypesRecursive(uw);
     }
 }
 
 - (void)unlockKnownWebViews {
     dlvsUnlockWebView120Hz(_webView);
     dlvsUnlockWebView120Hz(_hiddenUnderlyingWebView);
+    dlUnregisterDraggedTypesRecursive(_webView);
+    dlUnregisterDraggedTypesRecursive(_hiddenUnderlyingWebView);
     for (WKWebView *wv in _underlyingCache.objectEnumerator) {
         dlvsUnlockWebView120Hz(wv);
+        dlUnregisterDraggedTypesRecursive(wv);
     }
 }
 
@@ -197,6 +215,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
         if (uw && uw != _webView) {
             [_underlyingCache setObject:uw forKey:targetId];
             dlvsUnlockWebView120Hz(uw);
+            dlUnregisterDraggedTypesRecursive(uw);
             _missingUnderlyingId = nil;
         } else {
             _missingUnderlyingId = [targetId copy];
@@ -244,6 +263,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     NSRect initFrame = (b.size.width >= 1.0 && b.size.height >= 1.0) ? b : NSMakeRect(0, 0, 1.0, 1.0);
     DLVectorStageWebView *web = [[DLVectorStageWebView alloc] initWithFrame:initFrame configuration:cfg];
     dlvsUnlockWebView120Hz(web);
+    dlUnregisterDraggedTypesRecursive(web);
     web.autoresizingMask = 0;
     web.allowsMagnification = YES;
     web.hidden = YES;

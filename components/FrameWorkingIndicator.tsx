@@ -163,6 +163,68 @@ export function FrameWorkingBeam(props: {
   );
 }
 
+const RACE_BUILDING_SHIMMER_WGSL = `
+struct Uniforms {
+  dark: f32,
+  motion: f32,
+  phase_offset: f32,
+};
+
+fn shade(uv: vec2f) -> vec4f {
+  let sz = max(nsh.size, vec2f(1.0, 1.0));
+  let wx = clamp(sz.x / sz.y, 0.55, 1.75);
+  // Diagonal axis from top-left (0.0) to bottom-right (1.0)
+  let diag = (uv.x * wx + uv.y) / (wx + 1.0);
+
+  let cycle = fract(nsh.time * 0.52 + uniforms.phase_offset);
+  let sweep_t = smoothstep(0.0, 0.88, cycle);
+  let beam_pos = mix(-0.30, 1.30, sweep_t);
+  let dist = diag - beam_pos;
+
+  // Silky broad diagonal beam + crisp secondary specular ribbon
+  let primary = exp(-pow(dist / 0.14, 2.0));
+  let specular = exp(-pow((dist + 0.08) / 0.055, 2.0)) * 0.45;
+  let halo = exp(-pow(dist / 0.28, 2.0)) * 0.35;
+  let active_beam = clamp(primary * 0.88 + specular + halo, 0.0, 1.0);
+  let calm_beam = exp(-pow((diag - 0.45) / 0.30, 2.0)) * 0.72;
+  let beam = mix(calm_beam, active_beam, uniforms.motion);
+
+  // Light mode: quiet airy alabaster veil outside the beam -> radiant pure white inside the sweeping beam.
+  let light_veil = vec3f(0.905, 0.916, 0.938);
+  let light_alpha = (1.0 - beam) * 0.64;
+
+  // Dark mode: crisp soft white diagonal beam gliding across the dark card.
+  let dark_sheen = vec3f(1.0, 1.0, 1.0);
+  let dark_alpha = beam * 0.135;
+
+  let col = mix(light_veil, dark_sheen, uniforms.dark);
+  let alpha = mix(light_alpha, dark_alpha, uniforms.dark);
+  return vec4f(col, alpha);
+}
+`;
+
+export function RaceBuildingShimmer(props: {
+  active: boolean;
+  phaseOffset?: number;
+  testID?: string;
+}) {
+  return (
+    <If when={props.active}>
+      <Shader
+        testID={props.testID ?? "race-building-shimmer"}
+        source={RACE_BUILDING_SHIMMER_WGSL}
+        paused={reduceMotion()}
+        uniforms={{
+          dark: colorScheme() === "dark" ? 1 : 0,
+          motion: reduceMotion() ? 0 : 1,
+          phase_offset: props.phaseOffset ?? 0,
+        }}
+        class="absolute inset-0 pointer-events-none"
+      />
+    </If>
+  );
+}
+
 export function FrameWorkingIndicator(props: {
   active: boolean;
   width?: number;

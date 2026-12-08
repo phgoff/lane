@@ -111,38 +111,190 @@ function resolveRaceCandidateSize(
   };
 }
 
-export function createCanvasRaceLayouts(slug: string, pageFrames: () => DesignFrame[]) {
-  const anchor = computed((prev?: { startX: number; baseY: number; candW: number; candH: number; candFile: string }) => {
-    const frames = pageFrames(), base = frames[0] ?? null;
-    const startX = frames.length > 0 ? Math.max(...frames.map((f) => f.x + f.width)) + 160 : 0;
-    const next = { startX, baseY: base?.y ?? 0, candW: base?.width ?? 393, candH: base?.height ?? 852, candFile: base?.file ?? "pages/screen-1.html" };
-    return prev && prev.startX === next.startX && prev.baseY === next.baseY && prev.candW === next.candW && prev.candH === next.candH && prev.candFile === next.candFile ? prev : next;
+const RACE_HEADER_CLEARANCE = 48;
+const RACE_COLLISION_PAD_X = 48;
+
+interface OccupiedBox {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+function resolveRaceAnchor(frames: readonly DesignFrame[], chrome: boolean): {
+  startX: number;
+  baseY: number;
+  candW: number;
+  candH: number;
+  candFile: string;
+} {
+  const base = frames[0] ?? null;
+  let maxRight = Number.NEGATIVE_INFINITY;
+  for (const f of frames) {
+    const off = chromeOffsets(f, chrome);
+    maxRight = Math.max(maxRight, f.x + f.width + off.padLeft + off.padRight);
+  }
+  const startX = Number.isFinite(maxRight) ? maxRight + 160 : 0;
+  return {
+    startX,
+    baseY: base?.y ?? 0,
+    candW: base?.width ?? 393,
+    candH: base?.height ?? 852,
+    candFile: base?.file ?? "pages/screen-1.html",
+  };
+}
+
+function findNonOverlappingRaceY(
+  x: number,
+  initialY: number,
+  width: number,
+  height: number,
+  sectionGap: number,
+  occupied: readonly OccupiedBox[],
+): number {
+  let y = initialY;
+  const maxPasses = occupied.length + 2;
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    let nextY: number | null = null;
+    const left = x - RACE_COLLISION_PAD_X;
+    const right = x + width + RACE_COLLISION_PAD_X;
+    const top = y - RACE_HEADER_CLEARANCE;
+    const bottom = y + height;
+    for (const box of occupied) {
+      if (left < box.right && right > box.left && top < box.bottom && bottom > box.top) {
+        const candidateY = Math.ceil(box.bottom + sectionGap);
+        if (nextY === null || candidateY > nextY) nextY = candidateY;
+      }
+    }
+    if (nextY === null) return y;
+    y = nextY;
+  }
+  return y;
+}
+
+interface PreparedRaceEntry {
+  race: RaceSession;
+  rowIndex: number;
+  roundNumber: number;
+  candW: number;
+  candH: number;
+  candFile: string;
+  sectionW: number;
+  sectionH: number;
+  sectionGap: number;
+  hasExplicitPos: boolean;
+  sectionX: number;
+  sectionY: number;
+}
+
+/**
+ * Lays out active races without overlapping existing page frames or other races.
+ * Explicitly positioned races keep their coordinates; unpositioned races are placed
+ * oldest-first into collision-free vertical slots so older races stay anchored when new races start.
+ */
+export function computeCanvasRaceLayouts(
+  races: readonly RaceSession[],
+  frames: readonly DesignFrame[],
+  chrome = false,
+): CanvasRaceLayout[] {
+  if (races.length === 0) return [];
+  const { startX, baseY, candW: fallbackW, candH: fallbackH, candFile: fallbackFile } = resolveRaceAnchor(frames, chrome);
+  const defaultSectionX = startX - RACE_SECTION_PAD_X;
+  const defaultSectionY = baseY - RACE_SECTION_PAD_TOP;
+
+  const occupied: OccupiedBox[] = frames.map((f) => {
+    const off = chromeOffsets(f, chrome);
+    return {
+      left: f.x,
+      top: f.y - RACE_HEADER_CLEARANCE,
+      right: f.x + f.width + off.padLeft + off.padRight,
+      bottom: f.y + f.height + off.padTop + off.padBottom,
+    };
   });
-  return computed<CanvasRaceLayout[]>(() => {
-    const races = racesForProject(slug).filter((s) => s.status !== "discarded" && !isRaceArchived(slug, s.raceId) && s.candidates.length > 0);
-    if (races.length === 0) return [];
-    const frames = pageFrames();
-    const { startX, baseY, candW: fallbackW, candH: fallbackH, candFile: fallbackFile } = anchor();
-    let nextDefaultY = baseY - RACE_SECTION_PAD_TOP;
-    return races.map((race, rowIndex) => {
-      const target =
-        (race.targetFrameId ? frames.find((f) => f.id === race.targetFrameId) : undefined) ??
-        (race.targetFile ? frames.find((f) => f.file === race.targetFile) : undefined) ??
-        null;
-      const { candW, candH } = resolveRaceCandidateSize(race, target, fallbackW, fallbackH);
-      const candFile = target?.file ?? race.targetFile ?? fallbackFile;
-      const sectionH = candH + RACE_SECTION_PAD_TOP + RACE_SECTION_PAD_BOTTOM;
-      const sectionGap = Math.max(220, Math.round(candH * 0.28));
-      const contentW = race.candidates.length * candW + Math.max(0, race.candidates.length - 1) * RACE_CANDIDATE_GAP;
-      const sectionX = typeof race.canvasX === "number" && Number.isFinite(race.canvasX) ? race.canvasX : startX - RACE_SECTION_PAD_X;
-      const sectionY = typeof race.canvasY === "number" && Number.isFinite(race.canvasY) ? race.canvasY : nextDefaultY;
-      nextDefaultY = sectionY + sectionH + sectionGap;
-      return {
-        race, rowIndex, roundNumber: races.length - rowIndex,
-        startX: sectionX + RACE_SECTION_PAD_X, rowY: sectionY + RACE_SECTION_PAD_TOP,
-        sectionX, sectionY, sectionW: contentW + RACE_SECTION_PAD_X * 2, sectionH, candW, candH, candFile,
-      };
+
+  const prepared: PreparedRaceEntry[] = races.map((race, rowIndex) => {
+    const target =
+      (race.targetFrameId ? frames.find((f) => f.id === race.targetFrameId) : undefined) ??
+      (race.targetFile ? frames.find((f) => f.file === race.targetFile) : undefined) ??
+      null;
+    const { candW, candH } = resolveRaceCandidateSize(race, target, fallbackW, fallbackH);
+    const candFile = target?.file ?? race.targetFile ?? fallbackFile;
+    const sectionH = candH + RACE_SECTION_PAD_TOP + RACE_SECTION_PAD_BOTTOM;
+    const sectionGap = Math.max(220, Math.round(candH * 0.28));
+    const contentW = race.candidates.length * candW + Math.max(0, race.candidates.length - 1) * RACE_CANDIDATE_GAP;
+    const sectionW = contentW + RACE_SECTION_PAD_X * 2;
+    const hasX = typeof race.canvasX === "number" && Number.isFinite(race.canvasX);
+    const hasY = typeof race.canvasY === "number" && Number.isFinite(race.canvasY);
+    return {
+      race,
+      rowIndex,
+      roundNumber: races.length - rowIndex,
+      candW,
+      candH,
+      candFile,
+      sectionW,
+      sectionH,
+      sectionGap,
+      hasExplicitPos: hasX && hasY,
+      sectionX: hasX ? (race.canvasX ?? defaultSectionX) : defaultSectionX,
+      sectionY: hasY ? (race.canvasY ?? defaultSectionY) : defaultSectionY,
+    };
+  });
+
+  for (const entry of prepared) {
+    if (!entry.hasExplicitPos) continue;
+    occupied.push({
+      left: entry.sectionX,
+      top: entry.sectionY - RACE_HEADER_CLEARANCE,
+      right: entry.sectionX + entry.sectionW,
+      bottom: entry.sectionY + entry.sectionH,
     });
+  }
+
+  // Place unpositioned races oldest-first so starting a new race keeps earlier races anchored
+  // and always lands the new race cleanly clear of all existing races and frames.
+  for (let i = prepared.length - 1; i >= 0; i -= 1) {
+    const entry = prepared[i];
+    if (!entry || entry.hasExplicitPos) continue;
+    entry.sectionY = findNonOverlappingRaceY(
+      entry.sectionX,
+      defaultSectionY,
+      entry.sectionW,
+      entry.sectionH,
+      entry.sectionGap,
+      occupied,
+    );
+    occupied.push({
+      left: entry.sectionX,
+      top: entry.sectionY - RACE_HEADER_CLEARANCE,
+      right: entry.sectionX + entry.sectionW,
+      bottom: entry.sectionY + entry.sectionH,
+    });
+  }
+
+  return prepared.map((e) => ({
+    race: e.race,
+    rowIndex: e.rowIndex,
+    roundNumber: e.roundNumber,
+    startX: e.sectionX + RACE_SECTION_PAD_X,
+    rowY: e.sectionY + RACE_SECTION_PAD_TOP,
+    sectionX: e.sectionX,
+    sectionY: e.sectionY,
+    sectionW: e.sectionW,
+    sectionH: e.sectionH,
+    candW: e.candW,
+    candH: e.candH,
+    candFile: e.candFile,
+  }));
+}
+
+export function createCanvasRaceLayouts(slug: string, pageFrames: () => DesignFrame[]) {
+  return computed<CanvasRaceLayout[]>(() => {
+    const races = racesForProject(slug).filter(
+      (s) => s.status !== "discarded" && !isRaceArchived(slug, s.raceId) && s.candidates.length > 0,
+    );
+    if (races.length === 0) return [];
+    return computeCanvasRaceLayouts(races, pageFrames(), isDeviceChromeEnabled());
   });
 }
 

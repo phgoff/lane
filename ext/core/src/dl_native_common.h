@@ -52,3 +52,24 @@ static inline NSView *dlFindViewInAppWindows(NSString *target, BOOL visibleOnly)
     }
     return nil;
 }
+
+static inline void dlUnregisterDraggedTypesRecursive(NSView *root) {
+    if (!root) return;
+    if (root.registeredDraggedTypes.count > 0) {
+        [root unregisterDraggedTypes];
+    }
+    for (NSView *child in root.subviews) {
+        dlUnregisterDraggedTypesRecursive(child);
+    }
+}
+
+static inline void dlUnregisterCanvasWebViewDrags(NSView *root) {
+    if (!root) return;
+    if ([root isKindOfClass:WKWebView.class]) {
+        dlUnregisterDraggedTypesRecursive(root);
+        return;
+    }
+    for (NSView *child in root.subviews) {
+        dlUnregisterCanvasWebViewDrags(child);
+    }
+}

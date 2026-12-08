@@ -5,6 +5,7 @@ import {
   type JSX, type PixelSize, type Point, type Signal, type ViewProps, type WebViewRef,
 } from "nsh";
 import { Button, Input, NavPage } from "nsh/base";
+import { nativePrepareCanvasFileDrops } from "../bridge/core";
 import { GhostBuildingArtboard } from "../components/AgentCanvasCursor";
 import { buildFrameActions, buildReferenceActions, popupCanvasMenu, type CanvasActionHost } from "../components/canvas-actions";
 import { createCanvasFrameIndex } from "../components/canvas-frame-index";
@@ -35,7 +36,7 @@ import {
   addCanvasPage, addComment, addFrame, agentHarnessLabel, beginLayerSelection, canRedo, canUndo,
   canvasReferenceDropPath, canvasSelectionRevision, closeCompareModal, closeRaceBoard,
   closeReferencePreview, closeSettingsDialog, commentsForProject, copiedFramePresentations,
-  copyFramesToClipboard, currentCanvasTool as selectedTool, currentPickedElement, currentToast,
+  copyFramesToClipboard, createMultiDropPlacer, currentCanvasTool as selectedTool, currentPickedElement, currentToast,
   currentZoom, cutFramesToClipboard, DEFAULT_REFERENCE_SIZE, deleteCanvasPage, deleteFrame,
   deleteFrames, deletePickedElement, dismissToast, duplicateFrames, hasFrameClipboard,
   importCanvasReferenceFile, importCanvasReferenceImage, invalidateProjectCaches, isAgentBusy,
@@ -900,23 +901,52 @@ export function ProjectWorkspace(props: { slug: string }) {
   const showFrameMenu = (f: DesignFrame, pos: Point) => popupCanvasMenu(buildFrameActions(f, actionHost()), pos);
   const showRefMenu = (r: CanvasReference, pos: Point) => popupCanvasMenu(buildReferenceActions(r, actionHost()), pos);
 
+  const canvasFileDragOver = signal(false);
+  effect(() => {
+    if (!foreground()) { canvasFileDragOver.set(false); return; }
+    if (isTurnBusy()) canvasFileDragOver.set(false);
+    // Keep WKWebViews inside canvas-viewport unregistered from AppKit drag destinations.
+    void renderablePageFrames();
+    void stage.visibleCanvasRaceLayouts();
+    nativePrepareCanvasFileDrops();
+  });
+
   const handleCanvasFileDrop: NonNullable<ViewProps["onFileDrop"]> = async (e) => {
+    canvasFileDragOver.set(false);
     const slug = props.slug;
     if (isAgentBusy(slug)) return;
-    const paths = e.uris.map(canvasReferenceDropPath).filter((p): p is string => Boolean(p));
-    const files = e.files.flatMap(({ file, name, type }) => (file && isReferenceImageFile(name, type) ? [file] : []));
+    camera.refreshViewportOrigin();
+    const paths = Array.from(new Set(e.uris.map(canvasReferenceDropPath).filter((p): p is string => Boolean(p))));
+    const pathNames = new Set(paths.map((p) => (p.split("/").pop() ?? "").toLowerCase()));
+    const files = e.files.flatMap(({ file, name, type }) =>
+      file && isReferenceImageFile(name, type) && !pathNames.has(name.toLowerCase()) ? [file] : [],
+    );
     if (!paths.length && !files.length) {
       showToast(e.files.some((f) => f.status === "tooLarge") ? "The image is too large to import." : "Drop a PNG, JPEG, WebP, AVIF, or SVG to add a reference.", "error");
       return;
     }
-    const page = activePageId(), { x, y } = resolveDropOrigin(camera, e.pagePosition, [...pageFrames(), ...visiblePageReferences()]);
-    for (const [i, path] of paths.entries()) {
-      const off = i * 28;
-      if (projectBySlug(slug)?.source === "rust") { importCanvasReferenceFile(slug, path, page, x + off, y + off); continue; }
-      try { await importCanvasReferenceImage(slug, new File([await readFile(path)], path.split("/").pop() ?? "Reference.png"), page, x + off, y + off); }
-      catch (err) { if (!isAgentBusy(slug)) showToast(`Import failed: ${err instanceof Error ? err.message : String(err)}`, "error"); }
+    const page = activePageId();
+    const origin = resolveDropOrigin(camera, e.pagePosition, [...pageFrames(), ...visiblePageReferences()]);
+    const placer = createMultiDropPlacer(origin);
+    for (const path of paths) {
+      const pos = placer.nextPosition();
+      if (projectBySlug(slug)?.source === "rust") {
+        const imported = importCanvasReferenceFile(slug, path, page, pos.x, pos.y);
+        if (imported) placer.commitPlaced(imported);
+        continue;
+      }
+      try {
+        const imported = await importCanvasReferenceImage(slug, new File([await readFile(path)], path.split("/").pop() ?? "Reference.png"), page, pos.x, pos.y);
+        if (imported) placer.commitPlaced(imported);
+      } catch (err) {
+        if (!isAgentBusy(slug)) showToast(`Import failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      }
     }
-    for (const [i, file] of files.entries()) await importCanvasReferenceImage(slug, file, page, x + (paths.length + i) * 28, y + (paths.length + i) * 28);
+    for (const file of files) {
+      const pos = placer.nextPosition();
+      const imported = await importCanvasReferenceImage(slug, file, page, pos.x, pos.y);
+      if (imported) placer.commitPlaced(imported);
+    }
   };
 
   const submitComment = () => {
@@ -999,6 +1029,8 @@ export function ProjectWorkspace(props: { slug: string }) {
             <View
               ref={camera.setViewportRef} testID="canvas-viewport" focusable
               class="flex-1 min-w-0 min-h-0 overflow-hidden relative bg-canvas"
+              onFileDragEnter={isTurnBusy() ? undefined : () => { camera.refreshViewportOrigin(); canvasFileDragOver.set(true); }}
+              onFileDragLeave={() => canvasFileDragOver.set(false)}
               onFileDrop={isTurnBusy() ? undefined : handleCanvasFileDrop} style={{ cursor: viewportCursor() }}
               onPinch={camera.onViewportPinch} onLayout={camera.onViewportLayout} onWheel={camera.onViewportWheel}
               onPressDown={(e) => {
@@ -1162,6 +1194,18 @@ export function ProjectWorkspace(props: { slug: string }) {
               </If>
 
               <CommentPopoverHost slug={props.slug} camera={camera} activePageId={activePageId} framesById={framesById} visiblePinnedComments={visibleCanvasPinnedComments} commentDraft={commentDraft} onSubmitComment={submitComment} agentBusy={isTurnBusy} />
+
+              <If when={canvasFileDragOver() && !isTurnBusy()}>
+                <View
+                  testID="canvas-file-drop-indicator"
+                  class="absolute inset-3 z-40 items-center justify-center rounded-xl corner-squircle border-2 border-dashed border-accent/60 bg-accent/6 pointer-events-none"
+                >
+                  <View class="flex-row items-center gap-2 rounded-full border border-accent/30 bg-card/95 px-3.5 py-1.5 shadow-sm">
+                    <UiIcon name="Image" size={14} tone="accent" />
+                    <Text class={`text-foreground ${CTRL} font-[${token("weight-emphasis")}]`}>Drop image to add reference</Text>
+                  </View>
+                </View>
+              </If>
 
               <If when={foreground()}>
                 <CanvasBottomCapsule camera={camera} currentTool={currentCanvasTool} isTurnBusy={isTurnBusy} popover={activePopover} setSimplePopover={setSimplePopover} onAddPresetFrame={addPresetFrame} />

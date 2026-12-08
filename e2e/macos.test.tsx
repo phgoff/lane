@@ -191,6 +191,22 @@ test("drops local image files on the canvas and over a frame", async () => {
   expect(app.shows("text:Drop on canvas")).toBe(false);
   await app.press("role:button[Reference actions for Drop on frame]");
   await app.press("role:button[Remove reference]");
+  await app.setColorScheme("light");
+  await app.dropFiles("id:canvas-backdrop", [
+    `file://${root}/Drop%20on%20canvas.png`,
+    `file://${root}/Drop%20on%20frame.png`,
+  ]);
+  await app.waitFor("id:canvas-ref-header-ref-import-2");
+  await app.waitFor("id:canvas-ref-header-ref-import-3");
+  const multiA = must(app.layout("id:canvas-ref-header-ref-import-2"), "first multi-drop ref header");
+  const multiB = must(app.layout("id:canvas-ref-header-ref-import-3"), "second multi-drop ref header");
+  expect(multiB.x).toBeGreaterThan(multiA.x + 20);
+  expect(Math.abs(multiB.y - multiA.y)).toBeLessThan(2);
+  await app.screenshot(".e2e-shots/37-multi-drop-side-by-side-light.png");
+  await app.press("role:button[Reference actions for Drop on canvas]");
+  await app.press("role:button[Remove reference]");
+  await app.press("role:button[Reference actions for Drop on frame]");
+  await app.press("role:button[Remove reference]");
   await app.press("role:button[Projects]");
   await app.press("E2E Delivery Studio");
   await app.waitFor("id:canvas-viewport");
@@ -1744,4 +1760,64 @@ test("Frame marquee multi-select, inline text editing, click-outside unselect, a
   expect(deepRow.y + deepRow.height).toBeLessThanOrEqual(treeLayout.y + treeLayout.height + 4);
   expect(deepRow.clipped).toBe(false);
   await app.screenshot(".e2e-shots/46-layer-tree-autoscroll.png");
+}, 60000);
+
+test("races place without overlapping, render building beam chip, and clip zoomed-out headers", async () => {
+  const app = await open("../App.tsx", MAC_OPTS);
+  await app.press("E2E Delivery Studio");
+  await app.waitFor("id:canvas-viewport");
+  await app.press("id:tool-race");
+  await app.waitFor("id:race-board");
+  await app.press("id:race-screen-select");
+  await app.press("id:race-screen-option-ios-home");
+  for (const index of [0, 1]) {
+    await app.press("id:race-slot-harness-" + index);
+    await app.press("id:race-harness-option-fixture-agent");
+  }
+  await app.type("label:What should the models change?", "Compare two layout options");
+  await app.press("role:button[Prepare race]");
+  await app.waitFor("Run models");
+
+  // Start a 2nd race that stays running ~2.6s so we can verify non-overlap and capture the live diagonal beam + chip!
+  await app.press("role:button[New]");
+  await app.press("id:race-screen-select");
+  await app.press("id:race-screen-option-ios-home");
+  for (const index of [0, 1]) {
+    await app.press("id:race-slot-harness-" + index);
+    await app.press("id:race-harness-option-fixture-agent");
+  }
+  await app.type("label:What should the models change?", "Fixture slow race clone this");
+  await app.press("role:button[Start race]");
+  // Race Board auto-closes and focuses the running Race 2 on canvas while Fixture slow race is still running.
+  await app.waitFor("id:race-board", { state: "gone", timeout: 6000 });
+  await app.waitFor("text:Race 2 · 0/2", { timeout: 6000 });
+  await app.wait(200);
+  await app.screenshot(".e2e-shots/47-race-building-beam-light.png");
+  await app.setColorScheme("dark");
+  await app.wait(200);
+  await app.screenshot(".e2e-shots/47-race-building-beam-dark.png");
+  await app.setColorScheme("light");
+
+  // Wait for Race 2 to finish, fit canvas, and verify Race 1 and Race 2 headers/sections do NOT overlap
+  await app.waitFor("Race finished", { timeout: 12000 });
+  await app.press("role:button[Fit canvas]");
+  await app.wait(350);
+  const race1Header = must(app.layout("text:Race 1"), "Race 1 header layout");
+  const race2Header = must(app.layout("text:Race 2 · Latest"), "Race 2 header layout");
+  expect(race2Header.y).toBeGreaterThan(race1Header.y + 80);
+  await app.screenshot(".e2e-shots/47-two-races-non-overlap-light.png");
+
+  // Zoom out further to verify Race headers stay strictly clipped (zero text bleed!)
+  for (let i = 0; i < 4; i++) await app.keyboard.press("mod+minus");
+  await app.wait(350);
+  await app.screenshot(".e2e-shots/47-two-races-zoomed-out-headers-light.png");
+
+  // Clean up both races so subsequent E2E tests start clean
+  await app.press("id:tool-race");
+  await app.waitFor("id:race-board");
+  while (app.shows("role:button[Discard race]")) {
+    await app.press("role:button[Discard race]");
+    await app.wait(200);
+  }
+  await app.press("id:race-board >> role:button[Close]");
 }, 60000);

@@ -68,7 +68,7 @@ fn is_image_ext(path: &Path) -> bool {
             .and_then(|e| e.to_str())
             .map(|s| s.to_ascii_lowercase())
             .as_deref(),
-        Some("png" | "jpg" | "jpeg" | "webp" | "avif" | "svg")
+        Some("png" | "jpg" | "jpeg" | "webp" | "avif" | "svg" | "gif" | "heic" | "heif")
     )
 }
 

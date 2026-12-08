@@ -440,7 +440,7 @@ export function removeCanvasReference(slug: string, refId: string): void {
   persistReferences(slug, next);
 }
 
-const ALLOWED_IMAGE_EXT_RE = /\.(png|jpe?g|webp|avif|svg)$/i;
+const ALLOWED_IMAGE_EXT_RE = /\.(png|jpe?g|webp|avif|svg|gif|heic|heif)$/i;
 export const DEFAULT_REFERENCE_SIZE = { width: 393, height: 852 };
 const REFERENCE_IMAGE_EXTENSIONS = new Map([
   ["image/png", "png"],
@@ -448,10 +448,68 @@ const REFERENCE_IMAGE_EXTENSIONS = new Map([
   ["image/webp", "webp"],
   ["image/avif", "avif"],
   ["image/svg+xml", "svg"],
+  ["image/gif", "gif"],
+  ["image/heic", "heic"],
+  ["image/heif", "heif"],
 ]);
 
 export const isReferenceImageFile = (name: string, type: string): boolean =>
   ALLOWED_IMAGE_EXT_RE.test(name) || REFERENCE_IMAGE_EXTENSIONS.has(type);
+
+export const REFERENCE_DROP_GAP_X = 40;
+export const REFERENCE_DROP_GAP_Y = 72;
+export const REFERENCE_DROP_MAX_COLS = 4;
+
+export interface DropRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface MultiDropPlacer {
+  nextPosition: () => { x: number; y: number };
+  commitPlaced: (rect: Pick<DropRect, "x" | "y" | "width" | "height">) => void;
+}
+
+/**
+ * Places multiple dropped reference files in a clean non-overlapping horizontal grid
+ * using each imported reference's actual rendered dimensions, wrapping cleanly after 4 columns.
+ */
+export function createMultiDropPlacer(
+  origin: { x: number; y: number },
+  options?: { gapX?: number; gapY?: number; maxCols?: number },
+): MultiDropPlacer {
+  const startX = Math.round(Number.isFinite(origin.x) ? origin.x : 0);
+  const startY = Math.round(Number.isFinite(origin.y) ? origin.y : 0);
+  const gapX = options?.gapX ?? REFERENCE_DROP_GAP_X;
+  const gapY = options?.gapY ?? REFERENCE_DROP_GAP_Y;
+  const maxCols = Math.max(1, Math.floor(options?.maxCols ?? REFERENCE_DROP_MAX_COLS));
+
+  let col = 0;
+  let cursorX = startX;
+  let rowY = startY;
+  let rowMaxH = 0;
+
+  return {
+    nextPosition: () => ({ x: cursorX, y: rowY }),
+    commitPlaced: (rect) => {
+      const w = Math.max(1, Math.round(Number.isFinite(rect.width) ? rect.width : DEFAULT_REFERENCE_SIZE.width));
+      const h = Math.max(1, Math.round(Number.isFinite(rect.height) ? rect.height : DEFAULT_REFERENCE_SIZE.height));
+      const placedX = Math.round(Number.isFinite(rect.x) ? rect.x : cursorX);
+      rowMaxH = Math.max(rowMaxH, h);
+      col += 1;
+      if (col >= maxCols) {
+        col = 0;
+        cursorX = startX;
+        rowY = Math.round(rowY + rowMaxH + gapY);
+        rowMaxH = 0;
+      } else {
+        cursorX = Math.round(placedX + w + gapX);
+      }
+    },
+  };
+}
 
 export function canvasReferenceDropPath(uri: string): string | null {
   try {
@@ -483,7 +541,9 @@ export function importCanvasReferenceFile(
       const updated = nativeReferencesImportFile(slug, cleanPath, pageId, rx, ry);
       return publishImportedReferences(slug, updated);
     } catch (err) {
-      setSaveStatus(`Import failed: ${String(err)}`, "error");
+      const msg = `Import failed: ${String(err)}`;
+      setSaveStatus(msg, "error");
+      showToast(msg, "error");
       return null;
     }
   }
@@ -523,7 +583,9 @@ export async function importCanvasReferenceImage(
     const mime = imageMimeFromFormat(name.split(".").pop()?.toLowerCase());
     return addDroppedReference(slug, pageId, name, `data:${mime};base64,${base64}`, x, y);
   } catch (err) {
-    setSaveStatus(`Import failed: ${String(err)}`, "error");
+    const msg = `Import failed: ${String(err)}`;
+    setSaveStatus(msg, "error");
+    showToast(msg, "error");
     return null;
   }
 }

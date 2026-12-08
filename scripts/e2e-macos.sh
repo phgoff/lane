@@ -302,6 +302,11 @@ for line in sys.stdin:
             update("Guidance arrived in the original turn.")
             print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn"}}), flush=True)
             continue
+        if "Fixture slow race" in request:
+            import time
+            time.sleep(7.5)
+            print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"stopReason": "end_turn"}}), flush=True)
+            continue
         if "Queued fixture follow-up" in request:
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
                 "sessionUpdate": "agent_message_chunk", "content": {"text": "Queued follow-up ran after the original turn."},
@@ -460,12 +465,13 @@ heavy_html = f"""<!doctype html>
 
 perf_report_dir = root / "perf"
 perf_report_dir.mkdir(exist_ok=True)
+drag_audit_path = root / "drag-audit.json"
 
 threading.Thread(target=asset_server.serve_forever, daemon=True).start()
 env = {**os.environ, **{
     "LANE_" + name + "_DIR": str(root / subdir)
     for name, subdir in [("CONFIG", "config"), ("PROJECTS", "projects"), ("ASSETS", "assets"), ("CACHE", "cache")]
-}, "LANE_PERF_REPORT_DIR": str(perf_report_dir), "LANE_DISABLE_STANDARD_ACP_PROBE": "1"}
+}, "LANE_PERF_REPORT_DIR": str(perf_report_dir), "LANE_DRAG_AUDIT_PATH": str(drag_audit_path), "LANE_DISABLE_STANDARD_ACP_PROBE": "1"}
 print(f"Running real macOS E2E against fixture: {root}", flush=True)
 rc = subprocess.call(["nsh", "test", "--target", "macos", *sys.argv[2:]], env=env)
 if rc != 0:
@@ -533,6 +539,14 @@ if perf_files:
         print("PERF GATE FAILED:\n  - " + "\n  - ".join(failures), file=sys.stderr, flush=True)
         sys.exit(1)
     print(f"PERF GATE PASSED ({len(perf_files)} phases, total swaps={total_swaps}, total >33ms={total_over33})", flush=True)
+if drag_audit_path.is_file():
+    audit = json.loads(drag_audit_path.read_text(encoding="utf-8"))
+    if audit.get("viewportFound"):
+        hijacking = audit.get("hijackingViews") or []
+        if not audit.get("rootHasFileDrop") or hijacking or audit.get("winnerClass") != "NshView":
+            print(f"DRAG AUDIT GATE FAILED: {json.dumps(audit)}", file=sys.stderr, flush=True)
+            sys.exit(1)
+        print(f"DRAG AUDIT GATE PASSED (winner={audit.get('winnerClass')}, hijacking=0)", flush=True)
 sys.exit(0)
 PY
 echo "Captured screenshots:"

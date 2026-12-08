@@ -79,6 +79,8 @@ pub fn content_type_for(path: &Path) -> &'static str {
         Some("ttf") => "font/ttf",
         Some("otf") => "font/otf",
         Some("gif") => "image/gif",
+        Some("heic") => "image/heic",
+        Some("heif") => "image/heif",
         Some("ico") => "image/x-icon",
         Some("mp3") => "audio/mpeg",
         Some("ogg") => "audio/ogg",

@@ -422,6 +422,60 @@ export async function nativePickOpenFiles(prompt = "Attach", defaultDir?: string
   return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string" && p.trim().length > 0) : [];
 }
 
+export function nativePrepareCanvasFileDrops(): void {
+  try {
+    if (typeof DesignCore.prepareCanvasFileDrops === "function") {
+      DesignCore.prepareCanvasFileDrops();
+    }
+  } catch {
+  }
+}
+
+function parseDragAuditView(entry: unknown): {
+  className: string;
+  identifier: string;
+  hidden: boolean;
+  typesCount: number;
+} | null {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  const className: unknown = Reflect.get(entry, "className");
+  const identifier: unknown = Reflect.get(entry, "identifier");
+  const hidden: unknown = Reflect.get(entry, "hidden");
+  const typesCount: unknown = Reflect.get(entry, "typesCount");
+  if (typeof className !== "string") return null;
+  return {
+    className,
+    identifier: typeof identifier === "string" ? identifier : "",
+    hidden: hidden === true,
+    typesCount: typeof typesCount === "number" && Number.isFinite(typesCount) ? typesCount : 0,
+  };
+}
+
+export function nativeAuditCanvasDragTargets(): {
+  viewportFound: boolean;
+  rootHasFileDrop: boolean;
+  hijackingViews: Array<{ className: string; identifier: string; hidden: boolean; typesCount: number }>;
+} {
+  try {
+    if (typeof DesignCore.auditCanvasDragTargets === "function") {
+      const parsed: unknown = JSON.parse(DesignCore.auditCanvasDragTargets());
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const rawViews: unknown = Reflect.get(parsed, "hijackingViews");
+        const hijackingViews = Array.isArray(rawViews)
+          ? rawViews.map(parseDragAuditView).filter((v): v is NonNullable<typeof v> => v !== null)
+          : [];
+        return {
+          viewportFound: Reflect.get(parsed, "viewportFound") === true,
+          rootHasFileDrop: Reflect.get(parsed, "rootHasFileDrop") === true,
+          hijackingViews,
+        };
+      }
+    }
+  } catch {
+  }
+  return { viewportFound: false, rootHasFileDrop: false, hijackingViews: [] };
+}
+
 export function nativeExportHtml(slug: string, frameIds: string[], start: string, destPath?: string) {
   return DesignCore.exportHtml(slug, frameIds, start, destPath ?? null);
 }

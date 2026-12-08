@@ -788,6 +788,55 @@ end run
         }
     }
 
+    /// Unregisters WebKit's default drag-destination types on canvas WKWebViews so OS file drops reach `canvas-viewport`.
+    pub fn prepare_canvas_file_drops() -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            extern "C" {
+                fn dl_prepare_canvas_file_drops();
+            }
+            // SAFETY: Dispatches read/cleanup of AppKit views on the main queue.
+            unsafe { dl_prepare_canvas_file_drops() };
+            true
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    /// Returns a JSON audit of AppKit file-drop registration on `canvas-viewport` and its ancestors.
+    pub fn audit_canvas_drag_targets() -> String {
+        #[cfg(target_os = "macos")]
+        {
+            use std::ffi::c_void;
+
+            extern "C" {
+                fn dl_audit_canvas_drag_targets(
+                    ctx: *mut c_void,
+                    callback: extern "C" fn(*mut c_void, *const u8, usize),
+                );
+            }
+            extern "C" fn rx(ctx: *mut c_void, ptr: *const u8, len: usize) {
+                if ctx.is_null() || ptr.is_null() || len == 0 {
+                    return;
+                }
+                // SAFETY: `ctx` points to our local `Vec<u8>` alive for the call duration.
+                let out = unsafe { &mut *(ctx as *mut Vec<u8>) };
+                let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+                out.extend_from_slice(bytes);
+            }
+            let mut raw = Vec::<u8>::new();
+            // SAFETY: `raw` remains valid until `dl_audit_canvas_drag_targets` returns.
+            unsafe { dl_audit_canvas_drag_targets((&raw mut raw).cast::<c_void>(), rx) };
+            String::from_utf8(raw).unwrap_or_else(|_| "{}".to_owned())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            "{}".to_owned()
+        }
+    }
+
     /// Removes a selected DOM element and records a project undo checkpoint.
     pub fn delete_frame_element(
         slug: String,

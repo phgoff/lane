@@ -1771,6 +1771,7 @@ static CVReturn dlCvDisplayLinkCallback(
         }
         _dirty = NO;
         _idleFrames = 0;
+        [self syncFrameLabelLayers];
         [self renderWithDrawable:drawable];
     }
 }
@@ -1795,17 +1796,15 @@ static CVReturn dlCvDisplayLinkCallback(
         layer.drawableSize = targetPx;
         _dirty = YES;
     }
-    if (_sceneLabels.count > 0) {
-        [self syncFrameLabelLayers];
-    }
 }
 
 // 120Hz native CoreText frame labels locked in the exact same CoreAnimation transaction as Metal.
 // Truncates live on character boundaries (`kCATruncationEnd`) when frame screen width < natural width,
-// and keeps constant layer bounds whenever the full title fits (zero unnecessary re-rasterization!).
+// synchronously rasterizes via `displayIfNeeded` before transaction commit (zero blink/stretch),
+// and keeps constant layer bounds whenever the full title fits.
 - (void)syncFrameLabelLayers {
     if (_tornDown || !self.layer) return;
-    if (!_active || _sceneLabels.count == 0) {
+    if (!_active || !_hasCamera || _sceneLabels.count == 0) {
         if (_labelHostLayer) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
@@ -1873,9 +1872,11 @@ static CVReturn dlCvDisplayLinkCallback(
 
         [usedIds addObject:lbl->labelId];
         DLTextLabelLayer *tl = _labelLayers[lbl->labelId];
+        BOOL needsDisplay = NO;
         if (!tl) {
             tl = [DLTextLabelLayer layer];
             tl.anchorPoint = CGPointZero;
+            tl.contentsGravity = kCAGravityTopLeft;
             tl.font = (__bridge CFTypeRef)font;
             tl.fontSize = 13.0;
             tl.wrapped = NO;
@@ -1886,18 +1887,22 @@ static CVReturn dlCvDisplayLinkCallback(
             tl->lastRgba = 0;
             [_labelHostLayer addSublayer:tl];
             _labelLayers[lbl->labelId] = tl;
+            needsDisplay = YES;
         }
 
         if (![tl.string isKindOfClass:NSString.class] || ![(NSString *)tl.string isEqualToString:lbl->text]) {
             tl.string = lbl->text;
+            needsDisplay = YES;
         }
         if (fabs(tl.contentsScale - backingScale) > 0.01) {
             tl.contentsScale = backingScale;
+            needsDisplay = YES;
         }
         uint32_t wantRgba = lbl->accent ? accRgba : defRgba;
         if (tl->lastRgba != wantRgba) {
             tl.foregroundColor = lbl->accent ? accColor : defColor;
             tl->lastRgba = wantRgba;
+            needsDisplay = YES;
         }
 
         double availW = fmax(12.0, floor(sw - lbl->insetX - 2.0));
@@ -1905,6 +1910,7 @@ static CVReturn dlCvDisplayLinkCallback(
         targetW = fmin(targetW, fmax(12.0, vpW));
         if (fabs(tl.bounds.size.width - targetW) > 0.5 || fabs(tl.bounds.size.height - kLabelH) > 0.5) {
             tl.bounds = CGRectMake(0.0, 0.0, (CGFloat)targetW, kLabelH);
+            needsDisplay = YES;
         }
 
         double topY = sy - lbl->yOffset + 2.5;
@@ -1915,6 +1921,10 @@ static CVReturn dlCvDisplayLinkCallback(
         tl.position = CGPointMake(lx, ly);
         tl.opacity = alpha;
         tl.hidden = NO;
+        if (needsDisplay) {
+            [tl setNeedsDisplay];
+            [tl displayIfNeeded];
+        }
     }
 
     for (NSString *existingId in _labelLayers) {
@@ -1998,6 +2008,9 @@ static CVReturn dlCvDisplayLinkCallback(
     }
     [self syncDrawableSize];
     [self updateViewportRectCache];
+    if (_observedHost.superview) {
+        dlUnregisterCanvasWebViewDrags(_observedHost.superview);
+    }
     if (!_presentsWithTransaction) [self ensureDisplayLink];
     [self markDirty];
 }
@@ -2094,7 +2107,9 @@ static CVReturn dlCvDisplayLinkCallback(
     }
     _camera = camera;
     _hasCamera = YES;
-    [self syncFrameLabelLayers];
+    // Do NOT sync labels eagerly here: panX/panY/zoom arrive as 3 sequential animated prop updates.
+    // Syncing once inside `displayMetalLayer:` / display-link render guarantees atomic (panX, panY, zoom)
+    // locked 1:1 with the Metal drawable in the exact same CoreAnimation transaction (zero torn frames/flash).
     [self markDirty];
 }
 
@@ -2112,7 +2127,6 @@ static CVReturn dlCvDisplayLinkCallback(
     _cardBgRgba = cardBg;
     _borderRgba = border;
     _accentRgba = accent;
-    [self syncFrameLabelLayers];
     [self markDirty];
 }
 
@@ -2148,7 +2162,6 @@ static CVReturn dlCvDisplayLinkCallback(
             [self syncFrameWithObservedHost];
         }
         [self prewarmCachedOverviewsSyncForItems:_sceneItems];
-        [self syncFrameLabelLayers];
         [self markDirty];
     }
 }
@@ -2390,6 +2403,9 @@ static CVReturn dlCvDisplayLinkCallback(
 
 - (void)setSceneJson:(NSString *)json cacheRoot:(NSString *)cacheRoot slug:(NSString *)slug {
     if (_tornDown) return;
+    if (_observedHost.superview) {
+        dlUnregisterCanvasWebViewDrags(_observedHost.superview);
+    }
     if (cacheRoot.length > 0) _cacheRoot = [cacheRoot copy];
     if (slug.length > 0) _slug = [slug copy];
     if (!json.length) {
@@ -2547,7 +2563,9 @@ static CVReturn dlCvDisplayLinkCallback(
     // Clear negative retry timers so freshly captured snapshot keys load immediately
     [_negativeRetryUntil removeAllObjects];
     [self prewarmCachedOverviewsSyncForItems:items];
-    [self syncFrameLabelLayers];
+    if (_sceneLabels.count == 0 || !_active) {
+        [self syncFrameLabelLayers];
+    }
     [self markDirty];
 }
 
@@ -3667,6 +3685,7 @@ static CVReturn dlCvDisplayLinkCallback(
     _dirty = NO;
     _idleFrames = 0;
     [self syncDrawableSize];
+    [self syncFrameLabelLayers];
     [self renderWithDrawable:update.drawable];
 }
 #endif
@@ -3692,6 +3711,7 @@ static CVReturn dlCvDisplayLinkCallback(
     _dirty = NO;
     _idleFrames = 0;
     [self syncDrawableSize];
+    [self syncFrameLabelLayers];
     CAMetalLayer *layer = [self metalLayer];
     if (!layer) return;
     @autoreleasepool {
