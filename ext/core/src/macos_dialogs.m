@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <dispatch/dispatch.h>
+#import <objc/runtime.h>
 #import <stdint.h>
 #import "dl_native_common.h"
 
@@ -181,4 +182,141 @@ void dl_pick_open_files(
     if (resultJson.length > 0) {
         callback(ctx, (const uint8_t *)resultJson.bytes, (size_t)resultJson.length);
     }
+}
+
+static char kDLComposerAccentKey;
+
+static NSTextView *dlFindFirstTextView(NSView *root) {
+    if (!root) return nil;
+    if ([root isKindOfClass:NSTextView.class]) return (NSTextView *)root;
+    for (NSView *child in root.subviews) {
+        NSTextView *found = dlFindFirstTextView(child);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static NSColor *dlColorFromHexString(NSString *hex) {
+    if (hex.length < 6) return NSColor.controlAccentColor;
+    NSString *clean = [hex hasPrefix:@"#"] ? [hex substringFromIndex:1] : hex;
+    if (clean.length < 6) return NSColor.controlAccentColor;
+    unsigned int rgb = 0;
+    if (![[NSScanner scannerWithString:[clean substringToIndex:6]] scanHexInt:&rgb]) {
+        return NSColor.controlAccentColor;
+    }
+    return [NSColor colorWithSRGBRed:((rgb >> 16) & 0xFF) / 255.0
+                               green:((rgb >> 8) & 0xFF) / 255.0
+                                blue:(rgb & 0xFF) / 255.0
+                               alpha:1.0];
+}
+
+static NSRegularExpression *dlComposerSkillTokenRegex(void) {
+    static NSRegularExpression *re = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        re = [NSRegularExpression
+            regularExpressionWithPattern:@"(?:^|[\\s(])((?:\\$|/skill:)[A-Za-z][A-Za-z0-9._-]*)(?=$|[\\s.,!?;:\\)\\]])"
+                                 options:0
+                                   error:nil];
+    });
+    return re;
+}
+
+static void dlApplyComposerSkillHighlight(NSTextView *textView, NSColor *accent) {
+    if (!textView || !accent) return;
+    NSString *text = textView.string ?: @"";
+    NSArray<NSTextCheckingResult *> *matches = text.length > 0
+        ? [dlComposerSkillTokenRegex() matchesInString:text options:0 range:NSMakeRange(0, text.length)]
+        : @[];
+
+    if (@available(macOS 12.0, *)) {
+        NSTextLayoutManager *tlm = textView.textLayoutManager;
+        NSTextContentStorage *tcs = [textView.textContentStorage isKindOfClass:NSTextContentStorage.class]
+            ? (NSTextContentStorage *)textView.textContentStorage
+            : nil;
+        if (tlm && tcs && tcs.documentRange) {
+            [tlm removeRenderingAttribute:NSForegroundColorAttributeName forTextRange:tcs.documentRange];
+            id<NSTextLocation> docStart = tcs.documentRange.location;
+            for (NSTextCheckingResult *m in matches) {
+                NSRange r = [m rangeAtIndex:1];
+                if (r.location == NSNotFound || r.length == 0) continue;
+                id<NSTextLocation> startLoc = [tcs locationFromLocation:docStart withOffset:(NSInteger)r.location];
+                id<NSTextLocation> endLoc = startLoc ? [tcs locationFromLocation:startLoc withOffset:(NSInteger)r.length] : nil;
+                NSTextRange *tr = (startLoc && endLoc) ? [[NSTextRange alloc] initWithLocation:startLoc endLocation:endLoc] : nil;
+                if (tr) {
+                    [tlm addRenderingAttribute:NSForegroundColorAttributeName value:accent forTextRange:tr];
+                }
+            }
+            [textView setNeedsDisplay:YES];
+            return;
+        }
+    }
+
+    NSLayoutManager *lm = textView.layoutManager;
+    if (lm) {
+        if (text.length > 0) {
+            [lm removeTemporaryAttribute:NSForegroundColorAttributeName forCharacterRange:NSMakeRange(0, text.length)];
+        }
+        for (NSTextCheckingResult *m in matches) {
+            NSRange r = [m rangeAtIndex:1];
+            if (r.location == NSNotFound || r.length == 0) continue;
+            [lm addTemporaryAttributes:@{ NSForegroundColorAttributeName: accent } forCharacterRange:r];
+        }
+        [textView setNeedsDisplay:YES];
+    }
+}
+
+@interface DLComposerHighlightObserver : NSObject
+@end
+
+@implementation DLComposerHighlightObserver
+- (void)handleTextDidChange:(NSNotification *)note {
+    NSTextView *tv = [note.object isKindOfClass:NSTextView.class] ? (NSTextView *)note.object : nil;
+    if (!tv) return;
+    NSColor *accent = objc_getAssociatedObject(tv, &kDLComposerAccentKey);
+    if (accent) {
+        dlApplyComposerSkillHighlight(tv, accent);
+    }
+}
+@end
+
+static void dlEnsureComposerHighlightObserver(void) {
+    static DLComposerHighlightObserver *observer = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        observer = [[DLComposerHighlightObserver alloc] init];
+        [NSNotificationCenter.defaultCenter addObserver:observer
+                                               selector:@selector(handleTextDidChange:)
+                                                   name:NSTextDidChangeNotification
+                                                 object:nil];
+    });
+}
+
+void dl_style_composer_tokens(const char *view_id_utf8, const char *accent_hex_utf8) {
+    NSString *viewId = (view_id_utf8 && view_id_utf8[0])
+        ? [NSString stringWithUTF8String:view_id_utf8]
+        : @"chat-composer-input";
+    NSString *hex = (accent_hex_utf8 && accent_hex_utf8[0])
+        ? [NSString stringWithUTF8String:accent_hex_utf8]
+        : @"#2463eb";
+    void (^apply)(void) = ^{
+        if (!NSApp) return;
+        dlEnsureComposerHighlightObserver();
+        NSView *host = dlFindViewInAppWindows(viewId, NO);
+        NSTextView *tv = dlFindFirstTextView(host);
+        if (!tv) return;
+        NSColor *accent = dlColorFromHexString(hex);
+        objc_setAssociatedObject(tv, &kDLComposerAccentKey, accent, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        dlApplyComposerSkillHighlight(tv, accent);
+        // Re-apply once after NSH flushes pending controlled value updates into NSTextStorage.
+        __weak NSTextView *weakTv = tv;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSTextView *liveTv = weakTv;
+            if (!liveTv) return;
+            NSColor *latest = objc_getAssociatedObject(liveTv, &kDLComposerAccentKey);
+            if (latest) dlApplyComposerSkillHighlight(liveTv, latest);
+        });
+    };
+    if (NSThread.isMainThread) apply();
+    else dispatch_async(dispatch_get_main_queue(), apply);
 }

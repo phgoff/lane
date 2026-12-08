@@ -7,7 +7,7 @@ import {
 } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import type { PermissionDecision } from "../bridge/acp";
-import { nativeCommandKeyHeld, nativePickOpenFiles } from "../bridge/core";
+import { nativeCommandKeyHeld, nativePickOpenFiles, nativeStyleComposerTokens } from "../bridge/core";
 import {
   activeAcpHarness, activeAcpTurnStatus, activeAgentModel, activeChatSession, activeChatSessionId, activeFrameId,
   activePageId, activeReasoningEffort, activeSquadPlayers, agentHarnessLabel, attachFrameReference, cancelActiveTurn, canSteerActiveChat, canUndo,
@@ -19,13 +19,13 @@ import {
   parseComposerSkillTrigger, pendingChatHandoff, pendingComposerInsert, pendingPermissionsForProject,
   pendingQuestionForProject, pickedElements, prepareChatSubmissionWithSkills, prependSelectionContexts,
   prewarmHarnessCatalogs, projectBySlug, queuedChatMessages, referencesForProject,
-  removeQueuedChatMessage, resolveSelectionContext, respondAcpPermission, respondAcpQuestion, runningTurnDurationMs,
+  removeQueuedChatMessage, replaceComposerSkillTrigger, resolveSelectionContext, respondAcpPermission, respondAcpQuestion, runningTurnDurationMs,
   selectedFrameIds, sessionContextSnapshot, setAutoCompactEnabled, showToast, skillsForProject,
-  stripComposerSkillTrigger, submitAcpChatMessage, toggleFrameInSelection, toggleTurnUndo, topRedoTurnId, topUndoTurnId,
+  submitAcpChatMessage, toggleFrameInSelection, toggleTurnUndo, topRedoTurnId, topUndoTurnId,
   type ContextMeterLevel, type SelectionContextChip, type SessionContextSnapshot,
 } from "../store";
 import type { AgentActivityStep, ChatMessage, McpSearchCard, SkillSummary } from "../types";
-import { HarnessIcon, type IconTone, skillTooltip, toolTooltip, UiButton, UiCard, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
+import { HarnessIcon, type IconTone, toolTooltip, UiButton, UiCard, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
 import { assertNever, formatSelectorLabel } from "../ui/activity-classifier";
 import { glassStyle } from "../ui/glass";
 import { SUBTLE_SCROLLBAR_THEME } from "../ui/scrollbar";
@@ -900,7 +900,6 @@ export function ChatDrawer(props: {
   const messageClasses = computed(chatMessageClasses);
   const chatDraft = signal("");
   const historyOpen = signal(false);
-  const attachedSkills = signal<SkillSummary[]>([]);
   const attachedFiles = signal<ChatAttachedFile[]>([]);
   const attachingFiles = signal(false);
   const dismissedAutocompleteDraft = signal<string | null>(null);
@@ -958,8 +957,13 @@ export function ChatDrawer(props: {
 
   const attachSkill = (skill: SkillSummary) => {
     const ac = activeAutocomplete();
-    const nextDraft = ac?.kind === "skill" ? stripComposerSkillTrigger(chatDraft(), ac.trigger) : chatDraft();
-    attachedSkills.update((prev) => (prev.some((i) => i.name.toLowerCase() === skill.name.toLowerCase()) ? prev : [...prev, skill]));
+    const draft = chatDraft();
+    let nextDraft: string;
+    if (ac?.kind === "skill") {
+      nextDraft = replaceComposerSkillTrigger(draft, ac.trigger, skill.name);
+    } else {
+      nextDraft = draft && !/\s$/.test(draft) ? `${draft} $${skill.name} ` : `${draft}$${skill.name} `;
+    }
     dismissedAutocompleteDraft.set(null);
     chatDraft.set(nextDraft);
     focusComposerAt(nextDraft);
@@ -998,9 +1002,16 @@ export function ChatDrawer(props: {
   let lastSlug = props.slug;
   effect(() => {
     const slug = props.slug;
-    if (slug !== lastSlug) { lastSlug = slug; attachedSkills.set([]); dismissedAutocompleteDraft.set(null); autocompleteIndex.set(0); }
+    if (slug !== lastSlug) { lastSlug = slug; dismissedAutocompleteDraft.set(null); autocompleteIndex.set(0); }
     if (slug) untracked(() => prewarmHarnessCatalogs(slug));
     if (props.active !== false) loadSkillsForProject(slug);
+  });
+
+  effect(() => {
+    if (props.active === false) return;
+    void chatDraft();
+    void colorScheme();
+    nativeStyleComposerTokens("chat-composer-input", token("accent"));
   });
 
   const autocompleteOpen = computed(() => activeAutocomplete() !== null);
@@ -1097,19 +1108,17 @@ export function ChatDrawer(props: {
       }
       queueModifier.set(false);
       chatDraft.set("");
-      attachedSkills.set([]);
       attachedFiles.set([]);
       dismissedAutocompleteDraft.set(null);
       historyOpen.set(false);
       return;
     }
     const baseText = raw ? prependSelectionContexts(raw, selectionContexts()) : prependSelectionContexts("Inspect the attached files.", selectionContexts());
-    const withSkills = prepareChatSubmissionWithSkills(props.slug, baseText, attachedSkills());
+    const withSkills = prepareChatSubmissionWithSkills(props.slug, baseText, []);
     const prepared = prepareChatSubmissionWithAttachments(withSkills.prompt, raw ? withSkills.displayText : "", files);
     if (!submitAcpChatMessage(props.slug, { prompt: prepared.prompt, text: prepared.displayText, displayText: prepared.displayText, mode })) return;
     queueModifier.set(false);
     chatDraft.set("");
-    attachedSkills.set([]);
     attachedFiles.set([]);
     dismissedAutocompleteDraft.set(null);
     historyOpen.set(false);
@@ -1268,46 +1277,24 @@ export function ChatDrawer(props: {
                     onRemoveFile={(path) => attachedFiles.update((prev) => prev.filter((item) => item.path !== path))}
                   />
 
-                  <View class="w-full min-w-0 flex-row flex-wrap items-start gap-x-1.5 px-1.5">
-                    <Each of={attachedSkills()} key={(skill) => skill.name.toLowerCase()}>
-                      {(skill) => (
-                        <View
-                          testID={`chat-skill-chip-${skill().name}`}
-                          tooltip={skillTooltip(skill().name, skill().description || skill().path, "top")}
-                          class="shrink-0 py-[4.5px]"
-                        >
-                          <Button
-                            testID={`chat-skill-chip-remove-${skill().name}`}
-                            accessibilityLabel={`Remove skill ${skill().name}`}
-                            onPress={() => attachedSkills.update((prev) => prev.filter((item) => item.name.toLowerCase() !== skill().name.toLowerCase()))}
-                            class="shrink-0 hover:opacity-70 active:opacity-50"
-                          >
-                            <Text testID="chat-skill-chip-label" class={`text-accent ${chatBody} font-[${token("weight-emphasis")}] line-clamp-1`}>
-                              {`$${skill().name}`}
-                            </Text>
-                          </Button>
-                        </View>
-                      )}
-                    </Each>
-                    <Input
-                      ref={(node) => { composerInput = node; }} value={chatDraft()}
-                      onChange={({ value }) => { if (dismissedAutocompleteDraft() !== null && value !== dismissedAutocompleteDraft()) dismissedAutocompleteDraft.set(null); chatDraft.set(value); }}
-                      onSubmit={() => { if (!acceptAutocomplete()) submitChat(); }}
-                      onFocus={() => { composerFocused.set(true); unbindQueue ??= keymap.bind("mod+enter", () => submitChat("queue"), { when: "always", overFocused: true }); }}
-                      onBlur={clearQueueShortcut}
-                      onKeyDown={(e) => {
-                        if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers));
-                        if (e.key === "Backspace" && chatDraft().length === 0 && attachedSkills().length > 0) {
-                          attachedSkills.update((prev) => prev.slice(0, -1));
-                        }
-                      }}
-                      onKeyUp={(e) => { if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers)); }}
-                      multiline submitBehavior="submit"
-                      onContentSizeChange={({ size }) => composerHeight.set(Math.min(96, Math.max(32, Math.ceil(size.height) + 8)))}
-                      placeholder={attachedSkills().length > 0 ? "Ask anything…" : "Ask anything. @ frames, $ skills"} accessibilityLabel="Ask the agent…"
-                      style={{ height: composerHeight() }} class={`flex-1 min-w-[120px] bg-transparent py-1 text-foreground ${chatBody}`}
-                    />
-                  </View>
+                  <Input
+                    testID="chat-composer-input"
+                    ref={(node) => { composerInput = node; }} value={chatDraft()}
+                    onChange={({ value }) => { if (dismissedAutocompleteDraft() !== null && value !== dismissedAutocompleteDraft()) dismissedAutocompleteDraft.set(null); chatDraft.set(value); }}
+                    onSubmit={() => { if (!acceptAutocomplete()) submitChat(); }}
+                    onFocus={() => {
+                      composerFocused.set(true);
+                      nativeStyleComposerTokens("chat-composer-input", token("accent"));
+                      unbindQueue ??= keymap.bind("mod+enter", () => submitChat("queue"), { when: "always", overFocused: true });
+                    }}
+                    onBlur={clearQueueShortcut}
+                    onKeyDown={(e) => { if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers)); }}
+                    onKeyUp={(e) => { if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers)); }}
+                    multiline submitBehavior="submit"
+                    onContentSizeChange={({ size }) => composerHeight.set(Math.min(96, Math.max(32, Math.ceil(size.height) + 8)))}
+                    placeholder="Ask anything. @ frames, $ skills" accessibilityLabel="Ask the agent…"
+                    style={{ height: composerHeight() }} class={`w-full min-w-0 bg-transparent px-1.5 py-1 text-foreground ${chatBody}`}
+                  />
 
                   <ChatComposerToolbar
                     slug={props.slug} busy={isBusy()} canSend={canSend()} sendsToQueue={sendsToQueue()} attachingFile={attachingFiles()}

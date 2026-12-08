@@ -6,6 +6,7 @@ import {
   parseDroppedFileUri,
   prepareChatSubmissionWithAttachments,
 } from "../components/chat-attachments";
+import { parseComposerSkillTrigger, replaceComposerSkillTrigger } from "../store/skills";
 
 test("createAttachedFile and mergeAttachedFiles classify and deduplicate local paths", () => {
   const img = createAttachedFile("/tmp/assets/Hero Banner.PNG");
@@ -66,4 +67,18 @@ test("parseUserMessagePills keeps skill mentions inline with message text while 
     pills: [{ kind: "frame", label: "ios-home", raw: "ios-home" }],
     text: "$learn-taste refine spacing",
   });
+});
+
+test("replaceComposerSkillTrigger inserts additional skills inline at the text cursor instead of pushing to front", () => {
+  const first = "$front";
+  const t1 = parseComposerSkillTrigger(first);
+  expect(t1).not.toBeNull();
+  const afterFirst = t1 ? replaceComposerSkillTrigger(first, t1, "frontend-design") : "";
+  expect(afterFirst).toBe("$frontend-design ");
+
+  const second = "$frontend-design review this with /skill:studio";
+  const t2 = parseComposerSkillTrigger(second);
+  expect(t2).not.toBeNull();
+  const afterSecond = t2 ? replaceComposerSkillTrigger(second, t2, "studio-polish") : "";
+  expect(afterSecond).toBe("$frontend-design review this with $studio-polish ");
 });

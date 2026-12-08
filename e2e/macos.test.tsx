@@ -1425,7 +1425,7 @@ test("Chat skill picker discovers project and personal skills via $ and / trigge
   await app.screenshot(".e2e-shots/verify-skill-picker-dark.png");
   await app.setColorScheme("light");
 
-  // ArrowDown / ArrowUp must move the active highlight and scroll long lists so Enter attaches the moved row
+  // ArrowDown / ArrowUp must move the active highlight and scroll long lists so Enter inserts the moved row inline
   const row0Name = app.texts().find((t) => t.startsWith("$"))?.slice(1) ?? "";
   for (let i = 0; i < 8; i++) await app.keyboard.press("ArrowDown");
   await app.keyboard.press("ArrowUp");
@@ -1433,36 +1433,33 @@ test("Chat skill picker discovers project and personal skills via $ and / trigge
   await app.screenshot(".e2e-shots/verify-skill-picker-arrow.png");
   await app.keyboard.press("Enter");
   await app.waitFor("id:chat-skill-picker", { state: "gone" });
-  const attachedAfterArrow = app.texts().find((t) => t.startsWith("$"))?.slice(1) ?? "";
-  expect(attachedAfterArrow.length).toBeGreaterThan(0);
-  if (row0Name) expect(attachedAfterArrow).not.toBe(row0Name);
-  await app.press(`id:chat-skill-chip-remove-${attachedAfterArrow}`);
-  await app.waitFor(`id:chat-skill-chip-${attachedAfterArrow}`, { state: "gone" });
+  const insertedAfterArrow = (app.value(composer) ?? "").trim();
+  expect(insertedAfterArrow.startsWith("$")).toBe(true);
+  if (row0Name) expect(insertedAfterArrow).not.toBe(`$${row0Name}`);
+  await app.clear(composer);
 
-  // Filter by typing query and click to attach personal skill
+  // Filter by typing query and click to insert personal skill inline
   await app.type(composer, "$front");
   await app.waitFor("id:chat-skill-row-frontend-design");
   await app.press("id:chat-skill-row-frontend-design");
   await app.waitFor("id:chat-skill-picker", { state: "gone" });
-  await app.waitFor("id:chat-skill-chip-frontend-design");
-  expect((app.value(composer) ?? "").trim()).toBe("");
+  expect(app.value(composer)).toBe("$frontend-design ");
 
-  // Trigger with /skill: prefix for project-local skill and attach via Enter key
-  await app.type(composer, "/skill:studio");
+  // Typing text then triggering /skill: inserts the second skill inline after the text (never pushed to the front)
+  await app.type(composer, "review this layout with /skill:studio");
   await app.waitFor("id:chat-skill-picker");
   await app.waitFor("id:chat-skill-row-studio-polish");
   await app.keyboard.press("Enter");
   await app.waitFor("id:chat-skill-picker", { state: "gone" });
-  await app.waitFor("id:chat-skill-chip-studio-polish");
-  expect(app.shows("id:chat-skill-chip-frontend-design")).toBe(true);
-  expect((app.value(composer) ?? "").trim()).toBe("");
+  expect(app.value(composer)).toBe("$frontend-design review this layout with $studio-polish ");
+  await app.wait(120);
 
   await app.screenshot(".e2e-shots/verify-skill-chips.png");
-
-  // Remove one skill chip and verify the other stays attached
-  await app.press("id:chat-skill-chip-remove-studio-polish");
-  await app.waitFor("id:chat-skill-chip-studio-polish", { state: "gone" });
-  expect(app.shows("id:chat-skill-chip-frontend-design")).toBe(true);
+  await app.setColorScheme("dark");
+  await app.wait(120);
+  await app.screenshot(".e2e-shots/verify-skill-chips-dark.png");
+  await app.setColorScheme("light");
+  await app.clear(composer);
 
   // Trigger @ frame & reference mention picker
   await app.type(composer, "@");
@@ -1512,13 +1509,13 @@ test("Chat skill picker discovers project and personal skills via $ and / trigge
   await app.keyboard.press("Escape");
   await app.waitFor("id:chat-mention-picker", { state: "gone" });
 
-  // Send a message with an attached skill and verify the sent bubble keeps $skill inline with text (no pill row).
+  // Send a message with an inline skill and verify the sent bubble keeps $skill inline with text (no pill row).
   await app.clear(composer);
   await app.press("id:chat-model-trigger");
   await app.press("id:chat-harness-tabs >> role:button[Fixture Agent]");
   await app.waitFor(FIXTURE_MODEL);
   await app.press(FIXTURE_MODEL);
-  await app.type(composer, "can you read this skill?");
+  await app.type(composer, "$frontend-design can you read this skill?");
   await app.press("role:button[Send]");
   await app.waitFor("$frontend-design can you read this skill?");
   expect(app.shows("id:chat-user-pills")).toBe(false);

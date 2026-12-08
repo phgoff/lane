@@ -71,6 +71,22 @@ export function stripComposerSkillTrigger(
   return `${before.replace(/\s+$/, "")} ${after.replace(/^\s+/, "")}`.trimStart();
 }
 
+/**
+ * Replaces the matched `$query` / `/query` / `/skill:query` token in-place with `$skillName `
+ * so additional skills continue inline from the typed text rather than jumping to the front.
+ */
+export function replaceComposerSkillTrigger(
+  draft: string,
+  trigger: Pick<ComposerSkillTrigger, "tokenStart" | "tokenEnd">,
+  skillName: string,
+): string {
+  const before = draft.slice(0, trigger.tokenStart);
+  const after = draft.slice(trigger.tokenEnd);
+  const token = `$${skillName}`;
+  if (!after) return `${before}${token} `;
+  return `${before}${token}${/^\s/.test(after) ? "" : " "}${after}`;
+}
+
 function fuzzySubsequenceScore(needle: string, haystack: string): number | null {
   let ni = 0;
   let firstMatch = -1;

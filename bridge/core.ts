@@ -431,6 +431,15 @@ export function nativePrepareCanvasFileDrops(): void {
   }
 }
 
+export function nativeStyleComposerTokens(viewId: string, accentHex: string): void {
+  try {
+    if (typeof DesignCore.styleComposerTokens === "function") {
+      DesignCore.styleComposerTokens(viewId, accentHex);
+    }
+  } catch {
+  }
+}
+
 function parseDragAuditView(entry: unknown): {
   className: string;
   identifier: string;

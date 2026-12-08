@@ -805,6 +805,32 @@ end run
         }
     }
 
+    /// Styles inline `$skill` tokens inside a native macOS composer `NSTextView` using non-destructive rendering attributes.
+    pub fn style_composer_tokens(view_id: String, accent_hex: String) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            use std::ffi::{c_char, CString};
+
+            extern "C" {
+                fn dl_style_composer_tokens(view_id: *const c_char, accent_hex: *const c_char);
+            }
+            let Ok(c_view_id) = CString::new(view_id) else {
+                return false;
+            };
+            let Ok(c_accent) = CString::new(accent_hex) else {
+                return false;
+            };
+            // SAFETY: Both pointers are valid null-terminated C strings copied synchronously inside `dl_style_composer_tokens`.
+            unsafe { dl_style_composer_tokens(c_view_id.as_ptr(), c_accent.as_ptr()) };
+            true
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (view_id, accent_hex);
+            false
+        }
+    }
+
     /// Returns a JSON audit of AppKit file-drop registration on `canvas-viewport` and its ancestors.
     pub fn audit_canvas_drag_targets() -> String {
         #[cfg(target_os = "macos")]
