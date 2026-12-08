@@ -170,7 +170,7 @@ export function CanvasFrameArtboard(props: {
                 onContextMenu={(e) => props.onContextMenu(props.frame, e.pagePosition)}
                 class="flex-1 justify-between p-6" classList={{ "bg-card": !thumbUrl() && !transparentSurface() }}
               >
-                <If when={!thumbUrl()}>
+                <If when={!thumbUrl() && !liveUrl()}>
                   <View class="gap-1">
                     <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}>{props.frame.title}</Text>
                     <Text class={`text-muted-foreground ${CAP} line-clamp-1`}>{props.frame.file}</Text>
@@ -213,6 +213,7 @@ export function CanvasFrameArtboard(props: {
                     testID={`frame-webview-${fid}`} ref={(r) => { props.webViewRefs[fid] = r; }}
                     src={webViewSrc() ?? undefined} html={sampleHtml()} allowNavigation={["127.0.0.1", "localhost"]}
                     scrollable={props.currentTool() === "play"}
+                    style={{ opacity: paint.painted() === null && !ready() ? 0.001 : 1 }}
                     onLoad={(e) => {
                       if (adopted()?.url !== e.url) { savedEditRev = null; adopted.set(null); }
                       const ref = props.webViewRefs[fid];
@@ -241,7 +242,7 @@ export function CanvasFrameArtboard(props: {
                       };
                       if (!props.stage.deferLayersIfGesturing(fid, e.data, cb)) handleWebViewBridgeMessage(props.slug, e.data, fid, cb);
                     }}
-                    class="flex-1 opacity-100"
+                    class="flex-1"
                   />
                 </View>
               );
@@ -414,6 +415,7 @@ export function CanvasRaceSectionArtboards(props: {
                           testID={`frame-webview-race-${props.layout.race.raceId}-${cand().candidateId}`}
                           ref={(r) => { raceWebRef = r; }}
                           src={u() || undefined} allowNavigation={["127.0.0.1", "localhost"]} scrollable={false}
+                          style={{ opacity: loaded() === null && !candReady() ? 0.001 : 1 }}
                           onLoad={() => {
                             const theme = colorScheme();
                             syncFrameWebViewConfig(raceWebRef, { allowScroll: false, pick: false, theme });

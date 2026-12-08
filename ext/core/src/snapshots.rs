@@ -1158,9 +1158,14 @@ impl CapturePool {
 }
 
 static CAPTURE_POOL: OnceLock<Arc<CapturePool>> = OnceLock::new();
+static MIP_POOL: OnceLock<Arc<CapturePool>> = OnceLock::new();
 
 fn capture_pool() -> &'static Arc<CapturePool> {
     CAPTURE_POOL.get_or_init(|| CapturePool::new_configured(CAPTURE_WORKERS, true, None))
+}
+
+fn mip_pool() -> &'static Arc<CapturePool> {
+    MIP_POOL.get_or_init(|| CapturePool::new_configured(2, false, None))
 }
 
 fn frame_snapshot_key_parts(
@@ -1319,7 +1324,41 @@ fn enqueue_tiled_capture(job: TiledCaptureJob) -> Result<String, String> {
                     frame_server::frame_revision_in_dir(dir, file).as_deref() == Ok(&job.revision)
                 });
                 if fresh {
-                    let _ = save_canvas_capture_tiled(&cache_root, &job.slug, &job.key, &overview, &tiles);
+                    if !overview.is_empty() {
+                        for (tile_idx, tile_bytes) in &tiles {
+                            let tile_key = format!("{}{TILE_SUFFIX}{tile_idx}", job.key);
+                            if validate_key(&tile_key).is_ok() {
+                                let _ = save_snapshot(&cache_root, &job.slug, &tile_key, tile_bytes);
+                            }
+                        }
+                        if save_snapshot(&cache_root, &job.slug, &job.key, &overview).is_ok() {
+                            native_ffi::invalidate_metal_key(&job.key);
+                        }
+                        let mip_root = cache_root.clone();
+                        let mip_slug = job.slug.clone();
+                        let mip_key = job.key.clone();
+                        let mip_dedup = format!("mip:{}/{}", mip_slug, mip_key);
+                        mip_pool().enqueue(
+                            mip_dedup,
+                            Box::new(move || {
+                                if let Some(m1_img) = build_m1_from_tiles(&mip_key, &tiles) {
+                                    let m1_jpeg = save_mipmap_pyramid(&mip_root, &mip_slug, &mip_key, &m1_img);
+                                    let overview_crushed = peek_image_dimensions(&overview)
+                                        .is_some_and(|(ow, _)| ow < m1_img.width());
+                                    if overview_crushed {
+                                        if let Some(ref crisp_overview) = m1_jpeg {
+                                            let _ = save_snapshot(&mip_root, &mip_slug, &mip_key, crisp_overview);
+                                        }
+                                    }
+                                    native_ffi::invalidate_metal_key(&mip_key);
+                                } else {
+                                    save_mips_from_overview(&mip_root, &mip_slug, &mip_key, &overview);
+                                }
+                            }),
+                        );
+                    } else {
+                        let _ = save_canvas_capture_tiled(&cache_root, &job.slug, &job.key, &overview, &tiles);
+                    }
                 }
             }
         }),

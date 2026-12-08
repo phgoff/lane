@@ -1242,6 +1242,8 @@ static CVReturn dlCvDisplayLinkCallback(
     BOOL _presentsWithTransaction;
     BOOL _tornDown;
     BOOL _dirty;
+    BOOL _dirtyWatchdogPending;
+    BOOL _reattachPending;
     int _idleFrames;
     uint64_t _frameSeq;
     atomic_uint_fast64_t _completedFrameSeq;
@@ -1592,14 +1594,60 @@ static CVReturn dlCvDisplayLinkCallback(
 #pragma clang diagnostic pop
 }
 
+- (BOOL)syncFrameWithObservedHost {
+    if (!_observedHost) return NO;
+    NSRect b = _observedHost.bounds;
+    if (b.size.width >= 1.0 && b.size.height >= 1.0 && !NSEqualRects(self.frame, b)) {
+        self.frame = b;
+        return YES;
+    }
+    return NO;
+}
+
+- (void)scheduleTransactionDirtyWatchdog {
+    if (_dirtyWatchdogPending || _tornDown || !_active) return;
+    _dirtyWatchdogPending = YES;
+    __weak DLMetalCanvasView *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(32 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        DLMetalCanvasView *s = weakSelf;
+        if (!s) return;
+        s->_dirtyWatchdogPending = NO;
+        if (s->_tornDown || !s->_active || !s->_dirty || !s->_presentsWithTransaction) return;
+        if (!s.window) {
+            if (s->_hostTestId.length > 0) [s attachToHostTestId:s->_hostTestId retry:20];
+            return;
+        }
+        [s syncFrameWithObservedHost];
+        [s syncDrawableSize];
+        CAMetalLayer *layer = [s ensureMetalLayerConfigured];
+        if (layer) [layer setNeedsDisplay];
+    });
+}
+
 - (void)markDirty {
     if (_tornDown || !_active) return;
     _dirty = YES;
     _idleFrames = 0;
-    if (!self.window) return;
+    if (!self.window) {
+        if (_hostTestId.length > 0 && !self.superview && !_reattachPending) {
+            _reattachPending = YES;
+            NSString *hostId = [_hostTestId copy];
+            __weak DLMetalCanvasView *weakSelf = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                DLMetalCanvasView *s = weakSelf;
+                if (!s) return;
+                s->_reattachPending = NO;
+                if (!s->_tornDown && s->_active && !s.window && !s.superview) {
+                    [s attachToHostTestId:hostId retry:30];
+                }
+            });
+        }
+        return;
+    }
     if (_presentsWithTransaction) {
         CAMetalLayer *layer = [self ensureMetalLayerConfigured];
         [layer setNeedsDisplay];
+        [self scheduleTransactionDirtyWatchdog];
     } else {
         [self ensureDisplayLink];
         [self setDisplayLinkPaused:NO];
@@ -1610,13 +1658,23 @@ static CVReturn dlCvDisplayLinkCallback(
     if (_tornDown || !_active || !self.window) return;
     if (![layer isKindOfClass:CAMetalLayer.class]) return;
     CAMetalLayer *metalLayer = (CAMetalLayer *)layer;
-    _dirty = NO;
-    _idleFrames = 0;
+    [self syncFrameWithObservedHost];
     [self syncDrawableSize];
-    if (metalLayer.drawableSize.width < 1.0 || metalLayer.drawableSize.height < 1.0) return;
+    if (metalLayer.drawableSize.width < 1.0 || metalLayer.drawableSize.height < 1.0) {
+        _dirty = YES;
+        [self scheduleTransactionDirtyWatchdog];
+        return;
+    }
     @autoreleasepool {
         id<CAMetalDrawable> drawable = [metalLayer nextDrawable];
-        if (drawable) [self renderWithDrawable:drawable];
+        if (!drawable) {
+            _dirty = YES;
+            [self scheduleTransactionDirtyWatchdog];
+            return;
+        }
+        _dirty = NO;
+        _idleFrames = 0;
+        [self renderWithDrawable:drawable];
     }
 }
 
@@ -1729,9 +1787,10 @@ static CVReturn dlCvDisplayLinkCallback(
 }
 
 - (void)windowGeometryChanged:(__unused NSNotification *)note {
+    BOOL resized = [self syncFrameWithObservedHost];
     [self syncDrawableSize];
     [self updateViewportRectCache];
-    if (_dirty) [self markDirty];
+    if (resized || _dirty) [self markDirty];
 }
 
 - (void)viewDidMoveToWindow {
@@ -1852,6 +1911,11 @@ static CVReturn dlCvDisplayLinkCallback(
         // overview pool stays warm for instant reopen while freeing ~60-110 MB of IOAccelerator RAM.
         _detailPool = nil;
     } else {
+        if (_hostTestId.length > 0 && (!self.superview || !self.window)) {
+            [self attachToHostTestId:_hostTestId retry:30];
+        } else {
+            [self syncFrameWithObservedHost];
+        }
         [self markDirty];
     }
 }
@@ -3376,7 +3440,7 @@ void dl_metal_canvas_attach_host(void *view, const char *host_test_id_utf8) {
     DLMetalCanvasView *v = (__bridge DLMetalCanvasView *)view;
     NSString *hostId = @(host_test_id_utf8);
     dlMetalOnMain(^{
-        [v attachToHostTestId:hostId retry:10];
+        [v attachToHostTestId:hostId retry:45];
     });
 }
 

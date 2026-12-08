@@ -114,9 +114,12 @@ function appendFrameMetalItems(
   working: boolean,
   bezelBg: string,
   bezelBorder: string,
+  windowBg: string,
+  windowBorder: string,
 ): void {
   const off = chromeOffsets(frame, chrome);
   if (chrome && (off.padLeft > 0 || off.padTop > 0 || off.padRight > 0 || off.padBottom > 0)) {
+    const isWin = off.kind === "window";
     out.push({
       id: `${frame.id}:bezel`,
       x: frame.x,
@@ -125,8 +128,8 @@ function appendFrameMetalItems(
       h: frame.height + off.padTop + off.padBottom,
       radius: off.outerRadius,
       snapshotKey: "",
-      background: bezelBg,
-      border: bezelBorder,
+      background: isWin ? windowBg : bezelBg,
+      border: isWin ? windowBorder : bezelBorder,
       selected: selected && !working,
       working: false,
       zOrder: zBase,
@@ -217,6 +220,8 @@ export function NativeCanvasSurface(props: {
     void currentPreviewRevision();
     const bezelBg = token("bezel");
     const bezelBorder = token("bezel-border");
+    const windowBg = token("card");
+    const windowBorder = theme === "dark" ? token("border") : token("hairline");
 
     const items: MetalSceneItem[] = [];
     for (let i = 0; i < frames.length; i += 1) {
@@ -235,6 +240,8 @@ export function NativeCanvasSurface(props: {
         working.has(f.id),
         bezelBg,
         bezelBorder,
+        windowBg,
+        windowBorder,
       );
     }
     appendRaceMetalItems(items, props.slug, races, theme, frames.length * 2 + 10, draggedRace);

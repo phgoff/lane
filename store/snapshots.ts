@@ -279,8 +279,8 @@ function addProjectSnapshotKeys(slug: string, keys: readonly string[]): void {
   });
 }
 
-const STARTUP_REFRESH_DELAYS_MS = [250, 750, 1500] as const;
-const POST_CAPTURE_POLL_DELAYS_MS = [350, 750, 1250, 2000, 3000, 4000, 5000, 6000] as const;
+const STARTUP_REFRESH_DELAYS_MS = [120, 400, 1000] as const;
+const POST_CAPTURE_POLL_DELAYS_MS = [70, 110, 160, 240, 360, 550, 850, 1300, 2000, 3200, 5000] as const;
 const startupRefreshTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
 const prefetchedUrls = new Set<string>();
 
@@ -566,7 +566,7 @@ export function scheduleRaceSnapshotCapture(
     revision: rev,
     expectedKey,
   });
-  captureTimer ??= setTimeout(drainSnapshotQueue, CAPTURE_INTERVAL);
+  captureTimer ??= setTimeout(drainSnapshotQueue, nextDrainDelayMs());
 }
 
 type SnapshotCapture =
@@ -590,14 +590,22 @@ type SnapshotCapture =
       expectedKey: string;
     };
 
-const CAPTURE_INTERVAL = 350;
+const GESTURE_DEFER_MS = 350;
+const COLD_BATCH_DELAY_MS = 16;
+const FOLLOWUP_DRAIN_DELAY_MS = 80;
+const MAX_ASYNC_DISPATCH_PER_DRAIN = 8;
 const priorityCaptures = new Map<string, SnapshotCapture>();
 const pendingCaptures = new Map<string, SnapshotCapture>();
 let captureTimer: number | undefined;
 let cameraIdleAt = 0;
 
+function nextDrainDelayMs(): number {
+  const idleDelay = cameraIdleAt - Date.now();
+  return idleDelay > 0 ? idleDelay : COLD_BATCH_DELAY_MS;
+}
+
 export function deferFrameSnapshotCaptures(): void {
-  cameraIdleAt = Date.now() + CAPTURE_INTERVAL;
+  cameraIdleAt = Date.now() + GESTURE_DEFER_MS;
 }
 
 function pollForCapturedKey(
@@ -631,6 +639,77 @@ function pollForCapturedKey(
 
 const raceCaptureRetries = new Map<string, number>();
 
+function dispatchSnapshotCaptureTask(task: SnapshotCapture): boolean {
+  if (task.kind === "race") {
+    const checkRace = () =>
+      nativeSnapshotCaptureRaceCandidate(
+        task.slug,
+        task.raceId,
+        task.candidateId,
+        task.file,
+        task.theme,
+        task.width,
+        task.height,
+        task.revision,
+      );
+    const key = checkRace();
+    if (key) {
+      raceCaptureRetries.delete(task.expectedKey);
+      addProjectSnapshotKeys(task.slug, [key]);
+      markSnapshotTilesReady(task.slug, key);
+      prefetchSnapshotKeys(task.slug, [key]);
+      return false;
+    }
+    pollForCapturedKey(
+      task.slug,
+      task.expectedKey,
+      0,
+      () => {
+        const retries = raceCaptureRetries.get(task.expectedKey) ?? 0;
+        if (retries >= 2) return;
+        raceCaptureRetries.set(task.expectedKey, retries + 1);
+        scheduleRaceSnapshotCapture(
+          task.slug,
+          task.raceId,
+          task.candidateId,
+          task.file,
+          task.theme,
+          task.width,
+          task.height,
+          task.revision,
+        );
+      },
+      task.height > SNAPSHOT_TILE_MIN_HEIGHT ? checkRace : undefined,
+    );
+    return true;
+  }
+
+  const { slug, frameId, revision, theme } = task;
+  const frameMeta = untracked(() => {
+    const frame = lookupProjectFrame(slug, frameId);
+    return frame
+      ? { key: snapshotKey(frameId, revision, theme, frame.width, frame.height), height: frame.height }
+      : null;
+  });
+  const expectedKey = frameMeta?.key ?? null;
+  const checkFrame = () => nativeSnapshotCaptureFrame(slug, frameId, revision, theme);
+  const key = checkFrame();
+  if (key) {
+    addProjectSnapshotKeys(slug, [key]);
+    markSnapshotTilesReady(slug, key);
+    prefetchSnapshotKeys(slug, [key]);
+    return false;
+  }
+  pollForCapturedKey(
+    slug,
+    expectedKey,
+    0,
+    undefined,
+    (frameMeta?.height ?? 0) > SNAPSHOT_TILE_MIN_HEIGHT ? checkFrame : undefined,
+  );
+  return true;
+}
+
 function drainSnapshotQueue(): void {
   captureTimer = undefined;
   const idleDelay = cameraIdleAt - Date.now();
@@ -639,8 +718,9 @@ function drainSnapshotQueue(): void {
     return;
   }
 
-  // Drain synchronous disk-cache hits in a single pass so warm relaunches mark
-  // all pre-existing Retina tiles ready immediately without 350ms stalls per card.
+  // Drain synchronous disk-cache hits and batch cold capture enqueues into Rust's
+  // CapturePool immediately when the camera is idle, eliminating 350ms per-frame stalls.
+  let asyncDispatched = 0;
   while (priorityCaptures.size > 0 || pendingCaptures.size > 0) {
     const queue = priorityCaptures.size > 0 ? priorityCaptures : pendingCaptures;
     const next = queue.entries().next();
@@ -650,82 +730,18 @@ function drainSnapshotQueue(): void {
 
     let dispatchedAsync = false;
     try {
-      if (task.kind === "race") {
-        const checkRace = () =>
-          nativeSnapshotCaptureRaceCandidate(
-            task.slug,
-            task.raceId,
-            task.candidateId,
-            task.file,
-            task.theme,
-            task.width,
-            task.height,
-            task.revision,
-          );
-        const key = checkRace();
-        if (key) {
-          raceCaptureRetries.delete(task.expectedKey);
-          addProjectSnapshotKeys(task.slug, [key]);
-          markSnapshotTilesReady(task.slug, key);
-          prefetchSnapshotKeys(task.slug, [key]);
-        } else {
-          dispatchedAsync = true;
-          pollForCapturedKey(
-            task.slug,
-            task.expectedKey,
-            0,
-            () => {
-              const retries = raceCaptureRetries.get(task.expectedKey) ?? 0;
-              if (retries >= 2) return;
-              raceCaptureRetries.set(task.expectedKey, retries + 1);
-              scheduleRaceSnapshotCapture(
-                task.slug,
-                task.raceId,
-                task.candidateId,
-                task.file,
-                task.theme,
-                task.width,
-                task.height,
-                task.revision,
-              );
-            },
-            task.height > SNAPSHOT_TILE_MIN_HEIGHT ? checkRace : undefined,
-          );
-        }
-      } else {
-        const { slug, frameId, revision, theme } = task;
-        const frameMeta = untracked(() => {
-          const frame = lookupProjectFrame(slug, frameId);
-          return frame
-            ? { key: snapshotKey(frameId, revision, theme, frame.width, frame.height), height: frame.height }
-            : null;
-        });
-        const expectedKey = frameMeta?.key ?? null;
-        const checkFrame = () => nativeSnapshotCaptureFrame(slug, frameId, revision, theme);
-        const key = checkFrame();
-        if (key) {
-          addProjectSnapshotKeys(slug, [key]);
-          markSnapshotTilesReady(slug, key);
-          prefetchSnapshotKeys(slug, [key]);
-        } else {
-          dispatchedAsync = true;
-          pollForCapturedKey(
-            slug,
-            expectedKey,
-            0,
-            undefined,
-            (frameMeta?.height ?? 0) > SNAPSHOT_TILE_MIN_HEIGHT ? checkFrame : undefined,
-          );
-        }
-      }
+      dispatchedAsync = dispatchSnapshotCaptureTask(task);
     } catch {
     }
 
     if (dispatchedAsync) {
-      if (priorityCaptures.size > 0 || pendingCaptures.size > 0) {
-        captureTimer ??= setTimeout(drainSnapshotQueue, CAPTURE_INTERVAL);
+      asyncDispatched += 1;
+      if (asyncDispatched >= MAX_ASYNC_DISPATCH_PER_DRAIN) {
+        if (priorityCaptures.size > 0 || pendingCaptures.size > 0) {
+          captureTimer ??= setTimeout(drainSnapshotQueue, FOLLOWUP_DRAIN_DELAY_MS);
+        }
+        return;
       }
-      return;
     }
   }
 }
@@ -757,7 +773,7 @@ export function scheduleFrameSnapshotCapture(
   } else if (!priorityCaptures.has(entryKey)) {
     pendingCaptures.set(entryKey, task);
   }
-  captureTimer ??= setTimeout(drainSnapshotQueue, CAPTURE_INTERVAL);
+  captureTimer ??= setTimeout(drainSnapshotQueue, nextDrainDelayMs());
 }
 
 export interface ViewportCamera {

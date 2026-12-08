@@ -1,6 +1,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
+#import <ImageIO/ImageIO.h>
 #import <math.h>
 #import <stdatomic.h>
 #import <stdbool.h>
@@ -52,8 +53,20 @@ static CGImageRef dlBestCGImage(NSImage *image) {
 
 static NSData *dlEncodeCGImage(CGImageRef cgImage, CFStringRef utType, CGFloat quality) {
     if (!cgImage) return nil;
+    CFStringRef targetType = utType ?: CFSTR("public.png");
+    NSMutableData *out = [NSMutableData data];
+    CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)out, targetType, 1, NULL);
+    if (dest) {
+        NSDictionary *props = CFEqual(targetType, CFSTR("public.jpeg"))
+            ? @{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(quality)}
+            : nil;
+        CGImageDestinationAddImage(dest, cgImage, (__bridge CFDictionaryRef)props);
+        BOOL ok = CGImageDestinationFinalize(dest);
+        CFRelease(dest);
+        if (ok && out.length > 0) return out;
+    }
     NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithCGImage:cgImage];
-    if (utType && CFEqual(utType, CFSTR("public.jpeg"))) {
+    if (CFEqual(targetType, CFSTR("public.jpeg"))) {
         NSData *encoded = [bitmap representationUsingType:NSBitmapImageFileTypeJPEG properties:@{NSImageCompressionFactor: @(quality)}];
         if (encoded.length) return encoded;
     }
@@ -378,7 +391,7 @@ static void loadOffscreenAndCapture(
     [[DLOffscreenCaptureHost shared] loadURL:reqURL size:NSMakeSize(width, height) completion:^(BOOL ok) {
         if (!ok) { [[DLOffscreenCaptureHost shared] scheduleIdleTeardown]; dispatch_semaphore_signal(done); return; }
         WKWebView *off = [DLOffscreenCaptureHost shared].webView;
-        static NSString *const waitJS = @DL_JS_WAIT_RENDER_READY "return await __dlWaitReady(document,700);";
+        static NSString *const waitJS = @DL_JS_WAIT_RENDER_READY "return await __dlWaitReady(document,320);";
         [off callAsyncJavaScript:waitJS arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld
                completionHandler:^(__unused id v, __unused NSError *e) {
             captureRectsSequentially(off, width, height, includeTiles, -1, tileCount, deadlineSec, results, done);
@@ -429,12 +442,30 @@ void dl_capture_canvas_tiled(
         });
 
         if (!dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC))) {
-            for (NSNumber *tileKey in [[results allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
-                CGImageRef cg = (__bridge CGImageRef)results[tileKey];
-                NSData *data = (tileKey.intValue < 0)
-                    ? dlEncodeCGImage(cg, CFSTR("public.jpeg"), 0.84)
-                    : dlEncodeCGImage(cg, CFSTR("public.png"), 0.0);
-                if (data.length) receive(context, tileKey.intValue, data.bytes, data.length);
+            NSArray<NSNumber *> *sortedKeys = [[results allKeys] sortedArrayUsingSelector:@selector(compare:)];
+            NSUInteger count = sortedKeys.count;
+            if (count > 0) {
+                NSMutableArray<id> *encoded = [NSMutableArray arrayWithCapacity:count];
+                for (NSUInteger i = 0; i < count; ++i) [encoded addObject:NSNull.null];
+                dispatch_apply(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+                    @autoreleasepool {
+                        NSNumber *tileKey = sortedKeys[i];
+                        CGImageRef cg = (__bridge CGImageRef)results[tileKey];
+                        NSData *data = (tileKey.intValue < 0)
+                            ? dlEncodeCGImage(cg, CFSTR("public.jpeg"), 0.84)
+                            : dlEncodeCGImage(cg, CFSTR("public.png"), 0.0);
+                        if (data.length) {
+                            @synchronized(encoded) { encoded[i] = data; }
+                        }
+                    }
+                });
+                for (NSUInteger i = 0; i < count; ++i) {
+                    id obj = encoded[i];
+                    if ([obj isKindOfClass:NSData.class]) {
+                        NSData *data = (NSData *)obj;
+                        receive(context, sortedKeys[i].intValue, data.bytes, data.length);
+                    }
+                }
             }
         }
     }

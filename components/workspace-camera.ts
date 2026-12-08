@@ -392,7 +392,7 @@ export function createWorkspaceCamera(pageKey: () => string, pageBounds: () => C
     const zoomChanged = zoom !== clampedZoom;
     const crossedStageUp = zoomChanged && stageChannel.crossedUp(clampedZoom, STAGE_CROSS_THRESHOLDS);
     panX = nextPanX; panY = nextPanY; zoom = clampedZoom;
-    deferFrameSnapshotCaptures();
+    if (!immediate) deferFrameSnapshotCaptures();
     if (immediate) { glide = null; flushCameraAnims(); commitSettledCamera(); return; }
 
     scheduleAnimFlush(zoomChanged);

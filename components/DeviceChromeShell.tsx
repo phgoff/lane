@@ -77,9 +77,9 @@ export function DeviceChromeShell(props: {
 
   const outerBg = () => {
     void colorScheme();
+    if (props.transparentSurface) return "transparent";
     if (isHandheld()) return token("bezel");
     if (isWindow()) return token("card");
-    if (props.transparentSurface) return "transparent";
     return props.frame.background ?? token("card");
   };
 
@@ -93,6 +93,7 @@ export function DeviceChromeShell(props: {
 
   const outerShadow = () => {
     if (props.boxShadow !== undefined) return props.boxShadow;
+    if (props.transparentSurface) return undefined;
     if (isHandheld()) {
       return "0 12px 28px rgba(0, 0, 0, 0.16)";
     }
