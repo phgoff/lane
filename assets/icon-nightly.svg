@@ -1,103 +1,114 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <!-- Apple macOS HIG continuous-curvature squircle (824x824 centered at 100,100) -->
-    <path id="squircle" d="
-      M 512,100
-      C 700,100 794,100 859,165
-      C 924,230 924,324 924,512
-      C 924,700 924,794 859,859
-      C 794,924 700,924 512,924
-      C 324,924 230,924 165,859
-      C 100,794 100,700 100,512
-      C 100,324 100,230 165,165
-      C 230,100 324,100 512,100 Z
-    "/>
+    <!-- Exact Apple macOS HIG G2 continuous-curvature squircle (824x824 centered at 100,100) -->
+    <path id="squircle" d="M 627.36,100.00 C 731.19,100.00 783.11,100.00 822.77,120.21 A 185.40,185.40 0 0,1 903.79,201.23 C 924.00,240.89 924.00,292.81 924.00,396.64 L 924.00,627.36 C 924.00,731.19 924.00,783.11 903.79,822.77 A 185.40,185.40 0 0,1 822.77,903.79 C 783.11,924.00 731.19,924.00 627.36,924.00 L 396.64,924.00 C 292.81,924.00 240.89,924.00 201.23,903.79 A 185.40,185.40 0 0,1 120.21,822.77 C 100.00,783.11 100.00,731.19 100.00,627.36 L 100.00,396.64 C 100.00,292.81 100.00,240.89 120.21,201.23 A 185.40,185.40 0 0,1 201.23,120.21 C 240.89,100.00 292.81,100.00 396.64,100.00 Z"/>
+    <clipPath id="squircleClip"><use href="#squircle"/></clipPath>
+
+    <!-- Hand-torn Japanese washi drafting tape geometries -->
+    <path id="vertTape" d="M 250,196.0 L 255.7,194.7 L 258.4,197.3 L 262.3,191.8 L 266.0,197.3 L 272.1,189.0 L 278.0,190.1 L 284.8,190.1 L 287.9,193.6 L 292.5,195.6 L 295.2,195.3 L 298.9,189.7 L 303.9,194.7 L 306.6,190.8 L 310.2,189.0 L 315.9,188.5 L 321.1,195.5 L 324.8,187.0 L 330.2,194.6 L 336.7,187.4 L 339.3,193.5 L 345.8,191.1 L 351.7,185.4 L 356.0,185.8 L 359.3,181.5 L 366.5,190.5 L 370.7,182.8 L 373.8,189.1 L 376.8,185.7 L 383.5,191.2 L 389.0,182.6 L 395.5,187.3 L 401.6,186.9 L 406.8,184.1 L 414.0,188.5 L 418.5,180.7 L 423.7,179.6 L 430.3,183.3 L 435.8,178.1 L 442,182.0 L 442,839.0 L 436.3,842.9 L 429.0,839.7 L 424.1,835.5 L 419.6,840.5 L 415.1,835.6 L 407.9,840.3 L 405.1,832.0 L 401.8,838.8 L 397.1,840.7 L 392.4,834.3 L 386.6,838.2 L 379.8,835.4 L 372.5,840.1 L 366.4,838.7 L 363.1,834.1 L 357.5,838.4 L 351.4,833.6 L 345.1,839.6 L 341.7,836.8 L 338.8,835.3 L 333.7,839.2 L 328.5,839.3 L 321.6,840.9 L 314.8,835.9 L 311.4,839.1 L 304.7,837.4 L 300.8,832.3 L 296.0,838.3 L 289.7,832.9 L 284.6,836.8 L 279.3,836.9 L 272.1,836.6 L 267.1,832.0 L 264.0,838.3 L 258.7,834.4 L 253.9,836.7 L 250,834.0 Z"/>
+    <path id="horizTape" d="M 250,568 L 824.0,568 L 821.0,571.3 L 829.3,575.6 L 823.2,579.0 L 824.5,582.7 L 826.1,588.7 L 820.5,592.0 L 826.6,596.3 L 821.7,599.9 L 828.1,607.1 L 820.7,612.1 L 824.5,616.2 L 820.2,620.7 L 825.5,627.3 L 816.8,631.7 L 823.5,638.2 L 820.0,642.6 L 825.0,646.5 L 824.5,653.4 L 817.2,656.2 L 822.5,663.2 L 821.4,667.4 L 816.5,673.5 L 819.9,678.3 L 814.7,681.3 L 823.2,684.2 L 816.0,687.3 L 815.1,690.4 L 820.1,693.9 L 814.4,697.8 L 819.9,701.5 L 813.0,707.4 L 816.9,712.3 L 815.4,715.7 L 816.5,718.5 L 819.4,724.2 L 820.8,729.5 L 814.0,736.5 L 819.9,739.8 L 814.8,743.4 L 818.5,750.5 L 813.3,754.4 L 815.0,760 L 250,760 Z"/>
+    <clipPath id="vertClip"><use href="#vertTape"/></clipPath>
+    <clipPath id="horizClip"><use href="#horizTape"/></clipPath>
+    <rect id="overlapRect" x="250" y="568" width="192" height="192"/>
+    <clipPath id="overlapClip"><use href="#overlapRect"/></clipPath>
 
     <!-- Subtle macOS Dock drop shadow -->
     <filter id="dockShadow" x="-15%" y="-12%" width="130%" height="135%">
-      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#020612" flood-opacity="0.34"/>
-      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#020612" flood-opacity="0.22"/>
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#000000" flood-opacity="0.38"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.24"/>
     </filter>
 
-    <!-- Clean, ring-free flat matte midnight navy background (zero 8-bit banding) -->
-    <!-- Subtle luminous lift directly behind bird, wide feather so no ring appears -->
-    <filter id="birdGlow" filterUnits="userSpaceOnUse" x="100" y="100" width="824" height="824">
-      <feDropShadow dx="0" dy="10" stdDeviation="18" flood-color="#040814" flood-opacity="0.45"/>
+    <!-- Paper-thin flat-lay tape adhesion shadow -->
+    <filter id="tapeAdhesion" filterUnits="userSpaceOnUse" x="100" y="100" width="824" height="824">
+      <feDropShadow dx="0" dy="1.6" stdDeviation="1.6" flood-color="#000000" flood-opacity="0.24"/>
     </filter>
-    <clipPath id="squircleClip"><use href="#squircle"/></clipPath>
 
-    <!-- Subtle glass rim highlight -->
-    <linearGradient id="rimLight" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.22"/>
-      <stop offset="22%" stop-color="#FFFFFF" stop-opacity="0.06"/>
-      <stop offset="85%" stop-color="#FFFFFF" stop-opacity="0.02"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0.30"/>
+    <!-- Fine-tooth 300gsm cold-press archival cotton paper relief -->
+    <filter id="cottonPaper" filterUnits="userSpaceOnUse" x="100" y="100" width="824" height="824" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.155" numOctaves="5" seed="17" result="tooth"/>
+      <feDiffuseLighting in="tooth" lighting-color="#D2D7E2" surfaceScale="0.90" result="lit">
+        <feDistantLight azimuth="132" elevation="62"/>
+      </feDiffuseLighting>
+      <feColorMatrix in="lit" type="saturate" values="0"/>
+    </filter>
+
+    <!-- Subtle organic mottled washi crepe-paper fiber texture -->
+    <filter id="washiLight" filterUnits="userSpaceOnUse" x="200" y="140" width="680" height="730" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.032 0.068" numOctaves="4" seed="31" result="f"/>
+      <feFlood flood-color="#FF9E80" result="c"/>
+      <feComposite in="c" in2="f" operator="in"/>
+    </filter>
+    <filter id="washiDark" filterUnits="userSpaceOnUse" x="200" y="140" width="680" height="730" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.064 0.032" numOctaves="4" seed="53" result="f"/>
+      <feFlood flood-color="#A83114" result="c"/>
+      <feComposite in="c" in2="f" operator="in"/>
+    </filter>
+    <filter id="overlapLight" filterUnits="userSpaceOnUse" x="230" y="550" width="240" height="240" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.038 0.072" numOctaves="4" seed="71" result="f"/>
+      <feFlood flood-color="#FF7942" result="c"/>
+      <feComposite in="c" in2="f" operator="in"/>
+    </filter>
+    <filter id="overlapDark" filterUnits="userSpaceOnUse" x="230" y="550" width="240" height="240" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.072 0.038" numOctaves="4" seed="89" result="f"/>
+      <feFlood flood-color="#B82400" result="c"/>
+      <feComposite in="c" in2="f" operator="in"/>
+    </filter>
+
+    <!-- Subtle inner squircle rim for crisp Light & Dark Dock contrast -->
+    <linearGradient id="rimStroke" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="25%" stop-color="#FFFFFF" stop-opacity="0.05"/>
+      <stop offset="80%" stop-color="#000000" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.42"/>
     </linearGradient>
 
-    <!-- Frosted Pearl & Iridescent Sky-Lavender facets (4.9 palette) -->
-    <linearGradient id="nBackWing" x1="222" y1="332" x2="478" y2="518" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#BAE6FD"/>
-      <stop offset="55%" stop-color="#A5C8FF"/>
-      <stop offset="100%" stop-color="#A5B4FC"/>
-    </linearGradient>
-
-    <linearGradient id="nFrontWing" x1="298" y1="236" x2="544" y2="518" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#F8FAFF"/>
-      <stop offset="55%" stop-color="#DBEAFE"/>
-      <stop offset="100%" stop-color="#C7D2FE"/>
-    </linearGradient>
-
-    <linearGradient id="nHeroBody" x1="478" y1="300" x2="714" y2="562" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="52%" stop-color="#EEF2FF"/>
-      <stop offset="100%" stop-color="#DDD6FE"/>
-    </linearGradient>
-
-    <linearGradient id="nHead" x1="622" y1="368" x2="776" y2="562" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#E0E7FF"/>
-      <stop offset="55%" stop-color="#C7D2FE"/>
-      <stop offset="100%" stop-color="#A5B4FC"/>
-    </linearGradient>
-
-    <linearGradient id="nBelly" x1="478" y1="518" x2="714" y2="692" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#C7D2FE"/>
-      <stop offset="55%" stop-color="#DBEAFE"/>
-      <stop offset="100%" stop-color="#E0E7FF"/>
-    </linearGradient>
-
-    <linearGradient id="nTail" x1="478" y1="518" x2="382" y2="796" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#C4B5FD"/>
-      <stop offset="48%" stop-color="#E0E7FF"/>
-      <stop offset="100%" stop-color="#F8FAFF"/>
-    </linearGradient>
-
-    <linearGradient id="nBeak" x1="755" y1="368" x2="848" y2="434" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#DBEAFE"/>
+    <!-- Paper-thin overlap edge contact shadow -->
+    <linearGradient id="edgeStepShadow" x1="0" y1="760" x2="0" y2="764" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5A1200" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#5A1200" stop-opacity="0"/>
     </linearGradient>
   </defs>
 
-  <!-- Squircle Base (pure matte midnight navy, zero banding/rings) -->
-  <use href="#squircle" fill="#0F172A" filter="url(#dockShadow)"/>
-  <use href="#squircle" fill="none" stroke="url(#rimLight)" stroke-width="3"/>
+  <!-- Squircle outer shadow -->
+  <use href="#squircle" fill="#15171C" filter="url(#dockShadow)"/>
 
-  <!-- Origami Bird (identical 7 facets to Main icon, frosted pearl-lavender Nightly finish) -->
   <g clip-path="url(#squircleClip)">
-    <g transform="translate(-16, 4)" filter="url(#birdGlow)" stroke-linejoin="round">
-      <!-- 1. Back Wing (tucked cleanly under Front Wing to prevent AA seam) -->
-      <polygon points="222,332 396,332 490,518" fill="url(#nBackWing)"/>
-      <!-- 2. Front Wing (tucked cleanly under Hero Center Body to prevent AA seam) -->
-      <polygon points="298,236 544,300 494,524 478,518" fill="url(#nFrontWing)"/>
-      <!-- 3. Lower Belly (tucked cleanly under Hero Center Body & Tail to prevent AA seam) -->
-      <polygon points="478,510 714,562 486,696 462,670" fill="url(#nBelly)"/>
-      <!-- 4. Head & Neck (tucked cleanly under Hero Center Body to prevent AA seam) -->
-      <polygon points="580,430 776,368 714,562 640,510" fill="url(#nHead)"/>
-      <!-- 5. Hero Center Body -->
-      <polygon points="544,300 714,562 478,518" fill="url(#nHeroBody)"/>
-      <!-- 6. Tail -->
-      <polygon points="478,518 494,716 382,796" fill="url(#nTail)"/>
-      <!-- 7. Beak -->
-      <polygon points="776,368 848,434 753,434" fill="url(#nBeak)"/>
+    <!-- 1. Archival cotton paper base -->
+    <rect x="100" y="100" width="824" height="824" fill="#15171C"/>
+
+    <!-- 2. Fine-tooth 300gsm cold-press cotton paper surface relief -->
+    <rect x="100" y="100" width="824" height="824" fill="#15171C" filter="url(#cottonPaper)" opacity="0.09"/>
+
+    <!-- 3. Vertical & horizontal drafting-tape base strips (with paper-thin adhesion shadow) -->
+    <g filter="url(#tapeAdhesion)">
+      <use href="#vertTape" fill="#E86746"/>
+      <use href="#horizTape" fill="#E56342"/>
     </g>
+
+    <!-- 4. Single-layer crepe-washi fiber texture on vertical & horizontal strips -->
+    <g clip-path="url(#vertClip)">
+      <rect x="235" y="165" width="220" height="690" fill="#FF9E80" filter="url(#washiLight)" opacity="0.14"/>
+      <rect x="235" y="165" width="220" height="690" fill="#A83114" filter="url(#washiDark)" opacity="0.16"/>
+      <rect x="235" y="165" width="220" height="690" fill="#15171C" filter="url(#cottonPaper)" opacity="0.06"/>
+    </g>
+    <g clip-path="url(#horizClip)">
+      <rect x="442" y="555" width="395" height="220" fill="#FF9E80" filter="url(#washiLight)" opacity="0.14"/>
+      <rect x="442" y="555" width="395" height="220" fill="#A83114" filter="url(#washiDark)" opacity="0.16"/>
+      <rect x="442" y="555" width="395" height="220" fill="#15171C" filter="url(#cottonPaper)" opacity="0.06"/>
+    </g>
+
+    <!-- 5. Jewel-saturated double-layer translucent overlap square (exact 192x192 intersection) -->
+    <g clip-path="url(#overlapClip)">
+      <use href="#overlapRect" fill="#FA480E"/>
+      <rect x="246" y="564" width="200" height="200" fill="#FF7942" filter="url(#overlapLight)" opacity="0.15"/>
+      <rect x="246" y="564" width="200" height="200" fill="#B82400" filter="url(#overlapDark)" opacity="0.15"/>
+      <rect x="246" y="564" width="200" height="200" fill="#15171C" filter="url(#cottonPaper)" opacity="0.05"/>
+      <rect x="250" y="568" width="192" height="1.5" fill="#FFAA8C" opacity="0.22"/>
+    </g>
+    <rect x="250" y="760" width="192" height="4" fill="url(#edgeStepShadow)"/>
+
+    <!-- 6. Crisp macOS squircle inner rim & hairline edge -->
+    <use href="#squircle" fill="none" stroke="url(#rimStroke)" stroke-width="2.5"/>
+    <use href="#squircle" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="2"/>
   </g>
 </svg>
