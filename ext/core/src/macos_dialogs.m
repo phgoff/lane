@@ -185,6 +185,27 @@ void dl_pick_open_files(
 }
 
 static char kDLComposerAccentKey;
+static NSMapTable<NSTextStorage *, NSTextView *> *gDLComposerStorageMap = nil;
+
+static NSView *dlFindVisibleViewByIdentifier(NSView *root, NSString *target) {
+    if (!root || root.isHidden) return nil;
+    if ([root.accessibilityIdentifier isEqualToString:target]) return root;
+    for (NSView *child in root.subviews) {
+        NSView *found = dlFindVisibleViewByIdentifier(child, target);
+        if (found) return found;
+    }
+    return nil;
+}
+
+static NSView *dlFindVisibleViewInAppWindows(NSString *target) {
+    Class offscreenCls = NSClassFromString(@"DLOffscreenWindow");
+    for (NSWindow *w in NSApp.windows) {
+        if (!w.isVisible || (offscreenCls && [w isKindOfClass:offscreenCls]) || w.alphaValue <= 0.01) continue;
+        NSView *found = dlFindVisibleViewByIdentifier(w.contentView, target);
+        if (found) return found;
+    }
+    return dlFindViewInAppWindows(target, NO);
+}
 
 static NSTextView *dlFindFirstTextView(NSView *root) {
     if (!root) return nil;
@@ -237,15 +258,19 @@ static void dlApplyComposerSkillHighlight(NSTextView *textView, NSColor *accent)
         if (tlm && tcs && tcs.documentRange) {
             [tlm removeRenderingAttribute:NSForegroundColorAttributeName forTextRange:tcs.documentRange];
             id<NSTextLocation> docStart = tcs.documentRange.location;
+            NSUInteger storageLen = tcs.attributedString.length;
             for (NSTextCheckingResult *m in matches) {
                 NSRange r = [m rangeAtIndex:1];
-                if (r.location == NSNotFound || r.length == 0) continue;
+                if (r.location == NSNotFound || r.length == 0 || NSMaxRange(r) > storageLen) continue;
                 id<NSTextLocation> startLoc = [tcs locationFromLocation:docStart withOffset:(NSInteger)r.location];
                 id<NSTextLocation> endLoc = startLoc ? [tcs locationFromLocation:startLoc withOffset:(NSInteger)r.length] : nil;
                 NSTextRange *tr = (startLoc && endLoc) ? [[NSTextRange alloc] initWithLocation:startLoc endLocation:endLoc] : nil;
                 if (tr) {
                     [tlm addRenderingAttribute:NSForegroundColorAttributeName value:accent forTextRange:tr];
                 }
+            }
+            if (tlm.textViewportLayoutController) {
+                [tlm.textViewportLayoutController layoutViewport];
             }
             [textView setNeedsDisplay:YES];
             return;
@@ -266,6 +291,17 @@ static void dlApplyComposerSkillHighlight(NSTextView *textView, NSColor *accent)
     }
 }
 
+static void dlScheduleComposerHighlight(NSTextView *tv) {
+    if (!tv) return;
+    __weak NSTextView *weakTv = tv;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSTextView *liveTv = weakTv;
+        if (!liveTv) return;
+        NSColor *latest = objc_getAssociatedObject(liveTv, &kDLComposerAccentKey);
+        if (latest) dlApplyComposerSkillHighlight(liveTv, latest);
+    });
+}
+
 @interface DLComposerHighlightObserver : NSObject
 @end
 
@@ -276,6 +312,18 @@ static void dlApplyComposerSkillHighlight(NSTextView *textView, NSColor *accent)
     NSColor *accent = objc_getAssociatedObject(tv, &kDLComposerAccentKey);
     if (accent) {
         dlApplyComposerSkillHighlight(tv, accent);
+        dlScheduleComposerHighlight(tv);
+    }
+}
+
+- (void)handleTextStorageDidProcessEditing:(NSNotification *)note {
+    NSTextStorage *storage = [note.object isKindOfClass:NSTextStorage.class] ? (NSTextStorage *)note.object : nil;
+    if (!storage || !gDLComposerStorageMap) return;
+    NSTextView *tv = [gDLComposerStorageMap objectForKey:storage];
+    if (!tv) return;
+    NSColor *accent = objc_getAssociatedObject(tv, &kDLComposerAccentKey);
+    if (accent) {
+        dlScheduleComposerHighlight(tv);
     }
 }
 @end
@@ -284,10 +332,15 @@ static void dlEnsureComposerHighlightObserver(void) {
     static DLComposerHighlightObserver *observer = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
+        gDLComposerStorageMap = [NSMapTable weakToWeakObjectsMapTable];
         observer = [[DLComposerHighlightObserver alloc] init];
         [NSNotificationCenter.defaultCenter addObserver:observer
                                                selector:@selector(handleTextDidChange:)
                                                    name:NSTextDidChangeNotification
+                                                 object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:observer
+                                               selector:@selector(handleTextStorageDidProcessEditing:)
+                                                   name:NSTextStorageDidProcessEditingNotification
                                                  object:nil];
     });
 }
@@ -302,15 +355,18 @@ void dl_style_composer_tokens(const char *view_id_utf8, const char *accent_hex_u
     void (^apply)(void) = ^{
         if (!NSApp) return;
         dlEnsureComposerHighlightObserver();
-        NSView *host = dlFindViewInAppWindows(viewId, NO);
+        NSView *host = dlFindVisibleViewInAppWindows(viewId);
         NSTextView *tv = dlFindFirstTextView(host);
         if (!tv) return;
         NSColor *accent = dlColorFromHexString(hex);
         objc_setAssociatedObject(tv, &kDLComposerAccentKey, accent, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (tv.textStorage && gDLComposerStorageMap) {
+            [gDLComposerStorageMap setObject:tv forKey:tv.textStorage];
+        }
         dlApplyComposerSkillHighlight(tv, accent);
-        // Re-apply once after NSH flushes pending controlled value updates into NSTextStorage.
+        dlScheduleComposerHighlight(tv);
         __weak NSTextView *weakTv = tv;
-        dispatch_async(dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
             NSTextView *liveTv = weakTv;
             if (!liveTv) return;
             NSColor *latest = objc_getAssociatedObject(liveTv, &kDLComposerAccentKey);

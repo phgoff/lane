@@ -999,6 +999,8 @@ export function ChatDrawer(props: {
     }
   };
 
+  const composerInputId = () => `chat-composer-input-${props.slug}`;
+
   let lastSlug = props.slug;
   effect(() => {
     const slug = props.slug;
@@ -1009,9 +1011,11 @@ export function ChatDrawer(props: {
 
   effect(() => {
     if (props.active === false) return;
+    const viewId = composerInputId();
     void chatDraft();
+    void composerHeight();
     void colorScheme();
-    nativeStyleComposerTokens("chat-composer-input", token("accent"));
+    nativeStyleComposerTokens(viewId, token("accent"));
   });
 
   const autocompleteOpen = computed(() => activeAutocomplete() !== null);
@@ -1277,24 +1281,25 @@ export function ChatDrawer(props: {
                     onRemoveFile={(path) => attachedFiles.update((prev) => prev.filter((item) => item.path !== path))}
                   />
 
-                  <Input
-                    testID="chat-composer-input"
-                    ref={(node) => { composerInput = node; }} value={chatDraft()}
-                    onChange={({ value }) => { if (dismissedAutocompleteDraft() !== null && value !== dismissedAutocompleteDraft()) dismissedAutocompleteDraft.set(null); chatDraft.set(value); }}
-                    onSubmit={() => { if (!acceptAutocomplete()) submitChat(); }}
-                    onFocus={() => {
-                      composerFocused.set(true);
-                      nativeStyleComposerTokens("chat-composer-input", token("accent"));
-                      unbindQueue ??= keymap.bind("mod+enter", () => submitChat("queue"), { when: "always", overFocused: true });
-                    }}
-                    onBlur={clearQueueShortcut}
-                    onKeyDown={(e) => { if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers)); }}
-                    onKeyUp={(e) => { if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers)); }}
-                    multiline submitBehavior="submit"
-                    onContentSizeChange={({ size }) => composerHeight.set(Math.min(96, Math.max(32, Math.ceil(size.height) + 8)))}
-                    placeholder="Ask anything. @ frames, $ skills" accessibilityLabel="Ask the agent…"
-                    style={{ height: composerHeight() }} class={`w-full min-w-0 bg-transparent px-1.5 py-1 text-foreground ${chatBody}`}
-                  />
+                  <View testID={composerInputId()} class="w-full min-w-0">
+                    <Input
+                      ref={(node) => { composerInput = node; }} value={chatDraft()}
+                      onChange={({ value }) => { if (dismissedAutocompleteDraft() !== null && value !== dismissedAutocompleteDraft()) dismissedAutocompleteDraft.set(null); chatDraft.set(value); }}
+                      onSubmit={() => { if (!acceptAutocomplete()) submitChat(); }}
+                      onFocus={() => {
+                        composerFocused.set(true);
+                        nativeStyleComposerTokens(composerInputId(), token("accent"));
+                        unbindQueue ??= keymap.bind("mod+enter", () => submitChat("queue"), { when: "always", overFocused: true });
+                      }}
+                      onBlur={clearQueueShortcut}
+                      onKeyDown={(e) => { if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers)); }}
+                      onKeyUp={(e) => { if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers)); }}
+                      multiline submitBehavior="submit"
+                      onContentSizeChange={({ size }) => composerHeight.set(Math.min(96, Math.max(32, Math.ceil(size.height) + 8)))}
+                      placeholder="Ask anything. @ frames, $ skills" accessibilityLabel="Ask the agent…"
+                      style={{ height: composerHeight() }} class={`w-full min-w-0 bg-transparent px-1.5 py-1 text-foreground ${chatBody}`}
+                    />
+                  </View>
 
                   <ChatComposerToolbar
                     slug={props.slug} busy={isBusy()} canSend={canSend()} sendsToQueue={sendsToQueue()} attachingFile={attachingFiles()}

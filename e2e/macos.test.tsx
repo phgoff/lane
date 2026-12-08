@@ -1452,6 +1452,7 @@ test("Chat skill picker discovers project and personal skills via $ and / trigge
   await app.keyboard.press("Enter");
   await app.waitFor("id:chat-skill-picker", { state: "gone" });
   expect(app.value(composer)).toBe("$frontend-design review this layout with $studio-polish ");
+  await app.type(composer, "and wrap cleanly onto a second line with $frontend-design");
   await app.wait(120);
 
   await app.screenshot(".e2e-shots/verify-skill-chips.png");
