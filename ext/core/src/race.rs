@@ -85,6 +85,18 @@ pub struct RaceCandidate {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub audit_diagnostics: Vec<AuditDiagnostic>,
     pub summary: String,
+    #[serde(default)]
+    pub revision: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<f64>,
+    #[serde(default)]
+    pub tool_calls: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
 }
 
 #[derive(JsObject, Clone, Debug, Serialize, Deserialize)]
@@ -99,6 +111,14 @@ pub struct RaceSession {
     pub canvas_x: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canvas_y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_frame_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_file: Option<String>,
+    #[serde(default)]
+    pub blind_mode: bool,
+    #[serde(default)]
+    pub blind_revealed: bool,
     pub candidates: Vec<RaceCandidate>,
 }
 
@@ -276,6 +296,72 @@ pub fn start_race_in_dir(
     start_race_slots_in_dir(proj_dir, slug, prompt, &slots)
 }
 
+fn parse_target_screen(prompt: &str, proj_dir: &Path) -> (Option<String>, Option<String>) {
+    for line in prompt.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("Target screen:") else {
+            continue;
+        };
+        let frame_id = rest
+            .split_once('[')
+            .and_then(|(_, after)| after.split_once(']'))
+            .map(|(id, _)| id.trim())
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        let file = rest
+            .split_once("] (")
+            .and_then(|(_, after)| after.split_once(')'))
+            .map(|(f, _)| f.trim())
+            .filter(|f| !f.is_empty() && !f.contains(".."))
+            .map(str::to_string);
+        if frame_id.is_some() || file.is_some() {
+            return (frame_id, file);
+        }
+    }
+    if let Ok(manifest) = crate::checkpoints::read_manifest_only(proj_dir) {
+        if let Some(first) = manifest.frames.into_iter().find(|f| f.hidden != Some(true)) {
+            return (Some(first.id), Some(first.file));
+        }
+    }
+    (None, None)
+}
+
+fn hash_dir_files(dir: &Path, hasher: &mut std::collections::hash_map::DefaultHasher) {
+    use std::hash::Hash;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.starts_with('.') || name == "_races" {
+            continue;
+        }
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.is_dir() {
+                hash_dir_files(&path, hasher);
+            } else if meta.is_file() {
+                name.hash(hasher);
+                meta.len().hash(hasher);
+                if let Ok(mtime) = meta.modified() {
+                    if let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                        dur.as_nanos().hash(hasher);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn workspace_fingerprint(dir: &Path) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hash_dir_files(&dir.join("pages"), &mut hasher);
+    hash_dir_files(&dir.join("_system"), &mut hasher);
+    hasher.finish()
+}
+
 pub fn start_race_slots_in_dir(
     proj_dir: &Path,
     slug: &str,
@@ -300,6 +386,7 @@ pub fn start_race_slots_in_dir(
     fs::create_dir_all(&race_dir)
         .map_err(|e| format!("Failed creating race workspace: {e}"))?;
 
+    let (target_frame_id, target_file) = parse_target_screen(trimmed, proj_dir);
     let mut candidates = Vec::with_capacity(slots.len());
     for (idx, (slot, harness)) in slots.iter().zip(harnesses).enumerate() {
         let base_label = harness.label;
@@ -309,13 +396,17 @@ pub fn start_race_slots_in_dir(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_string);
+        let display_model = clean_model.as_deref().map(|m| {
+            let prefix = format!("{}/", slot.harness);
+            m.strip_prefix(&prefix).unwrap_or(m)
+        });
         let clean_effort = slot
             .effort
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
             .map(str::to_string);
-        let label = match (&clean_model, &clean_effort) {
+        let label = match (display_model, &clean_effort) {
             (Some(m), Some(e)) => format!("{base_label} · {m} · {e}"),
             (Some(m), None) => format!("{base_label} · {m}"),
             (None, Some(e)) => format!("{base_label} · {e}"),
@@ -341,6 +432,12 @@ pub fn start_race_slots_in_dir(
                 "Isolated candidate ready · {}E / {}W",
                 report.error_count, report.warning_count
             ),
+            revision: 0,
+            started_ms: None,
+            finished_ms: None,
+            elapsed_ms: None,
+            tool_calls: 0,
+            activity: None,
         });
     }
 
@@ -353,6 +450,10 @@ pub fn start_race_slots_in_dir(
         winner_candidate_id: None,
         canvas_x: None,
         canvas_y: None,
+        target_frame_id,
+        target_file,
+        blind_mode: false,
+        blind_revealed: false,
         candidates,
     };
 
@@ -493,6 +594,9 @@ pub fn promote_winner_in_dir(
     }
     session.status = "promoted".to_string();
     session.winner_candidate_id = Some(candidate_id.to_string());
+    if session.blind_mode {
+        session.blind_revealed = true;
+    }
     for cand in &mut session.candidates {
         if cand.candidate_id == candidate_id {
             cand.status = RaceCandidateStatus::Promoted;
@@ -535,6 +639,456 @@ pub fn move_race_in_dir(
         return Ok(running.clone());
     }
     Ok(metadata.session)
+}
+
+pub fn set_blind_mode_in_dir(
+    proj_dir: &Path,
+    race_id: &str,
+    blind_mode: bool,
+    blind_revealed: bool,
+) -> Result<RaceSession, String> {
+    let mut active = ACTIVE_RUNS.lock().map_err(|_| "Race state lock poisoned")?;
+    let race_dir = race_dir_for(proj_dir, race_id)?;
+    let meta_path = race_dir.join("race.json");
+    let mut metadata = match active.get(&race_dir) {
+        Some(session) => RaceMetadata {
+            session: session.clone(),
+            winner_audit_summary: None,
+        },
+        None => read_race_metadata(&meta_path)?,
+    };
+    metadata.session.blind_mode = blind_mode;
+    metadata.session.blind_revealed = if blind_mode { blind_revealed } else { false };
+    atomic_write_json(&meta_path, &metadata)?;
+    if let Some(running) = active.get_mut(&race_dir) {
+        running.blind_mode = metadata.session.blind_mode;
+        running.blind_revealed = metadata.session.blind_revealed;
+        return Ok(running.clone());
+    }
+    Ok(metadata.session)
+}
+
+fn escape_html(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn format_card_elapsed(ms: Option<f64>) -> String {
+    let Some(ms) = ms.filter(|v| v.is_finite() && *v > 0.0) else {
+        return String::new();
+    };
+    let secs = ms / 1000.0;
+    if secs < 60.0 {
+        if secs < 10.0 {
+            format!("{secs:.1}s")
+        } else {
+            format!("{:.0}s", secs.round())
+        }
+    } else {
+        let mins = (secs / 60.0).floor() as u64;
+        let rem = (secs % 60.0).round() as u64;
+        format!("{mins}m {rem:02}s")
+    }
+}
+
+fn candidate_card_label(session: &RaceSession, cand: &RaceCandidate, idx: usize) -> (String, String) {
+    if session.blind_mode && !session.blind_revealed {
+        let letter = (b'A' + (idx.min(25) as u8)) as char;
+        return (format!("Contender {letter}"), "Blind arena".into());
+    }
+    let harness_name = cand.label.split(" · ").next().unwrap_or(&cand.label).trim();
+    if let Some(raw_model) = cand.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        let prefix = format!("{}/", cand.harness);
+        let clean = raw_model.strip_prefix(&prefix).unwrap_or(raw_model);
+        let sub = match cand.effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+            Some(effort) => format!("{harness_name} · {effort}"),
+            None => harness_name.to_owned(),
+        };
+        (clean.to_owned(), sub)
+    } else {
+        let sub = cand.effort.clone().unwrap_or_default();
+        (harness_name.to_owned(), sub)
+    }
+}
+
+fn load_candidate_thumb_bytes(
+    cache_root: &Path,
+    slug: &str,
+    race_id: &str,
+    cand: &RaceCandidate,
+    theme: &str,
+    width: i32,
+    height: i32,
+) -> Option<Vec<u8>> {
+    for rev in [cand.revision, 0] {
+        if let Ok(key) = crate::snapshots::race_snapshot_key_for_revision(
+            race_id,
+            &cand.candidate_id,
+            rev,
+            theme,
+            width,
+            height,
+        ) {
+            if let Ok(path) = crate::snapshots::resolve_snapshot_path(cache_root, slug, &key) {
+                if let Ok(bytes) = fs::read(&path) {
+                    if !bytes.is_empty() {
+                        return Some(bytes);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn build_race_card_html(
+    session: &RaceSession,
+    theme: &str,
+    cand_w: i32,
+    cand_h: i32,
+    thumbs: &[Option<String>],
+) -> String {
+    let dark = theme == "dark";
+    let (bg, surface, card, border, fg, muted, accent, live_bg, live_fg) = if dark {
+        ("#09090B", "#111114", "#18181B", "#27272A", "#FAFAFA", "#A1A1AA", "#558AF8", "rgba(34,197,94,0.14)", "#4ADE80")
+    } else {
+        ("#FFFFFF", "#F8FAFC", "#FFFFFF", "#E4E4E7", "#09090B", "#71717A", "#2463EB", "rgba(22,163,74,0.10)", "#15803D")
+    };
+    let prompt_clean = session
+        .prompt
+        .split("\n\n")
+        .next()
+        .unwrap_or(&session.prompt)
+        .trim();
+    let cols = session.candidates.len().clamp(2, 4);
+    let mut cards_html = String::new();
+    for (idx, cand) in session.candidates.iter().take(4).enumerate() {
+        let (title, subtitle) = candidate_card_label(session, cand, idx);
+        let is_winner = session.winner_candidate_id.as_deref() == Some(cand.candidate_id.as_str());
+        let elapsed = format_card_elapsed(cand.elapsed_ms);
+        let audit_text = if cand.audit_errors > 0 {
+            format!("{}E · {}W", cand.audit_errors, cand.audit_warnings)
+        } else if cand.audit_warnings > 0 {
+            format!("{}W", cand.audit_warnings)
+        } else {
+            "Clean".into()
+        };
+        let thumb_html = match thumbs.get(idx).and_then(Option::as_deref) {
+            Some(uri) => format!(r#"<img src="{uri}" alt="{}" />"#, escape_html(&title)),
+            None => format!(
+                r#"<div class="empty-shot"><span>{}</span><small>{cand_w} × {cand_h}</small></div>"#,
+                escape_html(&title)
+            ),
+        };
+        let winner_pill = if is_winner {
+            r#"<span class="winner-pill">Winner</span>"#
+        } else {
+            ""
+        };
+        let elapsed_html = if elapsed.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<span class="meta-pill">{}</span>"#, escape_html(&elapsed))
+        };
+        let subtitle_html = if subtitle.is_empty() {
+            String::new()
+        } else {
+            format!(r#"<div class="cand-sub">{}</div>"#, escape_html(&subtitle))
+        };
+        let winner_cls = if is_winner { " card-winner" } else { "" };
+        cards_html.push_str(&format!(
+            r#"<div class="cand-card{winner_cls}">
+  <div class="cand-head">
+    <div class="cand-ident">
+      <div class="cand-title-row"><span class="cand-title">{}</span>{winner_pill}</div>
+      {subtitle_html}
+    </div>
+    <div class="cand-metrics">{elapsed_html}<span class="audit-pill">{}</span></div>
+  </div>
+  <div class="shot-wrap">{thumb_html}</div>
+</div>"#,
+            escape_html(&title),
+            escape_html(&audit_text),
+        ));
+    }
+    let mode_pill = if session.blind_mode && !session.blind_revealed {
+        "Blind arena"
+    } else if session.blind_mode {
+        "Blind revealed"
+    } else {
+        "Race board"
+    };
+    format!(
+        r#"<!doctype html>
+<html lang="en" data-theme="{theme}">
+<head>
+<meta charset="utf-8" />
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{
+    width: 1440px; height: 810px; overflow: hidden;
+    background: {bg}; color: {fg};
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }}
+  .canvas {{
+    width: 100%; height: 100%; padding: 34px 40px 28px;
+    display: flex; flex-direction: column; gap: 22px;
+    background: radial-gradient(1200px 420px at 50% -80px, rgba(36,99,235,0.08), transparent 65%), {bg};
+  }}
+  .top {{ display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; }}
+  .brand-row {{ display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }}
+  .badge {{
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+    border-radius: 999px; border: 1px solid {border}; background: {card};
+    font-size: 12px; font-weight: 600; color: {fg};
+  }}
+  .badge-dot {{ width: 7px; height: 7px; border-radius: 999px; background: {accent}; }}
+  .mode-pill {{
+    padding: 4px 10px; border-radius: 999px; border: 1px solid {border};
+    background: {surface}; font-size: 12px; font-weight: 500; color: {muted};
+  }}
+  .prompt {{
+    font-size: 26px; font-weight: 650; letter-spacing: -0.025em; line-height: 1.22;
+    color: {fg}; max-width: 1040px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }}
+  .dims {{
+    font-size: 12px; font-weight: 500; color: {muted}; font-variant-numeric: tabular-nums;
+    padding: 6px 12px; border-radius: 999px; border: 1px solid {border}; background: {card};
+    white-space: nowrap;
+  }}
+  .grid {{
+    flex: 1; min-height: 0;
+    display: grid; grid-template-columns: repeat({cols}, minmax(0, 1fr)); gap: 20px;
+  }}
+  .cand-card {{
+    display: flex; flex-direction: column; min-height: 0;
+    border-radius: 16px; border: 1px solid {border}; background: {surface};
+    padding: 14px; gap: 12px;
+  }}
+  .card-winner {{ border-color: {accent}; box-shadow: 0 0 0 1px {accent}, 0 14px 36px -16px rgba(36,99,235,0.28); }}
+  .cand-head {{ display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }}
+  .cand-ident {{ min-width: 0; flex: 1; }}
+  .cand-title-row {{ display: flex; align-items: center; gap: 8px; }}
+  .cand-title {{
+    font-size: 15px; font-weight: 650; letter-spacing: -0.015em; color: {fg};
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }}
+  .cand-sub {{ font-size: 12px; color: {muted}; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
+  .winner-pill {{
+    padding: 2px 8px; border-radius: 999px; background: {live_bg}; color: {live_fg};
+    font-size: 11px; font-weight: 600;
+  }}
+  .cand-metrics {{ display: flex; align-items: center; gap: 6px; flex-shrink: 0; }}
+  .meta-pill, .audit-pill {{
+    padding: 3px 8px; border-radius: 999px; border: 1px solid {border}; background: {card};
+    font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; color: {muted};
+  }}
+  .shot-wrap {{
+    flex: 1; min-height: 0; border-radius: 10px; overflow: hidden;
+    border: 1px solid {border}; background: {card};
+    display: flex; align-items: flex-start; justify-content: center;
+  }}
+  .shot-wrap img {{ width: 100%; height: 100%; object-fit: cover; object-position: top center; display: block; }}
+  .empty-shot {{
+    width: 100%; height: 100%; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 6px; color: {muted};
+    font-size: 14px; font-weight: 500;
+  }}
+  .empty-shot small {{ font-size: 12px; opacity: 0.7; font-variant-numeric: tabular-nums; }}
+  .foot {{
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12px; color: {muted}; padding-top: 2px;
+  }}
+  .foot strong {{ color: {fg}; font-weight: 600; }}
+</style>
+</head>
+<body>
+<div class="canvas">
+  <div class="top">
+    <div>
+      <div class="brand-row">
+        <span class="badge"><span class="badge-dot"></span>Lane</span>
+        <span class="mode-pill">{mode_pill}</span>
+        <span class="mode-pill">{} contenders</span>
+      </div>
+      <div class="prompt">{}</div>
+    </div>
+    <div class="dims">{cand_w} × {cand_h}</div>
+  </div>
+  <div class="grid">{cards_html}</div>
+  <div class="foot">
+    <span><strong>Lane</strong> · Multi-agent visual design IDE for macOS</span>
+    <span>github.com/phgoff/lane</span>
+  </div>
+</div>
+</body>
+</html>"#,
+        session.candidates.len(),
+        escape_html(prompt_clean),
+    )
+}
+
+fn composite_fallback_race_card_png(
+    theme: &str,
+    thumb_bytes: &[Option<Vec<u8>>],
+) -> Result<Vec<u8>, String> {
+    use image::{imageops::FilterType, Rgba, RgbaImage};
+    let (w, h) = (1440u32, 810u32);
+    let bg = if theme == "dark" {
+        Rgba([9, 9, 11, 255])
+    } else {
+        Rgba([255, 255, 255, 255])
+    };
+    let card_bg = if theme == "dark" {
+        Rgba([24, 24, 27, 255])
+    } else {
+        Rgba([244, 244, 245, 255])
+    };
+    let mut img = RgbaImage::from_pixel(w, h, bg);
+    let count = thumb_bytes.len().clamp(1, 4) as u32;
+    let pad = 40u32;
+    let gap = 20u32;
+    let top = 124u32;
+    let bottom = 56u32;
+    let slot_w = (w - pad * 2 - gap * (count - 1)) / count;
+    let slot_h = h - top - bottom;
+    for (idx, maybe_bytes) in thumb_bytes.iter().take(4).enumerate() {
+        let sx = pad + (idx as u32) * (slot_w + gap);
+        for yy in top..(top + slot_h) {
+            for xx in sx..(sx + slot_w) {
+                img.put_pixel(xx, yy, card_bg);
+            }
+        }
+        if let Some(bytes) = maybe_bytes {
+            if let Ok(decoded) = image::load_from_memory(bytes) {
+                let resized = decoded.resize(slot_w, slot_h, FilterType::Triangle).into_rgba8();
+                let ox = sx + (slot_w.saturating_sub(resized.width())) / 2;
+                image::imageops::overlay(&mut img, &resized, i64::from(ox), i64::from(top));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .map_err(|e| format!("Encode fallback race card PNG: {e}"))?;
+    Ok(out)
+}
+
+/// Exports a shareable 16:9 Race Card PNG (Light or Dark) under `<proj>/_races/<race_id>/race-card-<theme>.png`.
+pub fn export_race_card_in_dir(
+    proj_dir: &Path,
+    slug: &str,
+    race_id: &str,
+    theme: &str,
+    origin: Option<&str>,
+) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let clean_theme = if theme.eq_ignore_ascii_case("dark") {
+        "dark"
+    } else {
+        "light"
+    };
+    let race_dir = race_dir_for(proj_dir, race_id)?;
+    let session = read_race(&race_dir.join("race.json"))?;
+    if session.candidates.is_empty() {
+        return Err("Race has no candidates to export".into());
+    }
+
+    let manifest = crate::checkpoints::read_manifest_only(proj_dir).ok();
+    let target_frame = manifest.as_ref().and_then(|m| {
+        session
+            .target_frame_id
+            .as_deref()
+            .and_then(|id| m.frames.iter().find(|f| f.id == id))
+            .or_else(|| {
+                session
+                    .target_file
+                    .as_deref()
+                    .and_then(|file| m.frames.iter().find(|f| f.file == file))
+            })
+            .or_else(|| m.frames.iter().find(|f| f.hidden != Some(true)))
+    });
+    let cand_w = target_frame.map_or(393, |f| f.width);
+    let cand_h = target_frame.map_or(852, |f| f.height);
+    let cache_root = crate::paths::resolve_cache_root();
+
+    let mut raw_thumbs: Vec<Option<Vec<u8>>> = Vec::with_capacity(session.candidates.len());
+    let mut data_uris: Vec<Option<String>> = Vec::with_capacity(session.candidates.len());
+    for cand in &session.candidates {
+        let mut bytes = load_candidate_thumb_bytes(
+            &cache_root,
+            slug,
+            race_id,
+            cand,
+            clean_theme,
+            cand_w,
+            cand_h,
+        );
+        if bytes.is_none() {
+            if let Some(orig) = origin {
+                let file = session
+                    .target_file
+                    .as_deref()
+                    .or_else(|| target_frame.map(|f| f.file.as_str()))
+                    .unwrap_or("pages/screen-1.html");
+                let url = format!("{orig}/design-race/{slug}/{race_id}/{}/{file}", cand.candidate_id);
+                bytes = crate::snapshots::capture_url_to_png_bytes(
+                    &format!("card-shot-{race_id}-{}", cand.candidate_id),
+                    &url,
+                    clean_theme,
+                    cand_w,
+                    cand_h,
+                );
+            }
+        }
+        let uri = bytes.as_deref().map(|b| {
+            let mime = if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                "image/jpeg"
+            } else {
+                "image/png"
+            };
+            format!("data:{mime};base64,{}", STANDARD.encode(b))
+        });
+        raw_thumbs.push(bytes);
+        data_uris.push(uri);
+    }
+
+    let card_dir = race_dir.join("_card");
+    fs::create_dir_all(&card_dir)
+        .map_err(|e| format!("Create race card directory: {e}"))?;
+    let card_html_name = format!("card-{clean_theme}.html");
+    let card_html_path = card_dir.join(&card_html_name);
+    let html = build_race_card_html(&session, clean_theme, cand_w, cand_h, &data_uris);
+    crate::atomic_write_file(&card_html_path, &html, "race card html")?;
+
+    let png_bytes = origin
+        .and_then(|orig| {
+            let url = format!("{orig}/design-race/{slug}/{race_id}/_card/{card_html_name}");
+            crate::snapshots::capture_url_to_png_bytes(
+                &format!("race-card-{race_id}-{clean_theme}"),
+                &url,
+                clean_theme,
+                1440,
+                810,
+            )
+        })
+        .map_or_else(|| composite_fallback_race_card_png(clean_theme, &raw_thumbs), Ok)?;
+
+    let out_path = race_dir.join(format!("race-card-{clean_theme}.png"));
+    fs::write(&out_path, &png_bytes)
+        .map_err(|e| format!("Write {}: {e}", out_path.display()))?;
+    Ok(out_path.to_string_lossy().into_owned())
 }
 
 pub fn discard_race_in_dir(proj_dir: &Path, race_id: &str) -> Result<bool, String> {
@@ -594,8 +1148,14 @@ pub fn run_race_candidates_in_dir(
         .map(|candidate| candidate_dir(&race_dir, &candidate.candidate_id))
         .collect::<Result<Vec<_>, _>>()?;
     session.status = "running".into();
+    let run_started_ms = acp::now_ms();
     for candidate in &mut session.candidates {
         candidate.status = RaceCandidateStatus::Running;
+        candidate.started_ms = Some(run_started_ms);
+        candidate.finished_ms = None;
+        candidate.elapsed_ms = Some(0.0);
+        candidate.tool_calls = 0;
+        candidate.activity = Some("Queued…".into());
         candidate.summary = format!("Running {} in isolated workspace…", candidate.label);
     }
     atomic_write_json(&meta_path, &session)?;
@@ -610,7 +1170,19 @@ pub fn run_race_candidates_in_dir(
         let worker = std::thread::Builder::new().spawn(move || {
             let outcome = std::panic::catch_unwind(|| {
                 let _permit = RACE_TURN_LIMITER.acquire();
-                let (status, message) = acp::run_isolated_candidate_turn(
+                let started_ms = acp::now_ms();
+                let mut last_fp = workspace_fingerprint(&dir);
+                if let Ok(mut active) = ACTIVE_RUNS.lock() {
+                    if let Some(sess) = active.get_mut(&worker_race) {
+                        let cand = &mut sess.candidates[index];
+                        cand.started_ms = Some(started_ms);
+                        cand.elapsed_ms = Some(0.0);
+                        cand.activity = Some("Starting agent…".into());
+                    }
+                }
+                let progress_race = worker_race.clone();
+                let progress_dir = dir.clone();
+                let (status, message, tool_calls) = acp::run_isolated_candidate_turn_with_progress(
                     acp::AcpTurnConfig {
                         turn_id: format!("{chat_id}-{}", acp::now_ms() as u64),
                         slug: slug.clone(),
@@ -630,11 +1202,35 @@ pub fn run_race_candidates_in_dir(
                         project_dir: dir.clone(),
                     },
                     CANDIDATE_TIMEOUT,
+                    move |progress| {
+                        let now = acp::now_ms();
+                        let fp = workspace_fingerprint(&progress_dir);
+                        let file_changed = fp != last_fp;
+                        if file_changed {
+                            last_fp = fp;
+                        }
+                        if let Ok(mut active) = ACTIVE_RUNS.lock() {
+                            if let Some(sess) = active.get_mut(&progress_race) {
+                                let cand = &mut sess.candidates[index];
+                                cand.elapsed_ms = Some((now - started_ms).max(0.0));
+                                cand.tool_calls = progress.tool_calls;
+                                cand.activity = progress.activity;
+                                if file_changed {
+                                    cand.revision = cand.revision.saturating_add(1);
+                                }
+                            }
+                        }
+                    },
                 );
+                let finished_ms = acp::now_ms();
+                let elapsed_ms = (finished_ms - started_ms).max(0.0);
                 let report = audit_project_dir(&dir, &slug);
                 (
                     status,
                     message,
+                    tool_calls,
+                    finished_ms,
+                    elapsed_ms,
                     report.error_count,
                     report.warning_count,
                     report.diagnostics.into_iter().take(12).collect::<Vec<_>>(),
@@ -645,15 +1241,21 @@ pub fn run_race_candidates_in_dir(
                 return;
             };
             match outcome {
-                Ok((status, message, errors, warnings, diagnostics)) => {
+                Ok((status, message, tool_calls, finished_ms, elapsed_ms, errors, warnings, diagnostics)) => {
                     let status = if status == acp::AcpTurnStatus::Completed {
                         RaceCandidateStatus::Completed
                     } else {
                         RaceCandidateStatus::Failed
                     };
-                    session.candidates[index].audit_errors = errors;
-                    session.candidates[index].audit_warnings = warnings;
-                    session.candidates[index].audit_diagnostics = diagnostics;
+                    let cand = &mut session.candidates[index];
+                    cand.audit_errors = errors;
+                    cand.audit_warnings = warnings;
+                    cand.audit_diagnostics = diagnostics;
+                    cand.tool_calls = tool_calls;
+                    cand.finished_ms = Some(finished_ms);
+                    cand.elapsed_ms = Some(elapsed_ms);
+                    cand.activity = None;
+                    cand.revision = cand.revision.saturating_add(1).max(1);
                     let message: String = message.chars().take(90).collect();
                     finish_candidate(
                         session,
@@ -662,12 +1264,21 @@ pub fn run_race_candidates_in_dir(
                         format!("{message} · {errors}E / {warnings}W"),
                     );
                 }
-                Err(_) => finish_candidate(
-                    session,
-                    index,
-                    RaceCandidateStatus::Failed,
-                    "Candidate worker panicked".into(),
-                ),
+                Err(_) => {
+                    let cand = &mut session.candidates[index];
+                    cand.activity = None;
+                    cand.finished_ms = Some(acp::now_ms());
+                    if let Some(s) = cand.started_ms {
+                        cand.elapsed_ms = Some((acp::now_ms() - s).max(0.0));
+                    }
+                    cand.revision = cand.revision.saturating_add(1).max(1);
+                    finish_candidate(
+                        session,
+                        index,
+                        RaceCandidateStatus::Failed,
+                        "Candidate worker panicked".into(),
+                    );
+                }
             }
             let written = atomic_write_json(&worker_race.join("race.json"), session).is_ok();
             if written && session.status == "completed" {
@@ -1084,6 +1695,62 @@ mod tests {
 
         assert!(move_race_in_dir(&dir, &session.race_id, f64::NAN, 0.0).is_err());
         assert!(move_race_in_dir(&dir, &session.race_id, 0.0, f64::INFINITY).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn race_tracks_target_screen_strips_model_prefix_and_reveals_blind_mode_on_promote() {
+        let dir = temp_proj("blind-target");
+        let prompt = "Redesign hero\n\nTarget screen: Home [f1] (pages/home.html). Make changes to this screen.";
+        let session = start_race_slots_in_dir(
+            &dir,
+            "race-demo",
+            prompt,
+            &[
+                RaceSlotInput {
+                    harness: "grok".into(),
+                    model: Some("grok/grok-4".into()),
+                    effort: Some("high".into()),
+                },
+                RaceSlotInput {
+                    harness: "claude".into(),
+                    model: Some("claude/sonnet-4".into()),
+                    effort: None,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(session.target_frame_id.as_deref(), Some("f1"));
+        assert_eq!(session.target_file.as_deref(), Some("pages/home.html"));
+        assert_eq!(session.candidates[0].label, "Grok Build · grok-4 · high");
+        assert_eq!(session.candidates[1].label, "Claude Code · sonnet-4");
+        assert!(!session.blind_mode);
+
+        let blinded = set_blind_mode_in_dir(&dir, &session.race_id, true, false).unwrap();
+        assert!(blinded.blind_mode);
+        assert!(!blinded.blind_revealed);
+
+        let mut checkpoints = CheckpointStore::default();
+        let promoted = promote_winner_in_dir(
+            &dir,
+            &session.race_id,
+            &session.candidates[0].candidate_id,
+            &mut checkpoints,
+        )
+        .unwrap();
+        assert!(promoted.blind_mode);
+        assert!(promoted.blind_revealed);
+
+        let card_path = export_race_card_in_dir(&dir, "race-demo", &session.race_id, "dark", None).unwrap();
+        let card_bytes = fs::read(&card_path).unwrap();
+        assert!(card_bytes.starts_with(&[0x89, b'P', b'N', b'G']));
+        let card_html = fs::read_to_string(
+            dir.join("_races").join(&session.race_id).join("_card/card-dark.html"),
+        )
+        .unwrap();
+        assert!(card_html.contains("grok-4"));
+        assert!(card_html.contains("Winner"));
+        assert!(card_html.contains("Blind revealed"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

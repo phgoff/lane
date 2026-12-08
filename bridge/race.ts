@@ -50,6 +50,23 @@ export function nativeRaceMove(slug: string, raceId: string, x: number, y: numbe
   return DesignCore.raceMove(slug, raceId, x, y);
 }
 
+export function nativeRaceSetBlindMode(
+  slug: string,
+  raceId: string,
+  blindMode: boolean,
+  blindRevealed: boolean,
+): RaceSession {
+  return DesignCore.raceSetBlindMode(slug, raceId, blindMode, blindRevealed);
+}
+
+export function nativeRaceExportCard(
+  slug: string,
+  raceId: string,
+  theme: "light" | "dark",
+): Promise<string> {
+  return Promise.resolve(DesignCore.raceExportCard(slug, raceId, theme));
+}
+
 export function nativeRaceDiscard(slug: string, raceId: string): Promise<boolean> {
   return Promise.resolve(DesignCore.raceDiscard(slug, raceId));
 }

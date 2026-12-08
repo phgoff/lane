@@ -63,6 +63,8 @@ const DEFAULT_SETTINGS: LaneSettings = {
   customHarnesses: [],
   mcpServers: [],
   aiAssetProvider: "none",
+  xaiApiKey: "",
+  xaiModel: "",
   falApiKey: "",
   falModel: "",
   geminiApiKey: "",
@@ -71,6 +73,7 @@ const DEFAULT_SETTINGS: LaneSettings = {
 
 const AI_ASSET_PROVIDERS: SelectItem[] = [
   { value: "none", title: "Prompt only" },
+  { value: "xai", title: "xAI Grok Imagine" },
   { value: "fal", title: "fal.ai" },
   { value: "gemini", title: "Gemini" },
 ];
@@ -422,10 +425,17 @@ export function SettingsDialog() {
   const serverResults = signal<Record<string, { ok: boolean; text: string }>>({});
   const copiedHintId = signal<string | null>(null);
   const hoveredHarnessId = signal<string | null>(null);
+  const revealXaiKey = signal(false);
   const revealFalKey = signal(false);
   const revealGeminiKey = signal(false);
+  const addedXai = signal(false);
   const addedFal = signal(false);
   const addedGemini = signal(false);
+  const showXaiCard = () =>
+    addedXai() ||
+    draft().aiAssetProvider === "xai" ||
+    Boolean((draft().xaiApiKey ?? "").trim()) ||
+    Boolean((draft().xaiModel ?? "").trim());
   const showFalCard = () =>
     addedFal() ||
     draft().aiAssetProvider === "fal" ||
@@ -436,6 +446,10 @@ export function SettingsDialog() {
     draft().aiAssetProvider === "gemini" ||
     Boolean(draft().geminiApiKey.trim()) ||
     Boolean(draft().geminiModel.trim());
+  const anyAiCardShown = () => showXaiCard() || showFalCard() || showGeminiCard();
+  const someAiCardHidden = () => !showXaiCard() || !showFalCard() || !showGeminiCard();
+  const xaiKeyVal = () => draft().xaiApiKey ?? "";
+  const xaiModelVal = () => draft().xaiModel ?? "";
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   cleanup(() => {
     if (copyTimer) clearTimeout(copyTimer);
@@ -516,13 +530,22 @@ export function SettingsDialog() {
 
   const patchDraft = (patch: Partial<LaneSettings>) =>
     draft.update((settings) => ({ ...settings, ...patch }));
-  const addAiProvider = (provider: "fal" | "gemini") => {
-    if (provider === "fal") addedFal.set(true);
+  const addAiProvider = (provider: "xai" | "fal" | "gemini") => {
+    if (provider === "xai") addedXai.set(true);
+    else if (provider === "fal") addedFal.set(true);
     else addedGemini.set(true);
     patchDraft({ aiAssetProvider: provider });
   };
-  const removeAiProvider = (provider: "fal" | "gemini") => {
-    if (provider === "fal") {
+  const removeAiProvider = (provider: "xai" | "fal" | "gemini") => {
+    if (provider === "xai") {
+      addedXai.set(false);
+      revealXaiKey.set(false);
+      patchDraft({
+        xaiApiKey: "",
+        xaiModel: "",
+        ...(draft().aiAssetProvider === "xai" ? { aiAssetProvider: "none" } : {}),
+      });
+    } else if (provider === "fal") {
       addedFal.set(false);
       revealFalKey.set(false);
       patchDraft({
@@ -1219,25 +1242,31 @@ export function SettingsDialog() {
                       <SettingsChoiceRow
                         inline={inlineChoices()}
                         label="Image generation"
-                        detail="Lane builds prompts locally from your project tokens. Add a provider key to generate images directly."
+                        detail="Lane builds prompts locally from your project tokens. Add an xAI, fal.ai, or Gemini key to generate or edit images directly."
                         value={draft().aiAssetProvider || "none"}
                         items={AI_ASSET_PROVIDERS}
                         onChange={(aiAssetProvider) => {
+                          if (aiAssetProvider === "xai") addedXai.set(true);
                           if (aiAssetProvider === "fal") addedFal.set(true);
                           if (aiAssetProvider === "gemini") addedGemini.set(true);
                           patchDraft({ aiAssetProvider });
                         }}
                       />
 
-                      <If when={!showFalCard() && !showGeminiCard()}>
+                      <If when={!anyAiCardShown()}>
                         <View class="rounded-lg border border-hairline bg-card px-3">
                           <View class="flex-row items-center justify-between gap-3 py-2.5">
                             <Text class="flex-1 min-w-0 text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
-                              Add a fal.ai or Gemini key to generate images directly. Keys stay on this Mac.
+                              Add an xAI Grok Imagine, fal.ai, or Gemini key to generate and edit images directly. Keys stay on this Mac.
                             </Text>
                             <StatusLabel active={false} text="Prompt only" />
                           </View>
                           <View class="flex-row flex-wrap items-center gap-2 border-t border-hairline py-2.5">
+                            <AddProviderButton
+                              testID="ai-assets-add-xai"
+                              provider="xAI"
+                              onPress={() => addAiProvider("xai")}
+                            />
                             <AddProviderButton
                               testID="ai-assets-add-fal"
                               provider="fal.ai"
@@ -1248,6 +1277,46 @@ export function SettingsDialog() {
                               provider="Gemini"
                               onPress={() => addAiProvider("gemini")}
                             />
+                          </View>
+                        </View>
+                      </If>
+
+                      <If when={showXaiCard()}>
+                        <View class="rounded-lg border border-hairline bg-card px-3">
+                          <View class="flex-row items-center justify-between gap-2 py-2">
+                            <View class="flex-row items-center gap-2.5">
+                              <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}] line-clamp-1`}>xAI Grok Imagine</Text>
+                              <StatusLabel
+                                active={Boolean(xaiKeyVal().trim())}
+                                text={xaiKeyVal().trim() ? "Key saved" : "Key needed"}
+                              />
+                            </View>
+                            <UiIconButton
+                              icon="Trash2"
+                              accessibilityLabel="Remove xAI"
+                              tooltip="Remove"
+                              onPress={() => removeAiProvider("xai")}
+                            />
+                          </View>
+                          <View class="gap-3 border-t border-hairline py-3">
+                            <SettingsField label="API key">
+                              <SecretInput
+                                accessibilityLabel="xAI API key"
+                                placeholder="xai-..."
+                                value={xaiKeyVal()}
+                                revealed={revealXaiKey()}
+                                onToggleReveal={() => revealXaiKey.update((v) => !v)}
+                                onChange={(xaiApiKey) => patchDraft({ xaiApiKey })}
+                              />
+                            </SettingsField>
+                            <SettingsField label="Model">
+                              <UiInput
+                                accessibilityLabel="xAI model"
+                                placeholder="grok-imagine-image-2.0"
+                                value={xaiModelVal()}
+                                onChange={(xaiModel) => patchDraft({ xaiModel })}
+                              />
+                            </SettingsField>
                           </View>
                         </View>
                       </If>
@@ -1332,8 +1401,15 @@ export function SettingsDialog() {
                         </View>
                       </If>
 
-                      <If when={(showFalCard() && !showGeminiCard()) || (!showFalCard() && showGeminiCard())}>
-                        <View class="flex-row items-center gap-2">
+                      <If when={anyAiCardShown() && someAiCardHidden()}>
+                        <View class="flex-row flex-wrap items-center gap-2">
+                          <If when={!showXaiCard()}>
+                            <AddProviderButton
+                              testID="ai-assets-add-xai"
+                              provider="xAI"
+                              onPress={() => addAiProvider("xai")}
+                            />
+                          </If>
                           <If when={!showFalCard()}>
                             <AddProviderButton
                               testID="ai-assets-add-fal"

@@ -559,6 +559,68 @@ fn apply_codex_runtime_config(cmd: &mut Command, harness: &CustomAcpHarness, opt
     }
 }
 
+fn is_grok_harness(harness: &CustomAcpHarness) -> bool {
+    if harness.id == "grok" {
+        return true;
+    }
+    let cmd = harness.command.trim();
+    if cmd.is_empty() {
+        return false;
+    }
+    let file = Path::new(cmd).file_name().and_then(|name| name.to_str()).unwrap_or(cmd);
+    let stem = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".EXE")).unwrap_or(file);
+    stem.eq_ignore_ascii_case("grok")
+}
+
+fn grok_runtime_args(harness: &CustomAcpHarness, options: &SpawnHarnessOptions<'_>) -> Vec<String> {
+    let mut args = harness.args.clone();
+    if options.probe_only {
+        return args;
+    }
+    let has_model_flag = args.iter().any(|a| a == "-m" || a == "--model" || a.starts_with("--model="));
+    let has_effort_flag = args.iter().any(|a| {
+        a == "--reasoning-effort"
+            || a == "--effort"
+            || a.starts_with("--reasoning-effort=")
+            || a.starts_with("--effort=")
+    });
+    let mut insert_args: Vec<String> = Vec::new();
+    if !has_model_flag {
+        let chosen = options
+            .selected_model
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && *m != "grok/default" && *m != "default");
+        if let Some(raw) = chosen {
+            let model = raw.strip_prefix("grok/").unwrap_or(raw);
+            if !model.is_empty() {
+                insert_args.push("-m".into());
+                insert_args.push(model.to_owned());
+            }
+        }
+    }
+    if !has_effort_flag {
+        let explicit = [options.effort, options.settings_default_effort]
+            .into_iter()
+            .flatten()
+            .filter(|e| !e.trim().eq_ignore_ascii_case("default"))
+            .find_map(normalize_reasoning_effort);
+        if let Some(effort) = explicit {
+            insert_args.push("--reasoning-effort".into());
+            insert_args.push(effort.to_owned());
+        }
+    }
+    if insert_args.is_empty() {
+        return args;
+    }
+    // `grok agent [OPTIONS] stdio` requires `-m` / `--reasoning-effort` before `stdio`.
+    if let Some(stdio_pos) = args.iter().position(|a| a == "stdio") {
+        args.splice(stdio_pos..stdio_pos, insert_args);
+    } else {
+        args.extend(insert_args);
+    }
+    args
+}
+
 fn is_antigravity_harness(harness: &CustomAcpHarness) -> bool {
     if harness.id == "antigravity" {
         return true;
@@ -630,7 +692,12 @@ pub(crate) fn spawn_harness_process_with_options(harness: &CustomAcpHarness, wor
     let mut cmd = Command::new(program);
     #[cfg(unix)]
     { use std::os::unix::process::CommandExt; cmd.process_group(0); }
-    cmd.args(&harness.args).envs(&harness.env).env("PATH", augmented_path_env(path))
+    let spawn_args = if is_grok_harness(harness) {
+        grok_runtime_args(harness, options)
+    } else {
+        harness.args.clone()
+    };
+    cmd.args(&spawn_args).envs(&harness.env).env("PATH", augmented_path_env(path))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr);
     if work_dir.is_dir() { cmd.current_dir(work_dir); }
     if is_codex_harness(harness) { apply_codex_runtime_config(&mut cmd, harness, options); }
@@ -980,7 +1047,20 @@ where
     });
 }
 
-pub fn run_isolated_candidate_turn(config: AcpTurnConfig, timeout: Duration) -> (AcpTurnStatus, String) {
+#[derive(Clone, Debug, Default)]
+pub struct CandidateProgress {
+    pub tool_calls: u32,
+    pub activity: Option<String>,
+}
+
+pub fn run_isolated_candidate_turn_with_progress<F>(
+    config: AcpTurnConfig,
+    timeout: Duration,
+    mut on_progress: F,
+) -> (AcpTurnStatus, String, u32)
+where
+    F: FnMut(CandidateProgress),
+{
     let turns = Arc::new(Mutex::new(HashMap::new()));
     let turn_id = config.turn_id.clone();
     if let Ok(mut guard) = turns.lock() {
@@ -995,24 +1075,115 @@ pub fn run_isolated_candidate_turn(config: AcpTurnConfig, timeout: Duration) -> 
         core.candidate_auto_approval.insert(dir.clone(), config.auto_approve);
     }
     spawn_acp_turn_thread(Arc::clone(&turns), config, false, move |_| { let _ = done.send(()); });
-    let result = finished.recv_timeout(timeout);
+
+    let deadline = Instant::now() + timeout;
+    let tick = Duration::from_millis(350);
+    let result = loop {
+        let now = Instant::now();
+        if now >= deadline {
+            break Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        }
+        let wait = (deadline - now).min(tick);
+        match finished.recv_timeout(wait) {
+            Ok(()) => break Ok(()),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                break Err(std::sync::mpsc::RecvTimeoutError::Disconnected);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if let Ok(guard) = turns.lock() {
+                    if let Some(rt) = guard.get(&turn_id) {
+                        on_progress(extract_candidate_progress(&rt.events));
+                    }
+                }
+            }
+        }
+    };
+
     if result.is_err() { let _ = cancel_turn(&turns, &turn_id); }
     if let (Some(dir), Ok(mut core)) = (&candidate_dir, crate::state().lock()) {
         core.candidate_auto_approval.remove(dir);
     }
+    let final_progress = turns
+        .lock()
+        .ok()
+        .and_then(|g| g.get(&turn_id).map(|rt| extract_candidate_progress(&rt.events)))
+        .unwrap_or_default();
     if let Err(err) = result {
         let msg = match err {
             std::sync::mpsc::RecvTimeoutError::Timeout => format!("Candidate timed out after {} seconds", timeout.as_secs()),
             std::sync::mpsc::RecvTimeoutError::Disconnected => "Candidate worker exited unexpectedly".into(),
         };
-        return (AcpTurnStatus::Failed, msg);
+        return (AcpTurnStatus::Failed, msg, final_progress.tool_calls);
     }
     turns.lock().ok()
         .and_then(|g| g.get(&turn_id).map(|rt| {
             let msg = summarize_candidate_events(&rt.events).unwrap_or_else(|| format!("Candidate finished ({:?})", rt.status));
-            (rt.status, msg)
+            (rt.status, msg, final_progress.tool_calls)
         }))
-        .unwrap_or((AcpTurnStatus::Failed, "Candidate runtime unavailable".into()))
+        .unwrap_or((AcpTurnStatus::Failed, "Candidate runtime unavailable".into(), final_progress.tool_calls))
+}
+
+fn friendly_tool_activity(tool: &str, message: &str) -> String {
+    let lower = tool.trim().to_ascii_lowercase();
+    let label = if lower.contains("screenshot") {
+        "Inspecting screenshot"
+    } else if lower.contains("generate_asset") || lower.contains("generate_image") {
+        "Generating visual asset"
+    } else if lower.contains("apply_changes") || lower.contains("write") || lower.contains("edit") {
+        "Editing screen HTML"
+    } else if lower.contains("token") {
+        "Reading design tokens"
+    } else if lower.contains("read") || lower.contains("context") || lower.contains("spec") {
+        "Inspecting project"
+    } else if lower.contains("bash") || lower.contains("shell") || lower.contains("command") {
+        "Running command"
+    } else {
+        let clean = tool.trim().rsplit(['/', ':']).next().unwrap_or(tool).trim();
+        if !clean.is_empty() {
+            return clean.chars().take(42).collect();
+        }
+        let msg = message.trim();
+        if !msg.is_empty() {
+            return msg.chars().take(42).collect();
+        }
+        "Working"
+    };
+    label.to_owned()
+}
+
+fn extract_candidate_progress(events: &[AcpTurnEvent]) -> CandidateProgress {
+    let mut seen_tool_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut tool_calls = 0u32;
+    let mut activity: Option<String> = None;
+    for ev in events {
+        match ev.kind {
+            AcpEventKind::Tool => {
+                let is_new = match ev.tool_id.as_deref() {
+                    Some(id) if !id.is_empty() => seen_tool_ids.insert(id),
+                    _ => true,
+                };
+                if is_new {
+                    tool_calls = tool_calls.saturating_add(1);
+                }
+                let raw = ev.tool_name.as_deref().unwrap_or("");
+                activity = Some(friendly_tool_activity(raw, &ev.message));
+            }
+            AcpEventKind::Status => {
+                let trimmed = ev.message.trim();
+                if !trimmed.is_empty() {
+                    activity = Some(trimmed.chars().take(44).collect());
+                }
+            }
+            AcpEventKind::Text if !ev.message.trim().is_empty() => {
+                activity = Some("Writing output…".into());
+            }
+            _ => {}
+        }
+    }
+    CandidateProgress {
+        tool_calls,
+        activity: activity.or_else(|| Some("Starting agent…".into())),
+    }
 }
 
 fn summarize_candidate_events(events: &[AcpTurnEvent]) -> Option<String> {
@@ -1612,5 +1783,28 @@ for line in sys.stdin:
         thread::sleep(Duration::from_secs(10));
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    #[test]
+    fn grok_runtime_args_insert_model_and_reasoning_effort_before_stdio() {
+        let harness = CustomAcpHarness {
+            id: "grok".into(),
+            label: "Grok Build".into(),
+            command: "grok".into(),
+            args: vec!["agent".into(), "stdio".into()],
+            ..CustomAcpHarness::default()
+        };
+        let opts = SpawnHarnessOptions {
+            effort: Some("high"),
+            settings_default_effort: None,
+            selected_model: Some("grok/grok-4"),
+            probe_only: false,
+        };
+        assert_eq!(
+            grok_runtime_args(&harness, &opts),
+            vec!["agent", "-m", "grok-4", "--reasoning-effort", "high", "stdio"]
+        );
+        let probe_opts = SpawnHarnessOptions { probe_only: true, ..opts };
+        assert_eq!(grok_runtime_args(&harness, &probe_opts), vec!["agent", "stdio"]);
     }
 }

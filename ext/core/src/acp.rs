@@ -29,7 +29,7 @@ pub use crate::acp_catalog::{
 };
 pub use crate::acp_process::{
     approve_builtin_write, cancel_turn, reset_warm_sessions_for_slug, respond_permission,
-    run_isolated_candidate_turn, spawn_acp_turn_thread, TurnRuntime,
+    run_isolated_candidate_turn_with_progress, spawn_acp_turn_thread, TurnRuntime,
 };
 
 pub(crate) static SETTINGS_GENERATION: AtomicU64 = AtomicU64::new(0);

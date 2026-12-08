@@ -14,7 +14,7 @@ import {
   SNAPSHOT_TILE_MIN_HEIGHT, snapshotRevisionForPreview,
 } from "../store/index";
 import { currentLoopbackOrigin } from "../store/projects";
-import { isFrameInPaddedViewport, scheduleRaceSnapshotCapture, snapshotEpochForProject } from "../store/snapshots";
+import { hasRaceThumbnail, isFrameInPaddedViewport, scheduleRaceSnapshotCapture, snapshotEpochForProject } from "../store/snapshots";
 import type { DesignFrame } from "../types";
 import { chromeOffsets } from "../ui/device-catalog";
 import {
@@ -24,7 +24,7 @@ import {
 
 export const LIVE_FRAME_LIMIT = 4;
 export const RACE_SECTION_PAD_X = 48;
-export const RACE_SECTION_PAD_TOP = 64;
+export const RACE_SECTION_PAD_TOP = 76;
 export const RACE_SECTION_PAD_BOTTOM = 44;
 export const RACE_CANDIDATE_GAP = 64;
 const EMPTY_SET: ReadonlySet<string> = new Set();
@@ -107,13 +107,23 @@ export function createCanvasRaceLayouts(slug: string, pageFrames: () => DesignFr
   return computed<CanvasRaceLayout[]>(() => {
     const races = racesForProject(slug).filter((s) => s.status !== "discarded" && !isRaceArchived(slug, s.raceId) && s.candidates.length > 0);
     if (races.length === 0) return [];
-    const { startX, baseY, candW, candH, candFile } = anchor();
-    const sectionH = candH + RACE_SECTION_PAD_TOP + RACE_SECTION_PAD_BOTTOM;
-    const sectionGap = Math.max(220, Math.round(candH * 0.28));
+    const frames = pageFrames();
+    const { startX, baseY, candW: fallbackW, candH: fallbackH, candFile: fallbackFile } = anchor();
+    let nextDefaultY = baseY - RACE_SECTION_PAD_TOP;
     return races.map((race, rowIndex) => {
+      const target =
+        (race.targetFrameId ? frames.find((f) => f.id === race.targetFrameId) : undefined) ??
+        (race.targetFile ? frames.find((f) => f.file === race.targetFile) : undefined) ??
+        null;
+      const candW = target?.width ?? fallbackW;
+      const candH = target?.height ?? fallbackH;
+      const candFile = target?.file ?? race.targetFile ?? fallbackFile;
+      const sectionH = candH + RACE_SECTION_PAD_TOP + RACE_SECTION_PAD_BOTTOM;
+      const sectionGap = Math.max(220, Math.round(candH * 0.28));
       const contentW = race.candidates.length * candW + Math.max(0, race.candidates.length - 1) * RACE_CANDIDATE_GAP;
       const sectionX = typeof race.canvasX === "number" && Number.isFinite(race.canvasX) ? race.canvasX : startX - RACE_SECTION_PAD_X;
-      const sectionY = typeof race.canvasY === "number" && Number.isFinite(race.canvasY) ? race.canvasY : baseY - RACE_SECTION_PAD_TOP + rowIndex * (sectionH + sectionGap);
+      const sectionY = typeof race.canvasY === "number" && Number.isFinite(race.canvasY) ? race.canvasY : nextDefaultY;
+      nextDefaultY = sectionY + sectionH + sectionGap;
       return {
         race, rowIndex, roundNumber: races.length - rowIndex,
         startX: sectionX + RACE_SECTION_PAD_X, rowY: sectionY + RACE_SECTION_PAD_TOP,
@@ -232,8 +242,11 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
     if (isGesturing() && prev) return prev;
     const rows = deps.canvasRaceLayouts();
     if (rows.length === 0) return prev && prev.size === 0 ? prev : EMPTY_SET;
+    const theme = colorScheme();
     const items: RaceCandidateViewportItem[] = rows.flatMap((r) => r.race.candidates.map((c, idx) => ({
-      key: `${r.race.raceId}:${c.candidateId}`, running: r.race.status === "running",
+      key: `${r.race.raceId}:${c.candidateId}`,
+      running: r.race.status === "running" || c.status === "running",
+      hasThumbnail: hasRaceThumbnail(deps.slug, r.race.raceId, c.candidateId, theme, r.candW, r.candH, c.revision ?? 0),
       x: r.startX + idx * (r.candW + RACE_CANDIDATE_GAP), y: r.rowY, width: r.candW, height: r.candH,
     })));
     const next = selectLiveRaceCandidateKeys(items, camera.viewportCamera(), focusedRaceCandidateKey(), 2);
@@ -248,7 +261,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
       if (r.race.status === "running") continue;
       for (const c of r.race.candidates) {
         if (c.status !== "running") {
-          scheduleRaceSnapshotCapture(deps.slug, r.race.raceId, c.candidateId, r.candFile, theme, r.candW, r.candH);
+          scheduleRaceSnapshotCapture(deps.slug, r.race.raceId, c.candidateId, r.candFile, theme, r.candW, r.candH, c.revision ?? 0);
         }
       }
     }
@@ -396,7 +409,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
       if (rl.race.status === "running") continue;
       rl.race.candidates.forEach((c, idx) => {
         if (c.status === "running") return;
-        const p = raceCandidatePreviewUrl(deps.slug, rl.race.raceId, c.candidateId, rl.candFile, null, `${c.status}:${c.summary}`);
+        const p = raceCandidatePreviewUrl(deps.slug, rl.race.raceId, c.candidateId, rl.candFile, null, `r${c.revision ?? 0}:${c.status}`);
         const raceKey = `race:${rl.race.raceId}:${c.candidateId}`;
         if (p) out.push(scoreCandidate({
           id: raceKey, url: withTheme(p, scheme),

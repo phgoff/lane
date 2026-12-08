@@ -490,8 +490,9 @@ export function resolveRaceSnapshotKeyFast(
   theme: string,
   width: number,
   height: number,
+  revision = 0,
 ): string {
-  const key = raceSnapshotKey(raceId, candidateId, theme, width, height);
+  const key = raceSnapshotKey(raceId, candidateId, theme, width, height, revision);
   return untracked(() => snapshotsByProject()[slug]?.[key] === true) ? key : "";
 }
 
@@ -501,8 +502,10 @@ export function raceSnapshotKey(
   theme: string,
   width: number,
   height: number,
+  revision = 0,
 ): string {
-  return `wk-race-${raceId}-${candidateId}-${theme}-${Math.round(width)}x${Math.round(height)}`
+  const revPart = revision > 0 ? `-v${Math.floor(revision)}` : "";
+  return `wk-race-${raceId}-${candidateId}${revPart}-${theme}-${Math.round(width)}x${Math.round(height)}`
     .replace(/[^a-zA-Z0-9._-]/gu, "_");
 }
 
@@ -513,8 +516,9 @@ export function hasRaceThumbnail(
   theme: string,
   width: number,
   height: number,
+  revision = 0,
 ): boolean {
-  const key = raceSnapshotKey(raceId, candidateId, theme, width, height);
+  const key = raceSnapshotKey(raceId, candidateId, theme, width, height, revision);
   return hasSnapshotKey(slug, key);
 }
 
@@ -526,8 +530,9 @@ export function raceThumbnailUrl(
   width: number,
   height: number,
   tier: ThumbnailLodTier = "hi",
+  revision = 0,
 ): string | null {
-  const key = raceSnapshotKey(raceId, candidateId, theme, width, height);
+  const key = raceSnapshotKey(raceId, candidateId, theme, width, height, revision);
   if (!hasSnapshotKey(slug, key)) return null;
   return thumbnailUrlForKey(slug, key, tier);
 }
@@ -540,14 +545,16 @@ export function scheduleRaceSnapshotCapture(
   theme: string,
   width: number,
   height: number,
+  revision = 0,
 ): void {
   if (theme !== "light" && theme !== "dark") return;
-  const expectedKey = raceSnapshotKey(raceId, candidateId, theme, width, height);
+  const rev = Math.max(0, Math.floor(revision));
+  const expectedKey = raceSnapshotKey(raceId, candidateId, theme, width, height, rev);
   const needsTiles = height > SNAPSHOT_TILE_MIN_HEIGHT;
   const cached = untracked(() => snapshotsByProject()[slug]?.[expectedKey] === true);
   const tilesDone = !needsTiles || untracked(() => hasSnapshotTilesReady(slug, expectedKey));
   if (cached && tilesDone) return;
-  pendingCaptures.set(JSON.stringify(["race", slug, raceId, candidateId, theme]), {
+  pendingCaptures.set(JSON.stringify(["race", slug, raceId, candidateId, rev, theme]), {
     kind: "race",
     slug,
     raceId,
@@ -556,6 +563,7 @@ export function scheduleRaceSnapshotCapture(
     theme,
     width,
     height,
+    revision: rev,
     expectedKey,
   });
   captureTimer ??= setTimeout(drainSnapshotQueue, CAPTURE_INTERVAL);
@@ -578,6 +586,7 @@ type SnapshotCapture =
       theme: string;
       width: number;
       height: number;
+      revision: number;
       expectedKey: string;
     };
 
@@ -651,6 +660,7 @@ function drainSnapshotQueue(): void {
             task.theme,
             task.width,
             task.height,
+            task.revision,
           );
         const key = checkRace();
         if (key) {
@@ -676,6 +686,7 @@ function drainSnapshotQueue(): void {
                 task.theme,
                 task.width,
                 task.height,
+                task.revision,
               );
             },
             task.height > SNAPSHOT_TILE_MIN_HEIGHT ? checkRace : undefined,

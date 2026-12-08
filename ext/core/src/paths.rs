@@ -50,6 +50,7 @@ impl Default for CustomAcpHarness {
     }
 }
 
+pub const DEFAULT_XAI_MODEL: &str = "grok-imagine-image-2.0";
 pub const DEFAULT_FAL_MODEL: &str = "fal-ai/nano-banana-2";
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.1-flash-image";
 
@@ -162,6 +163,8 @@ pub struct LaneSettings {
     pub custom_harnesses: Vec<CustomAcpHarness>,
     pub mcp_servers: Vec<McpServerConfig>,
     pub ai_asset_provider: String,
+    pub xai_api_key: String,
+    pub xai_model: String,
     pub fal_api_key: String,
     pub fal_model: String,
     pub gemini_api_key: String,
@@ -189,6 +192,8 @@ impl Default for LaneSettings {
             custom_harnesses: Vec::new(),
             mcp_servers: Vec::new(),
             ai_asset_provider: "none".into(),
+            xai_api_key: String::new(),
+            xai_model: String::new(),
             fal_api_key: String::new(),
             fal_model: String::new(),
             gemini_api_key: String::new(),
@@ -281,9 +286,9 @@ fn validate_settings(settings: &LaneSettings) -> Result<(), String> {
     }
     if !matches!(
         settings.ai_asset_provider.as_str(),
-        "none" | "fal" | "gemini"
+        "none" | "xai" | "fal" | "gemini"
     ) {
-        return Err("Choose a valid AI asset provider (none, fal, or gemini).".into());
+        return Err("Choose a valid AI asset provider (none, xai, fal, or gemini).".into());
     }
     Ok(())
 }
@@ -658,6 +663,8 @@ mod tests {
         assert_eq!(saved["projects_root"], "~/CustomProjects");
         assert_eq!(saved["mcpServers"][0]["transport"], "http");
         assert_eq!(settings.ai_asset_provider, "none");
+        assert!(settings.xai_api_key.is_empty());
+        assert!(settings.xai_model.is_empty());
         assert!(settings.fal_api_key.is_empty());
         assert!(settings.fal_model.is_empty());
         assert!(settings.gemini_api_key.is_empty());
@@ -690,11 +697,14 @@ mod tests {
         let legacy: LaneSettings = serde_json::from_str("{}").unwrap();
         validate_settings(&legacy).unwrap();
         assert_eq!(legacy.ai_asset_provider, "none");
+        assert_eq!(legacy.xai_api_key, "");
         assert_eq!(legacy.fal_api_key, "");
         assert_eq!(legacy.gemini_api_key, "");
 
         let configured = LaneSettings {
-            ai_asset_provider: "fal".into(),
+            ai_asset_provider: "xai".into(),
+            xai_api_key: "xai-test-secret-123456".into(),
+            xai_model: "grok-imagine-image-2.0".into(),
             fal_api_key: "fal_test_secret_123456".into(),
             fal_model: "fal-ai/flux/dev".into(),
             gemini_api_key: "AIzaSyTestKey123456789".into(),
@@ -706,7 +716,7 @@ mod tests {
         let decoded: LaneSettings = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, configured);
 
-        for valid_provider in ["none", "fal", "gemini"] {
+        for valid_provider in ["none", "xai", "fal", "gemini"] {
             let candidate = LaneSettings {
                 ai_asset_provider: valid_provider.into(),
                 ..LaneSettings::default()

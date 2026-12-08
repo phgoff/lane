@@ -972,11 +972,26 @@ fn save_with_quota(cache_root: &Path, slug: &str, key: &str, bytes: &[u8], quota
     result.map(|()| key.to_owned()).map_err(|err| err.to_string())
 }
 
-/// Parses `wk-<frameId>-<rev>-<theme>-<w>x<h>` into `(frame_id, theme)` for revision pruning.
+/// Parses `wk-<frameId>-<rev>-<theme>-<w>x<h>` or `wk-race-<race>-<cand>[-vN]-<theme>-<w>x<h>`
+/// into a `(slot, theme)` pair for superseded-revision pruning.
 fn parse_wk_frame_theme(key: &str) -> Option<(&str, &str)> {
     let rest = key.strip_prefix("wk-")?;
-    if rest.starts_with("race-") {
-        return None;
+    if let Some(race_rest) = rest.strip_prefix("race-") {
+        let (before_theme, theme) = race_rest.rsplit_once('-')?.0.rsplit_once('-')?;
+        if !matches!(theme, "light" | "dark") {
+            return None;
+        }
+        let slot = match before_theme.rsplit_once("-v") {
+            Some((prefix, digits))
+                if !prefix.is_empty()
+                    && !digits.is_empty()
+                    && digits.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                prefix
+            }
+            _ => before_theme,
+        };
+        return (!slot.is_empty()).then_some((slot, theme));
     }
     let (before_theme, theme) = rest.rsplit_once('-')?.0.rsplit_once('-')?;
     if !matches!(theme, "light" | "dark") {
@@ -1166,6 +1181,7 @@ pub fn frame_snapshot_key(frame: &DesignFrame, revision: &str, theme: &str) -> R
     frame_snapshot_key_parts(&frame.id, frame.width, frame.height, revision, theme)
 }
 
+#[cfg(test)]
 pub fn race_snapshot_key(
     race_id: &str,
     candidate_id: &str,
@@ -1173,10 +1189,24 @@ pub fn race_snapshot_key(
     width: i32,
     height: i32,
 ) -> Result<String, String> {
+    race_snapshot_key_for_revision(race_id, candidate_id, 0, theme, width, height)
+}
+
+pub fn race_snapshot_key_for_revision(
+    race_id: &str,
+    candidate_id: &str,
+    revision: u32,
+    theme: &str,
+    width: i32,
+    height: i32,
+) -> Result<String, String> {
     validate_theme_and_viewport(theme, width, height)?;
-    let clean = sanitize_key_part(&format!(
-        "wk-race-{race_id}-{candidate_id}-{theme}-{width}x{height}"
-    ));
+    let raw = if revision > 0 {
+        format!("wk-race-{race_id}-{candidate_id}-v{revision}-{theme}-{width}x{height}")
+    } else {
+        format!("wk-race-{race_id}-{candidate_id}-{theme}-{width}x{height}")
+    };
+    let clean = sanitize_key_part(&raw);
     validate_key(&clean)?;
     Ok(clean)
 }
@@ -1336,6 +1366,7 @@ pub struct RaceCaptureRequest {
     pub theme: String,
     pub width: i32,
     pub height: i32,
+    pub revision: u32,
 }
 
 pub fn schedule_race_canvas_capture(
@@ -1346,23 +1377,96 @@ pub fn schedule_race_canvas_capture(
         return Ok(String::new());
     }
     let origin = origin.ok_or("Frame server unavailable")?;
-    let key = race_snapshot_key(&req.race_id, &req.candidate_id, &req.theme, req.width, req.height)?;
+    let key = race_snapshot_key_for_revision(
+        &req.race_id,
+        &req.candidate_id,
+        req.revision,
+        &req.theme,
+        req.width,
+        req.height,
+    )?;
     let webview_id = format!("race-{}-{}", req.race_id, req.candidate_id);
     let url = format!(
         "{origin}/design-race/{}/{}/{}/{}",
         req.slug, req.race_id, req.candidate_id, req.file
     );
+    let revision = if req.revision > 0 {
+        format!("r{}", req.revision)
+    } else {
+        String::new()
+    };
     enqueue_tiled_capture(TiledCaptureJob {
         slug: req.slug,
         key,
         webview_id,
         url,
-        revision: String::new(),
+        revision,
         theme: req.theme,
         width: req.width,
         height: req.height,
         verify_fresh: None,
     })
+}
+
+/// Captures a 2x Retina PNG for an arbitrary local loopback URL using the offscreen WKWebView host.
+/// Returns `None` on non-macOS targets or when capture is unavailable (e.g. headless unit tests).
+pub fn capture_url_to_png_bytes(
+    id: &str,
+    url: &str,
+    theme: &str,
+    width: i32,
+    height: i32,
+) -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    {
+        let (overview, mut tiles) = native_ffi::capture_canvas_tiled(id, url, "", theme, width, height)?;
+        if !tiles.is_empty() {
+            tiles.sort_by_key(|(idx, _)| *idx);
+            let mut decoded = Vec::with_capacity(tiles.len());
+            let mut max_w = 0u32;
+            let mut total_h = 0u32;
+            for (_, bytes) in &tiles {
+                if let Ok(img) = image::load_from_memory(bytes) {
+                    let rgba = img.into_rgba8();
+                    max_w = max_w.max(rgba.width());
+                    total_h = total_h.saturating_add(rgba.height());
+                    decoded.push(rgba);
+                }
+            }
+            if max_w > 0 && total_h > 0 && decoded.len() == tiles.len() {
+                let mut stitched = image::RgbaImage::new(max_w, total_h);
+                let mut y = 0u32;
+                for tile in decoded {
+                    image::imageops::overlay(&mut stitched, &tile, 0, i64::from(y));
+                    y = y.saturating_add(tile.height());
+                }
+                let mut out = Vec::new();
+                if image::DynamicImage::ImageRgba8(stitched)
+                    .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                    .is_ok()
+                {
+                    return Some(out);
+                }
+            }
+        }
+        if !overview.is_empty() {
+            if let Ok(img) = image::load_from_memory(&overview) {
+                let mut out = Vec::new();
+                if img
+                    .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+                    .is_ok()
+                {
+                    return Some(out);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (id, url, theme, width, height);
+        None
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1841,6 +1945,22 @@ mod tests {
         assert!(listed.contains(&"wk-landing-home-rev1-dark-1440x4473".to_string()));
         assert!(listed.contains(&"wk-landing-home-copy-rev1-light-1440x4473".to_string()));
         assert!(listed.contains(&race_key));
+    }
+
+    #[test]
+    fn prunes_stale_race_revisions_without_touching_sibling_candidates() {
+        let root = tempfile::tempdir().unwrap();
+        let png = STANDARD.decode(TEST_PNG).unwrap();
+        let v0 = race_snapshot_key("race-1", "cand-1", "light", 393, 852).unwrap();
+        let sibling = race_snapshot_key("race-1", "cand-2", "light", 393, 852).unwrap();
+        let v2 = race_snapshot_key_for_revision("race-1", "cand-1", 2, "light", 393, 852).unwrap();
+        save_snapshot(root.path(), "demo", &v0, &png).unwrap();
+        save_snapshot(root.path(), "demo", &sibling, &png).unwrap();
+        save_snapshot(root.path(), "demo", &v2, &png).unwrap();
+        let listed = list_snapshots(root.path(), "demo").unwrap();
+        assert!(listed.contains(&v2));
+        assert!(listed.contains(&sibling));
+        assert!(!listed.contains(&v0));
     }
 
     #[test]

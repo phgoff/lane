@@ -84,6 +84,17 @@ function rankByViewportDistance<T extends CanvasExtraBox>(items: ReadonlyArray<T
   return (limit !== undefined ? scored.slice(0, limit) : scored).map((e) => e.item);
 }
 
+function computeRaceSideBySideBudget(maxNonGiantArea: number, safeBase: number, currentSize: number): number {
+  const cap = maxNonGiantArea >= MEDIUM_AREA ? Math.max(safeBase, 2) : Math.max(safeBase * 2, 4);
+  return Math.max(cap, currentSize);
+}
+
+function computeRunningRaceCap(maxRunningArea: number, safeBase: number): number {
+  if (maxRunningArea >= GIANT_AREA) return safeBase;
+  if (maxRunningArea >= MEDIUM_AREA) return Math.max(safeBase, 4);
+  return Math.max(safeBase * 3, 6);
+}
+
 export function selectLiveRaceCandidateKeys(
   candidates: ReadonlyArray<RaceCandidateViewportItem>,
   cam: ViewportCamera,
@@ -92,24 +103,49 @@ export function selectLiveRaceCandidateKeys(
 ): Set<string> {
   const live = new Set<string>();
   const safeBase = Math.max(1, Math.floor(baseLimit));
-  const vis: RaceCandidateViewportItem[] = [];
-  const off: RaceCandidateViewportItem[] = [];
-  let maxArea = 0;
+  const focusedRacePrefix = focusedKey ? `${focusedKey.split(":")[0]}:` : null;
+
+  const runningVis: RaceCandidateViewportItem[] = [];
+  const runningOff: RaceCandidateViewportItem[] = [];
+  const siblingVis: RaceCandidateViewportItem[] = [];
+  const uncachedVis: RaceCandidateViewportItem[] = [];
+  const otherVis: RaceCandidateViewportItem[] = [];
+  let maxRunningArea = 0;
+  let maxNonGiantArea = 0;
+
   for (const c of candidates) {
+    const area = Math.max(0, c.width) * Math.max(0, c.height);
     if (c.running) {
-      maxArea = Math.max(maxArea, Math.max(0, c.width) * Math.max(0, c.height));
-      (isFrameInPaddedViewport(c, cam, 0.15) ? vis : off).push(c);
-    } else if (focusedKey && c.key === focusedKey) {
+      maxRunningArea = Math.max(maxRunningArea, area);
+      (isFrameInPaddedViewport(c, cam, 0.15) ? runningVis : runningOff).push(c);
+      continue;
+    }
+    if (focusedKey && c.key === focusedKey) {
       live.add(c.key);
+      continue;
+    }
+    if (area >= GIANT_AREA || !isFrameInPaddedViewport(c, cam, 0.25)) continue;
+    maxNonGiantArea = Math.max(maxNonGiantArea, area);
+    if (focusedRacePrefix && c.key.startsWith(focusedRacePrefix)) siblingVis.push(c);
+    else if (c.hasThumbnail === false) uncachedVis.push(c);
+    else otherVis.push(c);
+  }
+
+  const runningCap = computeRunningRaceCap(maxRunningArea, safeBase);
+  let runningAdded = 0;
+  for (const group of [runningVis, runningOff]) {
+    for (const c of rankByViewportDistance(group, cam, runningCap - runningAdded)) {
+      live.add(c.key);
+      runningAdded += 1;
     }
   }
-  let cap = Math.max(safeBase * 3, 6);
-  if (maxArea >= GIANT_AREA) cap = safeBase;
-  else if (maxArea >= MEDIUM_AREA) cap = Math.max(safeBase, 4);
 
-  let added = 0;
-  for (const group of [vis, off]) {
-    for (const c of rankByViewportDistance(group, cam, cap - added)) { live.add(c.key); added += 1; }
+  // Mount visible non-giant race contenders simultaneously so side-by-side comparison never blanks siblings.
+  const totalBudget = computeRaceSideBySideBudget(maxNonGiantArea, safeBase, live.size);
+  for (const group of [siblingVis, uncachedVis, otherVis]) {
+    const rem = totalBudget - live.size;
+    if (rem <= 0) break;
+    for (const c of rankByViewportDistance(group, cam, rem)) live.add(c.key);
   }
   return live;
 }

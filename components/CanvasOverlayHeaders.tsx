@@ -1,17 +1,18 @@
-import { computed, Text, token, View, type AnimatedNode, type JSX, type Point } from "nsh";
-import { Input } from "nsh/base";
+import { colorScheme, computed, Text, token, View, type AnimatedNode, type JSX, type Point } from "nsh";
+import { Button, Input } from "nsh/base";
 import {
-  archiveRaceForProject, hasSelectedLayer, isDeviceChromeEnabled, openCompareModal,
+  archiveRaceForProject, exportRaceCardForProject, harnessIconId, hasSelectedLayer, isDeviceChromeEnabled, openCompareModal,
   queueComposerInsert, removeCanvasReference, setActiveCommentId, setActiveFrameId,
-  setUiInputFocused, squadPlayerForFrame,
+  setRaceBlindModeForProject, setUiInputFocused, squadPlayerForFrame,
 } from "../store";
 import type { CanvasReference, DesignFrame } from "../types";
-import { UiIcon, UiIconButton } from "../ui";
+import { HarnessIcon, UiIcon, UiIconButton } from "../ui";
 import { chromeOffsets } from "../ui/device-catalog";
 import { FRAME_HEADER_HEIGHT } from "./canvas-frame-index";
 import { REFERENCE_CORNERS, type CanvasPointerController, type RectBox } from "./canvas-pointer";
 import { RACE_CANDIDATE_GAP, type CanvasRaceLayout } from "./canvas-vector-stage";
 import { FrameWorkingBeam, FrameWorkingIndicator } from "./FrameWorkingIndicator";
+import { formatCandidateAudit, formatCandidateDisplay, formatElapsedMs, isRaceBlinded, shortRacePrompt } from "./race-format";
 import { RaceCandidateActions } from "./RaceCandidateActions";
 import type { FrameMeasureGuide, WorkspaceCamera } from "./workspace-camera";
 
@@ -26,8 +27,12 @@ const quantizeOpacity = (raw: number) => {
   if (raw <= 0.01) return 0;
   return raw >= 0.99 ? 1 : Math.round(raw * 10) / 10;
 };
-const shortRacePrompt = (prompt: string) =>
-  prompt.split("\n\n")[0].replace(/^ROUND\s+\d+\s*[—–:-]\s*/i, "").replace(/\s+/g, " ").trim();
+const candidateTitleMaxWidth = (w: number, liveW: number) => {
+  let reserve = 28;
+  if (liveW >= 220) reserve = 156;
+  else if (liveW >= 140) reserve = 94;
+  return Math.max(40, w - reserve);
+};
 
 function ScreenTrackedBeam(props: {
   camera: WorkspaceCamera; docX: number; docY: number; width: number; height: number;
@@ -331,36 +336,91 @@ export function CanvasOverlayHeaders(props: {
         {(rl) => {
           const race = () => rl().race;
           const dragged = () => { const v = props.pointer.visual(); return v.kind === "race-drag" && v.raceId === race().raceId; };
-          const candVis = () => (race().status === "running" ? 1 : quantizeOpacity((rl().candW * props.camera.liveZoom() - 84) / 28));
           const prompt = () => shortRacePrompt(race().prompt);
+          const blinded = () => isRaceBlinded(race());
+          const doneCount = () => race().candidates.filter((c) => c.status === "completed" || c.status === "promoted").length;
+          const totalCount = () => race().candidates.length;
+          const anyRunning = () => race().status === "running" || race().candidates.some((c) => c.status === "running");
           const badge = (w: number) => {
             const n = rl().roundNumber;
-            if (w < 78) return `R${n}`;
-            return rl().rowIndex === 0 && props.totalRaceCount() > 1 && w >= 148 ? `Race ${n} · Latest` : `Race ${n}`;
+            if (w < 84) return `R${n}`;
+            if (anyRunning()) return `Race ${n} · ${doneCount()}/${totalCount()}`;
+            return rl().rowIndex === 0 && props.totalRaceCount() > 1 && w >= 164 ? `Race ${n} · Latest` : `Race ${n}`;
           };
           return (
             <>
               <ScreenTrackedHeader
-                camera={props.camera} docX={rl().sectionX} docY={rl().rowY} docW={rl().sectionW}
-                yOffset={Math.round(30 + 26 * candVis())} fadeStart={36} fadeSpan={32} interactiveMinW={48} fixedWidth
+                camera={props.camera} docX={rl().sectionX} docY={rl().sectionY} docW={rl().sectionW}
+                yOffset={34} fadeStart={36} fadeSpan={32} interactiveMinW={48} fixedWidth
                 drag={dragged() ? dragAnim : undefined} cursor={dragged() ? "grabbing" : "grab"}
                 testID={`canvas-race-row-${race().raceId}`}
-                class="h-6 flex-row items-center justify-between gap-2 overflow-hidden absolute"
+                class="h-7 flex-row items-center justify-between gap-2 overflow-hidden absolute"
                 onPressDown={(e) => props.pointer.startRacePressDown(race().raceId, e.pagePosition, rl().sectionX, rl().sectionY)}
               >
                 {(w) => (
                   <>
                     <View class="flex-row items-center gap-2 flex-1 min-w-0 overflow-hidden">
-                      <View class="shrink-0 flex-row items-center gap-1.5 rounded-full border border-hairline bg-card/95 px-2 py-0.5" style={{ maxWidth: Math.max(0, w() - (w() >= 150 ? 26 : 0)) }}>
-                        <View class="size-1.5 rounded-full shrink-0" classList={{ "bg-accent": race().status === "running", "bg-live": race().status === "promoted", "bg-muted-foreground": race().status !== "running" && race().status !== "promoted" }} />
-                        <Text class={`min-w-0 shrink overflow-hidden text-foreground ${CAP} line-clamp-1 font-[${token("weight-emphasis")}]`}>{badge(w())}</Text>
+                      <View class="shrink-0 flex-row items-center gap-1.5 rounded-full border border-hairline bg-card/95 px-2.5 py-0.5" style={{ maxWidth: Math.max(0, w() - (w() >= 180 ? 96 : 28)) }}>
+                        <View class="size-1.5 rounded-full shrink-0" classList={{ "bg-accent": anyRunning(), "bg-live": !anyRunning() && race().status === "promoted", "bg-muted-foreground": !anyRunning() && race().status !== "promoted" }} />
+                        <Text class={`min-w-0 shrink overflow-hidden text-foreground ${CAP} line-clamp-1 tabular-nums font-[${token("weight-emphasis")}]`}>{badge(w())}</Text>
                       </View>
-                      <If when={w() >= 230 && Boolean(prompt())}>
-                        <Text class={`flex-1 min-w-0 shrink overflow-hidden text-muted-foreground ${CAP} line-clamp-1`} style={{ maxWidth: Math.max(0, w() - 168) }}>{prompt()}</Text>
+                      <If when={blinded() && w() >= 210}>
+                        <View class="shrink-0 rounded-full border border-hairline bg-selection-row px-2 py-0.5">
+                          <Text class={`text-foreground ${CAP} font-[${token("weight-emphasis")}]`}>Blind arena</Text>
+                        </View>
+                      </If>
+                      <If when={w() >= 260 && Boolean(prompt())}>
+                        <Text class={`flex-1 min-w-0 shrink overflow-hidden text-muted-foreground ${CAP} line-clamp-1`} style={{ maxWidth: Math.max(0, w() - (blinded() ? 270 : 196)) }}>{prompt()}</Text>
                       </If>
                     </View>
                     <If when={w() >= 150}>
-                      <UiIconButton icon="EyeOff" size={11} accessibilityLabel={`Hide Race ${rl().roundNumber} from canvas`} tooltip="Hide from canvas (Archive)" onPress={() => archiveRaceForProject(props.slug, race().raceId)} class="size-5 shrink-0" />
+                      <View class="flex-row items-center gap-1 shrink-0" style={{ cursor: "default" }}>
+                        <If when={w() >= 210}>
+                          <If
+                            when={blinded()}
+                            else={
+                              <UiIconButton
+                                testID={`canvas-race-blind-${race().raceId}`}
+                                icon="EyeOff"
+                                size={11}
+                                accessibilityLabel={`Enable blind mode for Race ${rl().roundNumber}`}
+                                tooltip="Hide model names (Blind arena)"
+                                onPress={() => setRaceBlindModeForProject(props.slug, race().raceId, true, false)}
+                                class="size-6 rounded-md border border-hairline bg-card/90 hover:bg-field"
+                              />
+                            }
+                          >
+                            <Button
+                              testID={`canvas-race-reveal-${race().raceId}`}
+                              accessibilityLabel={`Reveal models for Race ${rl().roundNumber}`}
+                              onPress={() => setRaceBlindModeForProject(props.slug, race().raceId, true, true)}
+                              class="h-6 flex-row items-center gap-1 rounded-md border border-hairline bg-card/95 px-2 hover:bg-selection-row active:scale-[0.97]"
+                            >
+                              <UiIcon name="Eye" size={11} tone="icon" />
+                              <Text class={`text-foreground ${CAP} font-[${token("weight-emphasis")}]`}>Reveal</Text>
+                            </Button>
+                          </If>
+                        </If>
+                        <If when={w() >= 245 && !anyRunning()}>
+                          <UiIconButton
+                            testID={`canvas-race-export-${race().raceId}`}
+                            icon="Download"
+                            size={11}
+                            accessibilityLabel={`Export Race ${rl().roundNumber} card`}
+                            tooltip="Export shareable Race Card PNG"
+                            onPress={() => exportRaceCardForProject(props.slug, race().raceId, colorScheme())}
+                            class="size-6 rounded-md border border-hairline bg-card/90 hover:bg-field"
+                          />
+                        </If>
+                        <UiIconButton
+                          icon="Archive"
+                          size={11}
+                          accessibilityLabel={`Hide Race ${rl().roundNumber} from canvas`}
+                          tooltip="Hide from canvas (Archive)"
+                          onPress={() => archiveRaceForProject(props.slug, race().raceId)}
+                          class="size-6 rounded-md border border-hairline bg-card/90 hover:bg-field"
+                        />
+                      </View>
                     </If>
                   </>
                 )}
@@ -370,31 +430,88 @@ export function CanvasOverlayHeaders(props: {
                 {(cand, idx) => {
                   const cx = () => rl().startX + idx() * (rl().candW + RACE_CANDIDATE_GAP);
                   const running = () => cand().status === "running";
+                  const failed = () => cand().status === "failed";
                   const winner = () => race().status === "promoted" && race().winnerCandidateId === cand().candidateId;
+                  const display = () => formatCandidateDisplay(race(), cand(), idx());
+                  const elapsed = () => formatElapsedMs(cand().elapsedMs);
+                  const audit = () => formatCandidateAudit(cand().auditErrors, cand().auditWarnings);
                   return (
                     <>
                       <ScreenTrackedBeam camera={props.camera} active={running() && !dragged()} docX={cx()} docY={rl().rowY} width={rl().candW} height={rl().candH} radius={6} testID={`race-working-beam-${cand().candidateId}`} />
                       <ScreenTrackedHeader
                         camera={props.camera} docX={cx()} docY={rl().rowY} docW={rl().candW}
-                        yOffset={26} fadeStart={84} fadeSpan={28} forceOpaque={race().status === "running"} interactiveMinW={96} fixedWidth
+                        yOffset={32} fadeStart={84} fadeSpan={28} forceOpaque={anyRunning()} interactiveMinW={96} fixedWidth
                         drag={dragged() ? dragAnim : undefined} testID={`canvas-race-header-${cand().candidateId}`}
-                        class="h-5.5 flex-row items-center justify-between gap-1.5 px-0.5 overflow-hidden absolute"
+                        class="h-7 flex-row items-center justify-between gap-2 px-0.5 overflow-hidden absolute"
                       >
                         {(w, liveW) => (
                           <>
                             <View class="flex-row items-center gap-1.5 flex-1 min-w-0 overflow-hidden">
-                              <If when={running()} else={<View class="size-1.5 rounded-full shrink-0" classList={{ "bg-live": winner(), "bg-destructive": cand().status === "failed", "bg-muted-foreground": !winner() && cand().status !== "failed" }} />}>
-                                <FrameWorkingIndicator active width={18} />
+                              <If
+                                when={display().blinded}
+                                else={
+                                  <View class="size-4.5 shrink-0 items-center justify-center rounded-md border border-hairline bg-card">
+                                    <HarnessIcon harness={harnessIconId(cand().harness)} size={11} />
+                                  </View>
+                                }
+                              >
+                                <View class="size-4.5 shrink-0 items-center justify-center rounded-md border border-hairline bg-selection-row">
+                                  <Text class={`text-foreground text-[10px]/[12px] tabular-nums font-[${token("weight-emphasis")}]`}>
+                                    {display().letter}
+                                  </Text>
+                                </View>
                               </If>
-                              <Text class={`min-w-0 shrink overflow-hidden ${CAP} line-clamp-1`} classList={{ "text-foreground": winner(), "text-muted-foreground": !winner() }} style={{ maxWidth: Math.max(0, w() - (liveW() >= 132 ? 88 : 18)) }}>
-                                {cand().label}
+                              <Text
+                                class={`min-w-0 shrink overflow-hidden ${CTRL} line-clamp-1 font-[${token("weight-emphasis")}]`}
+                                classList={{ "text-foreground": true, "text-destructive": failed() && !winner() }}
+                                style={{ maxWidth: candidateTitleMaxWidth(w(), liveW()) }}
+                              >
+                                {display().primary}
                               </Text>
+                              <If when={Boolean(display().secondary) && !display().blinded && liveW() >= 250 && !running()}>
+                                <Text class={`min-w-0 shrink overflow-hidden text-muted-foreground ${CAP} line-clamp-1`}>
+                                  {display().secondary ?? ""}
+                                </Text>
+                              </If>
+                              <If when={running()}>
+                                <FrameWorkingIndicator active width={16} />
+                              </If>
+                              <If when={Boolean(elapsed()) && liveW() >= 175}>
+                                <Text class={`shrink-0 text-muted-foreground ${CAP} tabular-nums`}>
+                                  {elapsed() ?? ""}
+                                </Text>
+                              </If>
+                              <If when={!running() && !failed() && cand().status !== "ready" && liveW() >= 230}>
+                                <View class="shrink-0 rounded-full border border-hairline bg-card/90 px-1.5 py-0.5">
+                                  <Text
+                                    class={`${CAP} tabular-nums`}
+                                    classList={{
+                                      "text-live": audit().tone === "live",
+                                      "text-destructive": audit().tone === "destructive",
+                                      "text-muted-foreground": audit().tone === "muted",
+                                    }}
+                                  >
+                                    {audit().text}
+                                  </Text>
+                                </View>
+                              </If>
                               <If when={winner()}>
-                                <View class="shrink-0 rounded-full border border-hairline bg-card px-1.5 py-0.5"><Text class={`text-live ${CAP} line-clamp-1`}>Active</Text></View>
+                                <View class="shrink-0 rounded-full border border-live/30 bg-live/12 px-1.5 py-0.5">
+                                  <Text class={`text-live ${CAP} line-clamp-1 font-[${token("weight-emphasis")}]`}>Active</Text>
+                                </View>
                               </If>
                             </View>
                             <If when={liveW() >= 132}>
-                              <View class="shrink-0"><RaceCandidateActions slug={props.slug} race={race()} candidate={cand()} onCanvas /></View>
+                              <View class="shrink-0">
+                                <RaceCandidateActions
+                                  slug={props.slug}
+                                  race={race()}
+                                  candidate={cand()}
+                                  index={idx()}
+                                  onCanvas
+                                  compact={liveW() < 210}
+                                />
+                              </View>
                             </If>
                           </>
                         )}

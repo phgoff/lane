@@ -295,14 +295,15 @@ fn tools() -> Value {
         },
         {
             "name": "generate_asset",
-            "description": "Generate an image via configured fal/gemini provider into assets/ PNG.",
+            "description": "Generate or edit an image via configured xAI Grok Imagine, fal, or Gemini provider into assets/ PNG.",
             "inputSchema":{"type":"object","additionalProperties":false,"required":["prompt","out_name"],"properties":{
                 "project":{"type":"string"},
                 "prompt":{"type":"string"},
                 "out_name":{"type":"string","pattern":"^[A-Za-z0-9_-]+(\\.png)?$"},
                 "negative_prompt":{"type":"string"},
                 "aspect_ratio":{"type":"string","enum":["1:1","4:3","3:4","16:9","9:16"],"default":"1:1"},
-                "provider":{"type":"string","enum":["fal","gemini"]},
+                "provider":{"type":"string","enum":["xai","fal","gemini"]},
+                "source_image":{"type":"string","description":"Optional project-relative image path for image-to-image editing (supported by xAI Grok Imagine)."},
                 "cutout":{"type":"boolean","default":false},
                 "tolerance":{"type":"number","default":28,"minimum":4,"maximum":120},
                 "trim":{"type":"boolean","default":false},

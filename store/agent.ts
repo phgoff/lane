@@ -1,4 +1,4 @@
-import { batch, signal } from "nsh";
+import { batch, Clipboard, signal } from "nsh";
 import {
   type AcpHarness, type AcpHarnessCatalog, type AcpHarnessInfo, type AcpQuestion, type AcpTurnEvent, type AcpTurnStatus,
   nativeAcpCancelTurn, nativeAcpListHarnesses, nativeAcpNextBatch, nativeAcpProbeHarness, nativeAcpReadCatalogCache,
@@ -10,8 +10,9 @@ import {
   nativeAcpResetChatSession, nativeGetSettings, nativeSaveSettings, nativeSetAutoApprove, type LaneSettings,
 } from "../bridge/core";
 import {
-  nativeRaceDiscard, nativeRaceList, nativeRaceMove, nativeRacePromoteWinner, nativeRaceRunCandidates,
-  nativeRaceStartSlots, type RaceCandidate, type RaceSession, type RaceSlotInput,
+  nativeRaceDiscard, nativeRaceExportCard, nativeRaceList, nativeRaceMove, nativeRacePromoteWinner,
+  nativeRaceRunCandidates, nativeRaceSetBlindMode, nativeRaceStartSlots, type RaceCandidate,
+  type RaceSession, type RaceSlotInput,
 } from "../bridge/race";
 import type {
   AgentActivityStep, ChatAgent, ChatCompaction, ChatHandoff, ChatMessage, ChatSession, LayerNode, McpSearchCard,
@@ -2814,15 +2815,83 @@ export function refreshRacesForProject(slug: string): void {
   }
 }
 
-export async function startRaceSlotsForProject(slug: string, prompt: string, slots: RaceSlotInput[]): Promise<boolean> {
+export async function startRaceSlotsForProject(
+  slug: string,
+  prompt: string,
+  slots: RaceSlotInput[],
+  blindMode = false,
+): Promise<RaceSession | null> {
   try {
-    const session = await nativeRaceStartSlots(slug, prompt, slots);
+    let session = await nativeRaceStartSlots(slug, prompt, slots);
     if (!session?.raceId) throw new Error("Could not start the race.");
+    if (blindMode) {
+      try {
+        session = nativeRaceSetBlindMode(slug, session.raceId, true, false);
+      } catch {
+      }
+    }
     setCachedRaces(slug, [session, ...racesForProject(slug).filter((race) => race.raceId !== session.raceId)]);
-    return true;
+    return session;
   } catch (err) {
     showToast(String(err), "error");
-    return false;
+    return null;
+  }
+}
+
+export async function startAndRunRaceSlotsForProject(
+  slug: string,
+  prompt: string,
+  slots: RaceSlotInput[],
+  blindMode = false,
+): Promise<string | null> {
+  const session = await startRaceSlotsForProject(slug, prompt, slots, blindMode);
+  if (!session?.raceId) return null;
+  await runRaceCandidatesForProject(slug, session.raceId);
+  return session.raceId;
+}
+
+export function setRaceBlindModeForProject(
+  slug: string,
+  raceId: string,
+  blindMode: boolean,
+  blindRevealed = false,
+): void {
+  try {
+    const updated = nativeRaceSetBlindMode(slug, raceId, blindMode, blindRevealed);
+    if (updated?.raceId) {
+      setCachedRaces(slug, racesForProject(slug).map((r) => (r.raceId === raceId ? updated : r)));
+      return;
+    }
+  } catch {
+  }
+  setCachedRaces(
+    slug,
+    racesForProject(slug).map((r) =>
+      r.raceId === raceId
+        ? { ...r, blindMode, blindRevealed: blindMode ? blindRevealed : false }
+        : r,
+    ),
+  );
+}
+
+export async function exportRaceCardForProject(
+  slug: string,
+  raceId: string,
+  theme: "light" | "dark",
+): Promise<string | null> {
+  try {
+    const outPath = await nativeRaceExportCard(slug, raceId, theme);
+    if (!outPath) throw new Error("Could not export the race card.");
+    try {
+      void Clipboard.writeText(outPath);
+    } catch {
+    }
+    const filename = outPath.split("/").pop() || "race-card.png";
+    showToast(`Saved ${filename} (path copied)`);
+    return outPath;
+  } catch (err) {
+    showToast(String(err), "error");
+    return null;
   }
 }
 

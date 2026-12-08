@@ -21,6 +21,7 @@ import type { CanvasPointerController, RectBox } from "./canvas-pointer";
 import { RACE_CANDIDATE_GAP, type CanvasRaceLayout, type CanvasVectorStage } from "./canvas-vector-stage";
 import { DeviceChromeShell } from "./DeviceChromeShell";
 import { trackFramePaint } from "./frame-paint";
+import { formatCandidateDisplay, formatElapsedMs } from "./race-format";
 import { syncFrameWebViewConfig, type WorkspaceCamera } from "./workspace-camera";
 
 const CTRL = "text-(--type-control-size)/(--type-control-leading)";
@@ -32,6 +33,12 @@ const CORNER_POSITIONS = [
 
 const STATUS_LABELS: Record<DesignFrame["status"], string> = { approved: "Approved", rejected: "Rejected", draft: "Draft" };
 const statusLabel = (s: DesignFrame["status"]) => STATUS_LABELS[s] ?? "Draft";
+function racePlaceholderStatus(status: string): string {
+  if (status === "completed" || status === "promoted") return "Loading live preview…";
+  if (status === "failed") return "Run failed";
+  if (status === "ready") return "Ready to run";
+  return "Working…";
+}
 const sameSize = (a: Pick<DesignFrame, "width" | "height">, b: Pick<DesignFrame, "width" | "height">) => a.width === b.width && a.height === b.height;
 const latestOrRevThumb = (slug: string, f: DesignFrame, rev: string | null, theme: string, tier: "hi" | "lo") =>
   (rev ? frameThumbnailUrl(slug, f, rev, theme, tier) : null) ?? latestFrameThumbnailUrl(slug, f, theme, tier);
@@ -344,35 +351,50 @@ export function CanvasRaceSectionArtboards(props: {
         {(cand, idx) => {
           const cx = () => props.layout.startX + idx() * (props.layout.candW + RACE_CANDIDATE_GAP);
           const key = () => `${props.layout.race.raceId}:${cand().candidateId}`;
+          const rev = () => cand().revision ?? 0;
+          const display = () => formatCandidateDisplay(props.layout.race, cand(), idx());
           const thumbTier = () => (props.metalBackdrop?.() && props.layout.candH > 1600 ? "lo" as const : "hi" as const);
-          const thumb = computed(() => props.isRustSource() ? raceThumbnailUrl(props.slug, props.layout.race.raceId, cand().candidateId, colorScheme(), props.layout.candW, props.layout.candH, thumbTier()) : null);
+          const thumb = computed(() =>
+            props.isRustSource()
+              ? raceThumbnailUrl(props.slug, props.layout.race.raceId, cand().candidateId, colorScheme(), props.layout.candW, props.layout.candH, thumbTier(), rev())
+              : null,
+          );
           const loaded = signal<string | null>(null);
           const url = computed<string | null>((prev) =>
             props.isRustSource() && props.stage.liveRaceCandidateKeys().has(key())
-              ? raceCandidatePreviewUrl(props.slug, props.layout.race.raceId, cand().candidateId, props.layout.candFile, prev, `${cand().status}:${cand().summary}`)
+              ? raceCandidatePreviewUrl(props.slug, props.layout.race.raceId, cand().candidateId, props.layout.candFile, prev, `r${rev()}:${cand().status}`)
               : null,
           );
           effect(() => { if (!url()) loaded.set(null); });
+          // Only let Metal cover this artboard when its exact revisioned snapshot actually exists on disk.
           const metalCoversCand = () =>
-            Boolean(props.metalBackdrop?.()) && !dragged() && props.layout.race.status !== "running" && cand().status !== "running";
+            Boolean(props.metalBackdrop?.()) && !dragged() && Boolean(thumb()) &&
+            props.layout.race.status !== "running" && cand().status !== "running";
           const candReady = () => Boolean(url()) && loaded() === url();
           const transparentCand = () => metalCoversCand() && !candReady();
+          const running = () => cand().status === "running";
+          const failed = () => cand().status === "failed";
+          const elapsedText = () => formatElapsedMs(cand().elapsedMs);
+          const liveStep = () => cand().activity?.trim() || "Working…";
+          const isWinner = () => props.layout.race.winnerCandidateId === cand().candidateId;
           return (
             <View testID={`canvas-race-frame-${cand().candidateId}`} class="absolute" style={{ left: props.camera.docToWorldX(cx()), top: props.camera.docToWorldY(props.layout.rowY), width: props.layout.candW, transform: tf() }}>
-              <View class="relative overflow-hidden" classList={{ "bg-card": !transparentCand() }} style={{ width: props.layout.candW, height: props.layout.candH }}>
+              <View class="relative overflow-hidden rounded-[6px]" classList={{ "bg-card": !transparentCand() }} style={{ width: props.layout.candW, height: props.layout.candH }}>
                 <If
                   when={url()}
                   else={
                     <View
-                      role="button" accessibilityLabel={`${cand().label} preview`}
+                      role="button" accessibilityLabel={`${display().accessibilityLabel} preview`}
                       onWheel={props.camera.onViewportWheel} onPinch={props.camera.onViewportPinch}
                       onPress={() => props.stage.focusedRaceCandidateKey.set(key())}
                       class="flex-1 items-center justify-center p-6 gap-2"
                       classList={{ "bg-card": !thumb() && !transparentCand() }}
                     >
                       <If when={!thumb()}>
-                        <Text class={`text-foreground ${CTRL} font-medium`}>{cand().label}</Text>
-                        <Text class={`text-muted-foreground ${CAP}`}>{cand().status === "completed" ? "Preparing snapshot…" : cand().status}</Text>
+                        <Text class={`text-foreground ${CTRL} font-[${token("weight-emphasis")}]`}>{display().primary}</Text>
+                        <Text class={`text-muted-foreground ${CAP}`}>
+                          {racePlaceholderStatus(cand().status)}
+                        </Text>
                       </If>
                     </View>
                   }
@@ -385,7 +407,7 @@ export function CanvasRaceSectionArtboards(props: {
                         onLoad={() => {
                           loaded.set(u() ?? null); props.stage.unlock120Hz();
                           if (props.layout.race.status !== "running" && cand().status !== "running") {
-                            scheduleRaceSnapshotCapture(props.slug, props.layout.race.raceId, cand().candidateId, props.layout.candFile, colorScheme(), props.layout.candW, props.layout.candH);
+                            scheduleRaceSnapshotCapture(props.slug, props.layout.race.raceId, cand().candidateId, props.layout.candFile, colorScheme(), props.layout.candW, props.layout.candH, rev());
                           }
                         }}
                         onMessage={(e: { data?: string }) => {
@@ -393,7 +415,13 @@ export function CanvasRaceSectionArtboards(props: {
                         }}
                         class="flex-1"
                       />
-                      <View testID={`canvas-race-wheel-overlay-${cand().candidateId}`} class="absolute inset-0 cursor-default" onWheel={props.camera.onViewportWheel} onPinch={props.camera.onViewportPinch} />
+                      <View
+                        testID={`canvas-race-wheel-overlay-${cand().candidateId}`}
+                        class="absolute inset-0 cursor-default"
+                        onPress={() => props.stage.focusedRaceCandidateKey.set(key())}
+                        onWheel={props.camera.onViewportWheel}
+                        onPinch={props.camera.onViewportPinch}
+                      />
                     </>
                   )}
                 </If>
@@ -406,7 +434,40 @@ export function CanvasRaceSectionArtboards(props: {
                     camera={props.camera.liveTileCamera}
                   />
                 </If>
-                <View class="absolute inset-0 border pointer-events-none" classList={{ "border-accent": props.layout.race.winnerCandidateId === cand().candidateId, "border-border": props.layout.race.winnerCandidateId !== cand().candidateId }} />
+                <If when={running()}>
+                  <View
+                    testID={`race-progress-overlay-${cand().candidateId}`}
+                    class="absolute left-3 right-3 bottom-3 flex-row items-center justify-between gap-2 rounded-lg border border-hairline bg-card/95 px-2.5 py-2 shadow-sm pointer-events-none"
+                    style={{ zIndex: 8 }}
+                  >
+                    <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                      <View class="size-2 rounded-full bg-accent shrink-0" />
+                      <Text class={`flex-1 min-w-0 text-foreground ${CAP} line-clamp-1 font-[${token("weight-emphasis")}]`}>
+                        {liveStep()}
+                      </Text>
+                    </View>
+                    <View class="flex-row items-center gap-2 shrink-0">
+                      <If when={(cand().toolCalls ?? 0) > 0}>
+                        <Text class={`text-muted-foreground ${CAP} tabular-nums`}>
+                          {`${cand().toolCalls} ${cand().toolCalls === 1 ? "step" : "steps"}`}
+                        </Text>
+                      </If>
+                      <If when={Boolean(elapsedText())}>
+                        <Text class={`text-muted-foreground ${CAP} tabular-nums`}>
+                          {elapsedText() ?? ""}
+                        </Text>
+                      </If>
+                    </View>
+                  </View>
+                </If>
+                <View
+                  class="absolute inset-0 rounded-[6px] pointer-events-none"
+                  classList={{
+                    "border-[1.5px] border-accent": isWinner(),
+                    "border border-destructive/60": !isWinner() && failed(),
+                    "border border-border": !isWinner() && !failed(),
+                  }}
+                />
               </View>
             </View>
           );

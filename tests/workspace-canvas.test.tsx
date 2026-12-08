@@ -88,6 +88,20 @@ test("effectiveLiveFrameLimit, selectLiveRaceCandidateKeys, and selectLiveFrameI
   expect(liveRaces.has("r3:c1")).toBe(true);
   expect(liveRaces.size).toBe(2);
 
+  // Non-giant visible race contenders stay live side-by-side simultaneously even when clicking one candidate.
+  const mobileRaceCamera = { panX: 0, panY: 0, zoom: 0.75, worldOriginX: 0, worldOriginY: 0, viewportW: 1200, viewportH: 800 };
+  const sideBySide = selectLiveRaceCandidateKeys(
+    [
+      { key: "race-1:cand-1", running: false, hasThumbnail: false, x: 100, y: 100, width: 393, height: 852 },
+      { key: "race-1:cand-2", running: false, hasThumbnail: false, x: 560, y: 100, width: 393, height: 852 },
+    ],
+    mobileRaceCamera,
+    "race-1:cand-1",
+    2,
+  );
+  expect(sideBySide.has("race-1:cand-1")).toBe(true);
+  expect(sideBySide.has("race-1:cand-2")).toBe(true);
+
   // Giant frames mount 0 live WebViews at overview zoom (< 0.22) or when nothing is selected at close-up zoom.
   const giantFrames = [
     { id: "landing-home", x: 0, y: 0, width: 1440, height: 4473 },

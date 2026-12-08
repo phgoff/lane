@@ -170,6 +170,7 @@ function appendRaceMetalItems(
         theme,
         layout.candW,
         layout.candH,
+        cand.revision ?? 0,
       );
       if (!snapshotKey) return;
       out.push({

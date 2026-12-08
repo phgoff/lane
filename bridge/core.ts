@@ -28,6 +28,8 @@ export interface LaneSettings extends NativeLaneSettings {
   disabledHarnesses: string[];
   customHarnesses: CustomAcpHarness[];
   aiAssetProvider: string;
+  xaiApiKey: string;
+  xaiModel: string;
   falApiKey: string;
   falModel: string;
   geminiApiKey: string;
@@ -305,6 +307,7 @@ export function nativeSnapshotCaptureRaceCandidate(
   theme: string,
   width: number,
   height: number,
+  revision = 0,
 ): string {
   try {
     return DesignCore.snapshotCaptureRaceCandidate(
@@ -315,6 +318,7 @@ export function nativeSnapshotCaptureRaceCandidate(
       theme,
       Math.round(width),
       Math.round(height),
+      Math.max(0, Math.floor(revision)),
     );
   } catch {
     return "";

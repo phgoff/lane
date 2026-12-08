@@ -1,6 +1,6 @@
 import { glassStyle } from "../ui/glass";
 import { cleanup, colorScheme, effect, Image, keymap, Scroll, signal, Text, token, View, windowSize } from "nsh";
-import { Button, type SelectItem } from "nsh/base";
+import { Button, type SelectItem, Switch } from "nsh/base";
 import type { AcpHarness } from "../bridge/acp";
 import type { RaceSlotInput } from "../bridge/race";
 import {
@@ -13,6 +13,7 @@ import {
   discardRaceForProject,
   discoverHarnessModels,
   effortsForHarness,
+  exportRaceCardForProject,
   harnessIconId,
   isRaceArchived,
   modelForAcp,
@@ -23,6 +24,8 @@ import {
   referencesForProject,
   restoreRaceForProject,
   runRaceCandidatesForProject,
+  setRaceBlindModeForProject,
+  startAndRunRaceSlotsForProject,
   startRaceSlotsForProject,
 } from "../store";
 import { raceThumbnailUrl } from "../store/snapshots";
@@ -39,6 +42,13 @@ import {
 } from "../ui";
 import { SUBTLE_SCROLLBAR_THEME } from "../ui/scrollbar";
 import { FrameWorkingIndicator } from "./FrameWorkingIndicator";
+import {
+  formatCandidateAudit,
+  formatCandidateDisplay,
+  formatElapsedMs,
+  isRaceBlinded,
+  shortRacePrompt,
+} from "./race-format";
 import { RaceCandidateActions } from "./RaceCandidateActions";
 
 interface DraftRaceSlot {
@@ -100,6 +110,7 @@ export function RaceBoard(props: {
   const promptDraft = signal("Compare two layout options");
   const screenId = signal(activeFrameId());
   const referenceId = signal("");
+  const blindModeDraft = signal(false);
 
   effect(() => {
     try {
@@ -175,9 +186,9 @@ export function RaceBoard(props: {
     slots.update((prev) => prev.filter((s) => s.id !== id));
   };
 
-  const launchRace = async () => {
+  const buildRaceContext = (): { context: string; payload: RaceSlotInput[] } | null => {
     const prompt = promptDraft().trim();
-    if (!prompt || slots().length < 2) return;
+    if (!prompt || slots().length < 2) return null;
     const payload: RaceSlotInput[] = slots().map((s) => {
       const chosenModel = s.model ?? modelsForHarness(s.harness)[0]?.id;
       return {
@@ -187,7 +198,7 @@ export function RaceBoard(props: {
       };
     });
     const screen = targetScreen();
-    if (!screen) return;
+    if (!screen) return null;
     const ref = reference();
     const context = [
       prompt,
@@ -196,8 +207,24 @@ export function RaceBoard(props: {
         ? `Reference: ${ref.title} [${ref.id}] (${ref.src}). Inspect this reference with your image tools before editing. If you cannot view it, report that limitation instead of claiming a visual match.`
         : "No visual reference selected. Use the existing screen and shared design system.",
     ].join("\n\n");
-    if (await startRaceSlotsForProject(props.slug, context, payload)) {
+    return { context, payload };
+  };
+
+  const launchRace = async () => {
+    const built = buildRaceContext();
+    if (!built) return;
+    if (await startRaceSlotsForProject(props.slug, built.context, built.payload, blindModeDraft())) {
       activeTab.set("runs");
+    }
+  };
+
+  const launchAndRunRace = async () => {
+    const built = buildRaceContext();
+    if (!built) return;
+    const raceId = await startAndRunRaceSlotsForProject(props.slug, built.context, built.payload, blindModeDraft());
+    if (raceId) {
+      activeTab.set("runs");
+      props.onFocusRace?.(raceId);
     }
   };
 
@@ -213,7 +240,7 @@ export function RaceBoard(props: {
     const winH = windowSize().height || 840;
     const maxH = Math.max(320, winH - 120);
     if (activeTab() === "setup") {
-      const setupH = 356 + Math.max(0, slots().length - 2) * 34;
+      const setupH = 408 + Math.max(0, slots().length - 2) * 34;
       return Math.min(setupH, maxH);
     }
     return Math.min(540, maxH);
@@ -585,13 +612,40 @@ export function RaceBoard(props: {
                   </View>
                 </View>
 
+                <View class="flex-row items-center justify-between gap-2 rounded-lg border border-hairline bg-field/60 px-2.5 py-2">
+                  <View class="flex-1 min-w-0 gap-0.5">
+                    <Text class={`text-foreground text-(--type-control-size)/(--type-control-leading) font-[${token("weight-emphasis")}]`}>
+                      Blind arena
+                    </Text>
+                    <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
+                      Hide model names until you reveal or promote a winner.
+                    </Text>
+                  </View>
+                  <Switch
+                    testID="race-blind-toggle"
+                    accessibilityLabel="Blind arena mode"
+                    checked={blindModeDraft()}
+                    onChange={(event) => blindModeDraft.set(event.checked)}
+                    trackClass="h-[18px] w-9 rounded-full bg-slider-track p-0.5 transition-colors checked:bg-accent"
+                    thumbClass="h-3.5 w-5 rounded-full bg-switch-thumb shadow-xs transition-transform checked:translate-x-3"
+                  />
+                </View>
+
                 <View class="flex-row items-center justify-end gap-2 pt-1">
                   <UiButton
                     label="Prepare race"
                     size="sm"
-                    variant="primary"
+                    variant="secondary"
                     disabled={!promptDraft().trim() || !targetScreen() || slots().length < 2}
                     onPress={launchRace}
+                  />
+                  <UiButton
+                    label="Start race"
+                    icon="Play"
+                    size="sm"
+                    variant="primary"
+                    disabled={!promptDraft().trim() || !targetScreen() || slots().length < 2}
+                    onPress={launchAndRunRace}
                   />
                 </View>
               </View>
@@ -622,23 +676,25 @@ export function RaceBoard(props: {
                       const detailsOpen = signal(false);
                       const roundNumber = () => sessions().length - sessionIndex();
                       const isLatest = () => sessionIndex() === 0 && sessions().length > 1;
-                      const prompt = () =>
-                        session()
-                          .prompt.split("\n\n")[0]
-                          .replace(/^ROUND\s+\d+\s*[—–:-]\s*/i, "")
-                          .replace(/\s+/g, " ")
-                          .trim();
+                      const prompt = () => shortRacePrompt(session().prompt);
+                      const blinded = () => isRaceBlinded(session());
                       const doneCount = () =>
                         session().candidates.filter(
                           (c) => c.status === "completed" || c.status === "promoted",
                         ).length;
                       const totalCount = () => session().candidates.length;
                       const anyRunning = () =>
-                        session().candidates.some((c) => c.status === "running");
+                        session().status === "running" || session().candidates.some((c) => c.status === "running");
                       const allDone = () => totalCount() > 0 && doneCount() === totalCount();
-                      const baseFrame = () => screens()[0] ?? null;
+                      const baseFrame = () =>
+                        (session().targetFrameId ? screens().find((f) => f.id === session().targetFrameId) : undefined) ??
+                        (session().targetFile ? screens().find((f) => f.file === session().targetFile) : undefined) ??
+                        screens()[0] ??
+                        null;
                       const thumbW = () => baseFrame()?.width ?? 393;
                       const thumbH = () => baseFrame()?.height ?? 852;
+                      const progressPct = () =>
+                        totalCount() > 0 ? Math.max(8, Math.round((doneCount() / totalCount()) * 100)) : 0;
 
                       return (
                         <View
@@ -674,6 +730,40 @@ export function RaceBoard(props: {
                                 </Text>
                               </View>
                               <View class="flex-row items-center gap-0.5 shrink-0">
+                                <If
+                                  when={blinded()}
+                                  else={
+                                    <UiIconButton
+                                      icon="EyeOff"
+                                      size={12}
+                                      accessibilityLabel="Enable blind arena"
+                                      tooltip="Hide model names (Blind arena)"
+                                      onPress={() => setRaceBlindModeForProject(props.slug, session().raceId, true, false)}
+                                      class="size-6"
+                                    />
+                                  }
+                                >
+                                  <Button
+                                    accessibilityLabel="Reveal blind models"
+                                    onPress={() => setRaceBlindModeForProject(props.slug, session().raceId, true, true)}
+                                    class="h-6 flex-row items-center gap-1 rounded-md border border-hairline bg-field px-2 hover:bg-selection-row active:scale-[0.97]"
+                                  >
+                                    <UiIcon name="Eye" size={11} tone="icon" />
+                                    <Text class={`text-foreground text-(--type-caption-size)/(--type-caption-leading) font-[${token("weight-emphasis")}]`}>
+                                      Reveal
+                                    </Text>
+                                  </Button>
+                                </If>
+                                <If when={!anyRunning()}>
+                                  <UiIconButton
+                                    icon="Download"
+                                    size={12}
+                                    accessibilityLabel="Export race card"
+                                    tooltip="Export shareable Race Card PNG"
+                                    onPress={() => exportRaceCardForProject(props.slug, session().raceId, colorScheme())}
+                                    class="size-6"
+                                  />
+                                </If>
                                 <If when={Boolean(props.onFocusRace) && session().candidates.length > 0}>
                                   <UiIconButton
                                     icon="Eye"
@@ -708,6 +798,14 @@ export function RaceBoard(props: {
                             >
                               {prompt()}
                             </Text>
+                            <If when={anyRunning()}>
+                              <View class="h-1 w-full overflow-hidden rounded-full bg-field">
+                                <View
+                                  class="h-full rounded-full bg-accent"
+                                  style={{ width: `${progressPct()}%` }}
+                                />
+                              </View>
+                            </If>
                           </View>
 
                           <View class="p-2 gap-1">
@@ -715,19 +813,16 @@ export function RaceBoard(props: {
                               of={session().candidates}
                               key={(candidate) => candidate.candidateId}
                             >
-                              {(candidate) => {
+                              {(candidate, candIdx) => {
                                 const isActive = () =>
                                   session().winnerCandidateId === candidate().candidateId;
                                 const failed = () => candidate().status === "failed";
                                 const running = () => candidate().status === "running";
                                 const completed = () => candidate().status === "completed";
-                                const harness = () => candidate().label.split(" · ")[0];
-                                const model = () => {
-                                  const id = candidate().model;
-                                  const prefix = `${candidate().harness}/`;
-                                  return id?.startsWith(prefix) ? id.slice(prefix.length) : id;
-                                };
-                                const title = () => model() ?? harness();
+                                const display = () => formatCandidateDisplay(session(), candidate(), candIdx());
+                                const elapsed = () => formatElapsedMs(candidate().elapsedMs);
+                                const audit = () => formatCandidateAudit(candidate().auditErrors, candidate().auditWarnings);
+                                const liveActivity = () => candidate().activity?.trim() || null;
                                 const previewThumb = () =>
                                   raceThumbnailUrl(
                                     props.slug,
@@ -737,6 +832,7 @@ export function RaceBoard(props: {
                                     thumbW(),
                                     thumbH(),
                                     "lo",
+                                    candidate().revision ?? 0,
                                   );
 
                                 return (
@@ -751,12 +847,23 @@ export function RaceBoard(props: {
                                     <If
                                       when={previewThumb()}
                                       else={
-                                        <View class="size-7 shrink-0 items-center justify-center rounded-lg border border-hairline bg-card">
-                                          <HarnessIcon
-                                            harness={harnessIconId(candidate().harness)}
-                                            size={13}
-                                          />
-                                        </View>
+                                        <If
+                                          when={display().blinded}
+                                          else={
+                                            <View class="size-7 shrink-0 items-center justify-center rounded-lg border border-hairline bg-card">
+                                              <HarnessIcon
+                                                harness={harnessIconId(candidate().harness)}
+                                                size={13}
+                                              />
+                                            </View>
+                                          }
+                                        >
+                                          <View class="size-7 shrink-0 items-center justify-center rounded-lg border border-hairline bg-selection-row">
+                                            <Text class={`text-foreground text-(--type-control-size)/(--type-control-leading) tabular-nums font-[${token("weight-emphasis")}]`}>
+                                              {display().letter}
+                                            </Text>
+                                          </View>
+                                        </If>
                                       }
                                     >
                                       {(thumb) => (
@@ -770,7 +877,7 @@ export function RaceBoard(props: {
                                     </If>
                                     <View class="flex-1 min-w-0 gap-0.5">
                                       <View class="flex-row items-center gap-1.5 min-w-0">
-                                        <If when={Boolean(previewThumb())}>
+                                        <If when={Boolean(previewThumb()) && !display().blinded}>
                                           <HarnessIcon
                                             harness={harnessIconId(candidate().harness)}
                                             size={11}
@@ -779,13 +886,42 @@ export function RaceBoard(props: {
                                         <Text
                                           class={`min-w-0 shrink text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
                                         >
-                                          {title()}
+                                          {display().primary}
                                         </Text>
+                                        <If when={Boolean(elapsed())}>
+                                          <Text class="shrink-0 text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) tabular-nums">
+                                            {elapsed() ?? ""}
+                                          </Text>
+                                        </If>
                                       </View>
-                                      <If when={model()}>
-                                        <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
-                                          {harness()}
-                                          {candidate().effort ? ` · ${candidate().effort}` : ""}
+                                      <If
+                                        when={running() && Boolean(liveActivity())}
+                                        else={
+                                          <View class="flex-row items-center gap-1.5 min-w-0">
+                                            <If when={Boolean(display().secondary)}>
+                                              <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
+                                                {display().secondary ?? ""}
+                                              </Text>
+                                            </If>
+                                            <If when={completed() || isActive()}>
+                                              <Text
+                                                class="shrink-0 text-(--type-caption-size)/(--type-caption-leading) tabular-nums"
+                                                classList={{
+                                                  "text-live": audit().tone === "live",
+                                                  "text-destructive": audit().tone === "destructive",
+                                                  "text-muted-foreground": audit().tone === "muted",
+                                                }}
+                                              >
+                                                {audit().text}
+                                              </Text>
+                                            </If>
+                                          </View>
+                                        }
+                                      >
+                                        <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums">
+                                          {(candidate().toolCalls ?? 0) > 0
+                                            ? `${liveActivity()} · ${candidate().toolCalls} ${candidate().toolCalls === 1 ? "step" : "steps"}`
+                                            : (liveActivity() ?? "")}
                                         </Text>
                                       </If>
                                     </View>
@@ -818,6 +954,7 @@ export function RaceBoard(props: {
                                       slug={props.slug}
                                       race={session()}
                                       candidate={candidate()}
+                                      index={candIdx()}
                                     />
                                   </View>
                                 );
@@ -831,8 +968,9 @@ export function RaceBoard(props: {
                                 of={session().candidates}
                                 key={(candidate) => candidate.candidateId}
                               >
-                                {(candidate) => {
+                                {(candidate, detIdx) => {
                                   const auditExpanded = signal(false);
+                                  const display = () => formatCandidateDisplay(session(), candidate(), detIdx());
                                   const errors = () => candidate().auditErrors;
                                   const warnings = () => candidate().auditWarnings;
                                   const diagnostics = () => candidate().auditDiagnostics ?? [];
@@ -851,14 +989,16 @@ export function RaceBoard(props: {
                                     <View class="gap-1.5 rounded-lg bg-field px-2.5 py-2">
                                       <View class="flex-row items-center justify-between gap-2">
                                         <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-                                          <HarnessIcon
-                                            harness={harnessIconId(candidate().harness)}
-                                            size={12}
-                                          />
+                                          <If when={!display().blinded}>
+                                            <HarnessIcon
+                                              harness={harnessIconId(candidate().harness)}
+                                              size={12}
+                                            />
+                                          </If>
                                           <Text
                                             class={`flex-1 min-w-0 text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
                                           >
-                                            {candidate().label}
+                                            {display().compact}
                                           </Text>
                                         </View>
                                         <If

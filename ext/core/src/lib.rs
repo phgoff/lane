@@ -896,6 +896,7 @@ end run
     }
 
     /// Caches a thumbnail for a mounted race candidate WebView.
+    #[allow(clippy::too_many_arguments)]
     pub fn snapshot_capture_race_candidate(
         slug: String,
         race_id: String,
@@ -904,6 +905,7 @@ end run
         theme: String,
         width: i32,
         height: i32,
+        revision: u32,
     ) -> Result<String, String> {
         snapshots::schedule_race_canvas_capture(
             Self::frame_server_origin(),
@@ -915,6 +917,7 @@ end run
                 theme,
                 width,
                 height,
+                revision,
             },
         )
     }
@@ -1697,6 +1700,26 @@ end run
         let root = paths::resolve_design_root();
         let proj_dir = paths::project_dir_for_slug(&root, &slug)?;
         race::move_race_in_dir(&proj_dir, &race_id, x, y)
+    }
+
+    /// Toggles Blind Arena masking or reveals blinded candidate labels for a race session.
+    pub fn race_set_blind_mode(
+        slug: String,
+        race_id: String,
+        blind_mode: bool,
+        blind_revealed: bool,
+    ) -> Result<RaceSession, String> {
+        let root = paths::resolve_design_root();
+        let proj_dir = paths::project_dir_for_slug(&root, &slug)?;
+        race::set_blind_mode_in_dir(&proj_dir, &race_id, blind_mode, blind_revealed)
+    }
+
+    /// Renders and exports a shareable 16:9 Race Card PNG under `<proj>/_races/<race_id>/`.
+    pub fn race_export_card(slug: String, race_id: String, theme: String) -> Result<String, String> {
+        let root = paths::resolve_design_root();
+        let proj_dir = paths::project_dir_for_slug(&root, &slug)?;
+        let origin = Self::frame_server_origin();
+        race::export_race_card_in_dir(&proj_dir, &slug, &race_id, &theme, origin.as_deref())
     }
 
     /// Discards and removes a race directory under `<proj>/_races/<race_id>/`.

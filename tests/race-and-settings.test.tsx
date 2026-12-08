@@ -245,6 +245,22 @@ test("running race candidates show working dots and disable promotion", async ()
   expect(app.shows(`${candidate} >> text:Working`)).toBe(true);
 });
 
+test("Blind arena masks contender names until reveal and exports a shareable race card", async () => {
+  const app = await openCompletedRace();
+  await app.press("role:button[Race]");
+  await app.waitFor("role:button[Enable blind arena]");
+  await app.press("role:button[Enable blind arena]");
+  await app.waitFor("text:Contender A");
+  await app.waitFor("text:Contender B");
+  expect(app.shows("id:race-candidate-cand-1-opencode >> text:OpenCode")).toBe(false);
+
+  await app.press("role:button[Reveal blind models]");
+  await app.waitFor("id:race-candidate-cand-1-opencode >> text:OpenCode");
+
+  await app.press("role:button[Export race card]");
+  await app.waitFor("id:workspace-toast >> text:Saved race-card-light.png (path copied)");
+});
+
 test("Settings keeps registry and storage drafts across sections and shows validation errors", async () => {
   let saves = 0;
   const app = await open("../App.tsx", {
@@ -315,10 +331,17 @@ test("Settings AI Assets tab reveals providers on demand and Esc closes Settings
   await app.press("id:open-settings-btn");
   await app.press("id:settings-tab-ai-assets");
   expect(app.texts()).toContain("AI Assets");
+  expect(app.texts()).toContain("xAI");
   expect(app.texts()).toContain("fal.ai");
   expect(app.texts()).toContain("Gemini");
+  expect(app.shows("label:xAI API key")).toBe(false);
   expect(app.shows("label:fal.ai API key")).toBe(false);
   expect(app.shows("label:Gemini API key")).toBe(false);
+
+  await app.press("role:button[Add xAI]");
+  await app.waitFor("label:xAI API key");
+  await app.press("role:button[Remove xAI]");
+  await app.waitFor("label:xAI API key", { state: "gone" });
 
   await app.press("role:button[Add fal.ai]");
   await app.waitFor("label:fal.ai API key");

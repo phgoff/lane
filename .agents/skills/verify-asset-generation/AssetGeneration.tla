@@ -5,20 +5,23 @@ CONSTANTS LegacyGeminiOnly, KeyOnlyReadiness
 VARIABLES settings, override, authorized, validRequest, previous, phase, route, disk
 
 vars == <<settings, override, authorized, validRequest, previous, phase, route, disk>>
-Providers == {"none", "fal", "gemini"}
+Providers == {"none", "xai", "fal", "gemini"}
 Before == {"absent", "previous PNG"}
-Routes == {"fal", "predict", "generateContent"}
+Routes == {"xai", "fal", "predict", "generateContent"}
 Settings ==
-    [provider : Providers, falKey : BOOLEAN, geminiKey : BOOLEAN,
-     falModel : {"default", "invalid"}, geminiModel : {"default", "imagen", "invalid"}]
+    [provider : Providers, xaiKey : BOOLEAN, falKey : BOOLEAN, geminiKey : BOOLEAN,
+     xaiModel : {"default", "invalid"}, falModel : {"default", "invalid"},
+     geminiModel : {"default", "imagen", "invalid"}]
 
 HasKey(provider) ==
-    CASE provider = "fal" -> settings.falKey
+    CASE provider = "xai" -> settings.xaiKey
+      [] provider = "fal" -> settings.falKey
       [] provider = "gemini" -> settings.geminiKey
       [] OTHER -> FALSE
 
 Model(provider) ==
-    CASE provider = "fal" -> settings.falModel
+    CASE provider = "xai" -> settings.xaiModel
+      [] provider = "fal" -> settings.falModel
       [] provider = "gemini" -> settings.geminiModel
       [] OTHER -> "invalid"
 
@@ -27,7 +30,8 @@ Ready == IF KeyOnlyReadiness THEN HasKey(settings.provider) ELSE CanResolve(sett
 Chosen == IF override = "use saved" THEN settings.provider ELSE override
 
 ExpectedRoute ==
-    CASE Chosen = "fal" -> "fal"
+    CASE Chosen = "xai" -> "xai"
+      [] Chosen = "fal" -> "fal"
       [] Model(Chosen) = "imagen" -> "predict"
       [] OTHER -> "generateContent"
 

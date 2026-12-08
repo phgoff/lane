@@ -24,6 +24,7 @@ import {
 import { CanvasFrameTiles } from "./CanvasFrameTiles";
 import { DeviceChromeShell } from "./DeviceChromeShell";
 import { trackFramePaint } from "./frame-paint";
+import { formatCandidateDisplay, isRaceBlinded } from "./race-format";
 import { syncFrameWebViewConfig } from "./workspace-camera";
 
 const STAGE_PAD = 28;
@@ -370,7 +371,7 @@ function PreviewFrameLayer(props: {
   transitions: PreviewTransitions;
   cam: PreviewCamera;
   previewTileCamera: () => ViewportCamera;
-  candidate: () => { status: string; summary?: string | null } | undefined;
+  candidate: () => { status: string; summary?: string | null; revision?: number } | undefined;
   webViewConfig: () => { allowScroll: boolean; pick: boolean; theme: string };
 }) {
   const frameId = props.frame.id;
@@ -381,16 +382,17 @@ function PreviewFrameLayer(props: {
     const rc = activePreviewRaceCandidate();
     if (!rc) return framePreviewUrl(props.slug, props.frame.file, prev);
     const c = props.candidate();
-    return raceCandidatePreviewUrl(props.slug, rc.raceId, rc.candidateId, props.frame.file, prev, c ? `${c.status}-${hashSummary(c.summary)}` : null);
+    return raceCandidatePreviewUrl(props.slug, rc.raceId, rc.candidateId, props.frame.file, prev, c ? `r${c.revision ?? 0}-${c.status}-${hashSummary(c.summary)}` : null);
   });
   const thumbUrl = () => {
     const rc = activePreviewRaceCandidate(), theme = colorScheme();
     if (rc) {
-      const exact = raceThumbnailUrl(props.slug, rc.raceId, rc.candidateId, theme, props.frame.width, props.frame.height, "hi");
+      const rev = props.candidate()?.revision ?? 0;
+      const exact = raceThumbnailUrl(props.slug, rc.raceId, rc.candidateId, theme, props.frame.width, props.frame.height, "hi", rev);
       if (exact) return exact;
       const p = props.frames()[0];
       return p && (p.width !== props.frame.width || p.height !== props.frame.height)
-        ? raceThumbnailUrl(props.slug, rc.raceId, rc.candidateId, theme, p.width, p.height, "hi") : null;
+        ? raceThumbnailUrl(props.slug, rc.raceId, rc.candidateId, theme, p.width, p.height, "hi", rev) : null;
     }
     const u = liveUrl(), rev = u ? snapshotRevisionForPreview(u) : null;
     return (rev ? frameThumbnailUrl(props.slug, props.frame, rev, theme) : null) ?? latestFrameThumbnailUrl(props.slug, props.frame, theme);
@@ -609,9 +611,17 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
               popupClass="border p-1 shadow-md w-72 rounded-lg corner-squircle"
               trigger={
                 <Button testID="live-preview-model" accessibilityLabel="Select preview screen" class="h-7 min-w-0 shrink flex-row items-center gap-2 border border-border bg-card px-2.5 hover:bg-field max-w-90 rounded-md corner-squircle">
-                  <If when={candidate()}>{(item) => <HarnessIcon harness={harnessIconId(item().harness)} size={12.5} />}</If>
+                  <If when={(() => { const c = candidate(), r = race(); return c && !(r && isRaceBlinded(r)) ? c : null; })()}>
+                    {(item) => <HarnessIcon harness={harnessIconId(item().harness)} size={12.5} />}
+                  </If>
                   <Text class={`min-w-0 shrink text-foreground ${CTRL} line-clamp-1 font-[${token("weight-emphasis")}]`}>
-                    {candidate() ? `${resolveCandidateLabel(candidate())} · ${currentFrame()?.title ?? "Select screen"}` : (currentFrame()?.title ?? "Select screen")}
+                    {(() => {
+                      const c = candidate(), r = race();
+                      if (!c) return currentFrame()?.title ?? "Select screen";
+                      const idx = Math.max(0, r?.candidates.findIndex((x) => x.candidateId === c.candidateId) ?? 0);
+                      const label = r && isRaceBlinded(r) ? formatCandidateDisplay(r, c, idx).primary : resolveCandidateLabel(c);
+                      return `${label} · ${currentFrame()?.title ?? "Select screen"}`;
+                    })()}
                   </Text>
                   <UiIcon name="ChevronDown" size={13} tone="icon" />
                 </Button>
@@ -622,18 +632,35 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
                   <View class="gap-0.5">
                     <Text class={`px-2 pt-1 pb-0.5 text-muted-foreground ${CAP}`}>Model</Text>
                     <Each of={race()?.candidates ?? []} key={(c) => c.candidateId}>
-                      {(cand) => (
-                        <Button
-                          accessibilityLabel={`Switch preview to ${cand().label}`}
-                          onPress={() => { const r = race(); if (r) playRaceCandidate({ raceId: r.raceId, candidateId: cand().candidateId, label: cand().label }); openPopover.set("none"); }}
-                          class="h-8 flex-row items-center gap-2 rounded-md px-2 hover:bg-field"
-                          classList={{ "bg-selection-row": cand().candidateId === candidate()?.candidateId }}
-                        >
-                          <HarnessIcon harness={harnessIconId(cand().harness)} size={13} />
-                          <Text class={`flex-1 min-w-0 text-foreground ${CTRL} line-clamp-1`}>{resolveCandidateLabel(cand())}</Text>
-                          <If when={cand().candidateId === candidate()?.candidateId}><UiIcon name="Check" size={12} tone="icon" /></If>
-                        </Button>
-                      )}
+                      {(cand, idx) => {
+                        const isBlinded = () => { const cur = race(); return Boolean(cur && isRaceBlinded(cur)); };
+                        const displayLabel = () => {
+                          const cur = race();
+                          return cur && isRaceBlinded(cur)
+                            ? formatCandidateDisplay(cur, cand(), idx()).primary
+                            : resolveCandidateLabel(cand());
+                        };
+                        const a11yLabel = () => {
+                          const cur = race();
+                          return cur && isRaceBlinded(cur)
+                            ? formatCandidateDisplay(cur, cand(), idx()).accessibilityLabel
+                            : cand().label;
+                        };
+                        return (
+                          <Button
+                            accessibilityLabel={`Switch preview to ${a11yLabel()}`}
+                            onPress={() => { const cur = race(); if (cur) playRaceCandidate({ raceId: cur.raceId, candidateId: cand().candidateId, label: a11yLabel() }); openPopover.set("none"); }}
+                            class="h-8 flex-row items-center gap-2 rounded-md px-2 hover:bg-field"
+                            classList={{ "bg-selection-row": cand().candidateId === candidate()?.candidateId }}
+                          >
+                            <If when={!isBlinded()}>
+                              <HarnessIcon harness={harnessIconId(cand().harness)} size={13} />
+                            </If>
+                            <Text class={`flex-1 min-w-0 text-foreground ${CTRL} line-clamp-1`}>{displayLabel()}</Text>
+                            <If when={cand().candidateId === candidate()?.candidateId}><UiIcon name="Check" size={12} tone="icon" /></If>
+                          </Button>
+                        );
+                      }}
                     </Each>
                   </View>
                   <UiDivider />

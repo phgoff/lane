@@ -1,5 +1,5 @@
 use crate::checkpoints::safe_path;
-use crate::paths::{self, LaneSettings, DEFAULT_FAL_MODEL, DEFAULT_GEMINI_MODEL};
+use crate::paths::{self, LaneSettings, DEFAULT_FAL_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_XAI_MODEL};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::codecs::png::PngEncoder;
 use image::{DynamicImage, GenericImageView, ImageEncoder, ImageReader, Rgba, RgbaImage};
@@ -103,6 +103,8 @@ pub struct GenerateAssetRequest {
     pub negative_prompt: Option<String>,
     pub aspect_ratio: Option<String>,
     pub provider: Option<String>,
+    #[serde(default)]
+    pub source_image: Option<String>,
     #[serde(default)]
     pub cutout: bool,
     pub tolerance: Option<f64>,
@@ -499,9 +501,31 @@ fn resolve_generation_endpoint(
         .unwrap_or(settings.ai_asset_provider.trim());
     match provider {
         "" | "none" => Err(
-            "No AI asset provider is configured. Use compile_asset_prompt for an offline prompt, or ask the user to configure a fal.ai or Gemini key in Settings, AI Assets."
+            "No AI asset provider is configured. Use compile_asset_prompt for an offline prompt, or ask the user to configure an xAI, fal.ai, or Gemini key in Settings, AI Assets."
                 .into(),
         ),
+        "xai" => {
+            let api_key = settings.xai_api_key.trim();
+            if api_key.is_empty() {
+                return Err(
+                    "xAI API key is not configured. Use compile_asset_prompt, or ask the user to add an xAI key in Settings, AI Assets."
+                        .into(),
+                );
+            }
+            let model = settings.xai_model.trim();
+            let model = if model.is_empty() {
+                DEFAULT_XAI_MODEL
+            } else {
+                model
+            };
+            validate_model_segment(model)?;
+            Ok(GenerationEndpoint {
+                provider: "xai".into(),
+                api_key: api_key.to_owned(),
+                model: model.to_owned(),
+                endpoint_base: "https://api.x.ai".into(),
+            })
+        }
         "fal" => {
             let api_key = settings.fal_api_key.trim();
             if api_key.is_empty() {
@@ -547,7 +571,7 @@ fn resolve_generation_endpoint(
             })
         }
         _ => Err(
-            "Unsupported AI asset provider. Choose fal or gemini in Settings, AI Assets.".into(),
+            "Unsupported AI asset provider. Choose xai, fal, or gemini in Settings, AI Assets.".into(),
         ),
     }
 }
@@ -599,6 +623,15 @@ fn generate_asset_with_endpoint(
         .new_agent();
 
     let raw_bytes = match endpoint.provider.as_str() {
+        "xai" => call_xai_provider(
+            &agent,
+            endpoint,
+            proj_dir,
+            prompt,
+            req.negative_prompt.as_deref(),
+            aspect_ratio,
+            req.source_image.as_deref(),
+        )?,
         "fal" => call_fal_provider(
             &agent,
             endpoint,
@@ -645,6 +678,144 @@ fn generate_asset_with_endpoint(
         provider: endpoint.provider.clone(),
         model: endpoint.model.clone(),
     })
+}
+
+fn detect_image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        "image/png"
+    }
+}
+
+fn call_xai_provider(
+    agent: &ureq::Agent,
+    endpoint: &GenerationEndpoint,
+    proj_dir: &Path,
+    prompt: &str,
+    negative_prompt: Option<&str>,
+    aspect_ratio: &str,
+    source_image: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let full_prompt = match negative_prompt.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(neg) => format!("{prompt}\nAvoid: {neg}."),
+        None => prompt.to_owned(),
+    };
+    let source = source_image.map(str::trim).filter(|value| !value.is_empty());
+    let (url, payload) = if let Some(rel_src) = source {
+        let src_path = safe_path(proj_dir, Path::new(rel_src))?;
+        let meta = fs::metadata(&src_path)
+            .map_err(|err| format!("Read source_image `{rel_src}`: {err}"))?;
+        if meta.len() > MAX_IMAGE_DOWNLOAD_BYTES {
+            return Err("source_image exceeds the 25 MB limit.".into());
+        }
+        let bytes = fs::read(&src_path)
+            .map_err(|err| format!("Read source_image `{rel_src}`: {err}"))?;
+        let mime = detect_image_mime(&bytes);
+        let data_uri = format!("data:{mime};base64,{}", STANDARD.encode(&bytes));
+        (
+            format!("{}/v1/images/edits", endpoint.endpoint_base.trim_end_matches('/')),
+            json!({
+                "model": endpoint.model,
+                "prompt": full_prompt,
+                "image": { "url": data_uri, "type": "image_url" },
+                "aspect_ratio": aspect_ratio,
+                "n": 1,
+                "response_format": "b64_json"
+            }),
+        )
+    } else {
+        (
+            format!(
+                "{}/v1/images/generations",
+                endpoint.endpoint_base.trim_end_matches('/')
+            ),
+            json!({
+                "model": endpoint.model,
+                "prompt": full_prompt,
+                "aspect_ratio": aspect_ratio,
+                "n": 1,
+                "response_format": "b64_json"
+            }),
+        )
+    };
+
+    let mut response = agent
+        .post(&url)
+        .header("Authorization", &format!("Bearer {}", endpoint.api_key))
+        .header("Accept", "application/json")
+        .send_json(payload)
+        .map_err(|err| {
+            format!(
+                "xAI image request failed: {}",
+                sanitize_provider_error(&err.to_string(), &endpoint.api_key)
+            )
+        })?;
+
+    let status = response.status().as_u16();
+    let body_text = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_JSON_RESPONSE_BYTES)
+        .read_to_string()
+        .map_err(|err| {
+            format!(
+                "Read xAI image response: {}",
+                sanitize_provider_error(&err.to_string(), &endpoint.api_key)
+            )
+        })?;
+
+    if !(200..300).contains(&status) {
+        let detail = sanitize_provider_error(&truncate_snippet(&body_text, 280), &endpoint.api_key);
+        return Err(if detail.is_empty() {
+            format!("xAI image request failed (HTTP {status}).")
+        } else {
+            format!("xAI image request failed (HTTP {status}): {detail}")
+        });
+    }
+
+    let parsed: Value = serde_json::from_str(&body_text)
+        .map_err(|err| format!("Parse xAI image response JSON: {err}"))?;
+    if let Some(encoded) = parsed.pointer("/data/0/b64_json").and_then(Value::as_str) {
+        return STANDARD
+            .decode(encoded.trim())
+            .map_err(|err| format!("Decode xAI image base64 payload: {err}"));
+    }
+    let image_url = parsed
+        .pointer("/data/0/url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "xAI image response did not include data[0].b64_json or data[0].url".to_owned())?;
+    if image_url.starts_with("data:") {
+        return decode_data_uri(image_url);
+    }
+    validate_download_url(image_url)?;
+    let mut img_response = agent.get(image_url).call().map_err(|err| {
+        format!(
+            "Download generated xAI image: {}",
+            sanitize_provider_error(&err.to_string(), &endpoint.api_key)
+        )
+    })?;
+    let img_status = img_response.status().as_u16();
+    if !(200..300).contains(&img_status) {
+        return Err(format!(
+            "Download generated xAI image failed (HTTP {img_status})."
+        ));
+    }
+    img_response
+        .body_mut()
+        .with_config()
+        .limit(MAX_IMAGE_DOWNLOAD_BYTES)
+        .read_to_vec()
+        .map_err(|err| {
+            format!(
+                "Read generated xAI image bytes: {}",
+                sanitize_provider_error(&err.to_string(), &endpoint.api_key)
+            )
+        })
 }
 
 fn call_fal_provider(
@@ -2034,6 +2205,14 @@ mod tests {
         let err = resolve_generation_endpoint(&missing_gemini_key, None).unwrap_err();
         assert!(err.contains("Gemini"), "{err}");
         assert!(err.contains("Settings, AI Assets"), "{err}");
+
+        let missing_xai_key = LaneSettings {
+            ai_asset_provider: "xai".into(),
+            ..LaneSettings::default()
+        };
+        let err = resolve_generation_endpoint(&missing_xai_key, None).unwrap_err();
+        assert!(err.contains("xAI"), "{err}");
+        assert!(err.contains("Settings, AI Assets"), "{err}");
     }
 
     #[test]
@@ -2105,6 +2284,7 @@ mod tests {
                 negative_prompt: None,
                 aspect_ratio: Some("1:1".into()),
                 provider: Some("fal".into()),
+                source_image: None,
                 cutout: false,
                 tolerance: None,
                 trim: false,
@@ -2178,6 +2358,7 @@ mod tests {
                 negative_prompt: Some("text".into()),
                 aspect_ratio: Some("4:3".into()),
                 provider: Some("fal".into()),
+                source_image: None,
                 cutout: true,
                 tolerance: Some(24.0),
                 trim: true,
@@ -2234,6 +2415,7 @@ mod tests {
                 negative_prompt: None,
                 aspect_ratio: None,
                 provider: None,
+                source_image: None,
                 cutout: false,
                 tolerance: None,
                 trim: false,
@@ -2300,6 +2482,7 @@ mod tests {
                 negative_prompt: None,
                 aspect_ratio: Some("3:4".into()),
                 provider: Some("gemini".into()),
+                source_image: None,
                 cutout: false,
                 tolerance: None,
                 trim: false,
@@ -2325,6 +2508,108 @@ mod tests {
             .unwrap()
             .into_rgba8();
         assert_eq!(saved.get_pixel(4, 4).0, [220, 88, 42, 255]);
+    }
+
+    #[test]
+    fn generate_asset_xai_mock_generation_and_image_edit() {
+        let project = tempfile::tempdir().unwrap();
+        let secret = "xai-mock-secret-123456789";
+        let gen_img = RgbaImage::from_pixel(16, 12, Rgba([36, 99, 235, 255]));
+        let edit_img = RgbaImage::from_pixel(16, 12, Rgba([16, 185, 129, 255]));
+        let gen_b64 = STANDARD.encode(png_bytes(&gen_img));
+        let edit_b64 = STANDARD.encode(png_bytes(&edit_img));
+
+        let refs_dir = project.path().join("references");
+        fs::create_dir_all(&refs_dir).unwrap();
+        fs::write(refs_dir.join("seed.png"), png_bytes(&gen_img)).unwrap();
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.server_addr());
+        let handle = std::thread::spawn(move || {
+            let mut req1 = server.recv().unwrap();
+            assert_eq!(req1.url(), "/v1/images/generations");
+            let auth1 = req1
+                .headers()
+                .iter()
+                .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case("authorization"))
+                .map(|h| h.value.as_str().to_owned());
+            assert_eq!(auth1.as_deref(), Some("Bearer xai-mock-secret-123456789"));
+            let mut body1 = String::new();
+            req1.as_reader().read_to_string(&mut body1).unwrap();
+            let payload1: Value = serde_json::from_str(&body1).unwrap();
+            assert_eq!(payload1["model"], DEFAULT_XAI_MODEL);
+            assert_eq!(payload1["aspect_ratio"], "16:9");
+            assert_eq!(payload1["response_format"], "b64_json");
+            let _ = req1.respond(tiny_http::Response::from_string(
+                json!({ "data": [{ "b64_json": gen_b64 }] }).to_string(),
+            ));
+
+            let mut req2 = server.recv().unwrap();
+            assert_eq!(req2.url(), "/v1/images/edits");
+            let mut body2 = String::new();
+            req2.as_reader().read_to_string(&mut body2).unwrap();
+            let payload2: Value = serde_json::from_str(&body2).unwrap();
+            assert_eq!(payload2["model"], DEFAULT_XAI_MODEL);
+            assert!(payload2["image"]["url"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("data:image/png;base64,"));
+            let _ = req2.respond(tiny_http::Response::from_string(
+                json!({ "data": [{ "b64_json": edit_b64 }] }).to_string(),
+            ));
+        });
+
+        let endpoint = GenerationEndpoint {
+            provider: "xai".into(),
+            api_key: secret.into(),
+            model: DEFAULT_XAI_MODEL.into(),
+            endpoint_base: base,
+        };
+        let generated = generate_asset_with_endpoint(
+            project.path(),
+            &GenerateAssetRequest {
+                prompt: "Ethereal daylight sky over glass pavilion".into(),
+                out_name: "sky-hero".into(),
+                negative_prompt: Some("text, watermark".into()),
+                aspect_ratio: Some("16:9".into()),
+                provider: Some("xai".into()),
+                source_image: None,
+                cutout: false,
+                tolerance: None,
+                trim: false,
+                pad: None,
+            },
+            &endpoint,
+        )
+        .unwrap();
+        assert_eq!(generated.provider, "xai");
+        assert_eq!(generated.model, DEFAULT_XAI_MODEL);
+        assert_eq!(generated.path, "assets/sky-hero.png");
+
+        let edited = generate_asset_with_endpoint(
+            project.path(),
+            &GenerateAssetRequest {
+                prompt: "Shift lighting to golden hour".into(),
+                out_name: "sky-hero-edit".into(),
+                negative_prompt: None,
+                aspect_ratio: Some("16:9".into()),
+                provider: Some("xai".into()),
+                source_image: Some("references/seed.png".into()),
+                cutout: false,
+                tolerance: None,
+                trim: false,
+                pad: None,
+            },
+            &endpoint,
+        )
+        .unwrap();
+        handle.join().unwrap();
+
+        assert_eq!(edited.path, "assets/sky-hero-edit.png");
+        let saved = image::open(project.path().join(&edited.path))
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(saved.get_pixel(4, 4).0, [16, 185, 129, 255]);
     }
 
     #[test]
