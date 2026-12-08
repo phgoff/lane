@@ -288,7 +288,9 @@ test("Chat model picker caches the last selected harness, model, and effort acro
   await app1.waitFor("id:chat-reasoning-controls");
   await app1.press("id:chat-reasoning-controls >> text:High");
   await app1.press("id:chat-model-backdrop");
-  expect(app1.texts().some((text) => text.includes("Claude Opus 4.6 · High"))).toBe(true);
+  expect(app1.texts().some((text) => text === "Opus 4.6")).toBe(true);
+  expect(app1.texts().some((text) => text === "High")).toBe(true);
+  expect(app1.texts().some((text) => text.includes("Claude Opus 4.6") || text.includes("· High"))).toBe(false);
   expect(persisted.at(-1)).toEqual({
     harness: "claude",
     model: "claude-opus-4-6",
@@ -300,7 +302,7 @@ test("Chat model picker caches the last selected harness, model, and effort acro
   await app1.press("id:chat-harness-tabs >> role:button[OpenCode]");
   await app1.press("id:chat-harness-tabs >> role:button[Claude Code]");
   await app1.press("id:chat-model-backdrop");
-  expect(app1.texts().some((text) => text.includes("Claude Opus 4.6"))).toBe(true);
+  expect(app1.texts().some((text) => text === "Opus 4.6")).toBe(true);
 
   // Session 2: reopen Lane with cached settings on disk and verify immediate restore
   const app2 = await open("../App.tsx", {
@@ -329,7 +331,9 @@ test("Chat model picker caches the last selected harness, model, and effort acro
 
   await app2.press("Starter iOS App");
   await app2.waitFor("id:chat-drawer");
-  expect(app2.texts().some((text) => text.includes("Claude Opus 4.6 · High"))).toBe(true);
+  expect(app2.texts().some((text) => text === "Opus 4.6")).toBe(true);
+  expect(app2.texts().some((text) => text === "High")).toBe(true);
+  expect(app2.texts().some((text) => text.includes("Claude Opus 4.6") || text.includes("· High"))).toBe(false);
 });
 
 test("Chat renders reference MCP tool results as a 2-column visual screen grid and attaches cards to prompt", async () => {

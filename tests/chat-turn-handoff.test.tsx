@@ -124,7 +124,8 @@ test("each chat session remembers its own agent and switching back never trigger
   await app.press("role:button[Claude Code]");
   await app.press("id:chat-model-backdrop");
   expect(app.shows("id:chat-handoff-pending")).toBe(false);
-  expect(app.texts().some((t) => t.includes("Default (recommended)"))).toBe(true);
+  expect(app.texts().some((t) => t === "Default")).toBe(true);
+  expect(app.texts().some((t) => t.includes("Default ·") || t.includes("Default (recommended)"))).toBe(false);
 
   // Switch back to Chat 1 — must restore Chat 1's agent (OpenCode) with NO pending handoff!
   await app.press("role:button[Chat history]");
@@ -139,5 +140,6 @@ test("each chat session remembers its own agent and switching back never trigger
   await app.waitFor("History");
   await app.press("text:New chat >> nth=0");
   expect(app.shows("id:chat-handoff-pending")).toBe(false);
-  expect(app.texts().some((t) => t.includes("Default (recommended)"))).toBe(true);
+  expect(app.texts().some((t) => t === "Default")).toBe(true);
+  expect(app.texts().some((t) => t.includes("Default ·") || t.includes("Default (recommended)"))).toBe(false);
 });

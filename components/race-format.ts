@@ -1,4 +1,5 @@
 import type { RaceCandidate, RaceSession } from "../bridge/race";
+import { formatCompactEffortLabel, formatCompactModelName } from "./model-label";
 
 export function isRaceBlinded(race: Pick<RaceSession, "blindMode" | "blindRevealed">): boolean {
   return Boolean(race.blindMode && !race.blindRevealed);
@@ -48,6 +49,7 @@ export interface CandidateDisplayName {
   blinded: boolean;
   letter: string;
   primary: string;
+  effort: string | null;
   secondary: string | null;
   compact: string;
   accessibilityLabel: string;
@@ -57,6 +59,7 @@ export function formatCandidateDisplay(
   race: Pick<RaceSession, "blindMode" | "blindRevealed">,
   candidate: Pick<RaceCandidate, "harness" | "label" | "model" | "effort">,
   index: number,
+  catalogModels?: ReadonlyArray<{ id: string; label: string }>,
 ): CandidateDisplayName {
   const letter = candidateSlotLetter(index);
   if (isRaceBlinded(race)) {
@@ -65,6 +68,7 @@ export function formatCandidateDisplay(
       blinded: true,
       letter,
       primary: blindName,
+      effort: null,
       secondary: "Hidden until reveal",
       compact: blindName,
       accessibilityLabel: blindName,
@@ -72,31 +76,28 @@ export function formatCandidateDisplay(
   }
   const harnessName = candidate.label.split(" · ")[0]?.trim() || candidate.label.trim();
   const rawModel = candidate.model?.trim() || null;
-  const prefix = `${candidate.harness}/`;
-  let cleanModel: string | null = null;
-  if (rawModel) {
-    cleanModel = rawModel.startsWith(prefix) ? rawModel.slice(prefix.length) : rawModel;
-  }
-  const effort = candidate.effort?.trim() || null;
+  const effort = formatCompactEffortLabel(candidate.effort);
 
-  if (!cleanModel) {
+  if (!rawModel) {
     return {
       blinded: false,
       letter,
       primary: harnessName,
-      secondary: effort,
-      compact: effort ? `${harnessName} · ${effort}` : harnessName,
+      effort,
+      secondary: null,
+      compact: effort ? `${harnessName} ${effort}` : harnessName,
       accessibilityLabel: candidate.label,
     };
   }
 
-  const secondary = effort ? `${harnessName} · ${effort}` : harnessName;
-  const compact = `${harnessName} · ${cleanModel}`;
+  const cleanModel = formatCompactModelName(rawModel, { harnessLabel: harnessName, catalogModels });
+  const compact = effort ? `${cleanModel} ${effort}` : cleanModel;
   return {
     blinded: false,
     letter,
     primary: cleanModel,
-    secondary,
+    effort,
+    secondary: harnessName,
     compact,
     accessibilityLabel: candidate.label,
   };

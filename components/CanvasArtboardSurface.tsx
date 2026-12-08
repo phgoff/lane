@@ -5,7 +5,7 @@ import {
 import {
   activeFrameId, canvasSelectionRevision, copiedFramePresentations, deletePickedElement, framePreviewUrl,
   handleWebViewBridgeMessage, hasSelectedLayer, isDeviceChromeEnabled, isDomInlineEditing,
-  liveAgentTargetsForFrame, localFrameHtml, raceCandidatePreviewUrl, setActiveCommentId,
+  liveAgentTargetsForFrame, localFrameHtml, modelsForHarness, raceCandidatePreviewUrl, setActiveCommentId,
   setActiveFrameId, setPendingCommentPin, squadPlayerForFrame,
 } from "../store";
 import type { AgentCanvasPhase } from "../store/agent";
@@ -360,7 +360,7 @@ export function CanvasRaceSectionArtboards(props: {
           const cx = () => props.layout.startX + idx() * (props.layout.candW + RACE_CANDIDATE_GAP);
           const key = () => `${props.layout.race.raceId}:${cand().candidateId}`;
           const rev = () => cand().revision ?? 0;
-          const display = () => formatCandidateDisplay(props.layout.race, cand(), idx());
+          const display = () => formatCandidateDisplay(props.layout.race, cand(), idx(), modelsForHarness(cand().harness));
           const thumbTier = () => (props.metalBackdrop?.() && props.layout.candH > 1600 ? "lo" as const : "hi" as const);
           const thumb = computed(() =>
             props.isRustSource()
@@ -399,7 +399,12 @@ export function CanvasRaceSectionArtboards(props: {
                       classList={{ "bg-card": !thumb() && !transparentCand() }}
                     >
                       <If when={!thumb()}>
-                        <Text class={`text-foreground ${CTRL} font-[${token("weight-emphasis")}]`}>{display().primary}</Text>
+                        <View class="flex-row items-center gap-1.5">
+                          <Text class={`text-foreground ${CTRL} font-[${token("weight-emphasis")}]`}>{display().primary}</Text>
+                          <If when={!display().blinded && Boolean(display().effort)}>
+                            <Text class={`text-muted-foreground/65 ${CAP}`}>{display().effort ?? ""}</Text>
+                          </If>
+                        </View>
                         <Text class={`text-muted-foreground ${CAP}`}>
                           {racePlaceholderStatus(cand().status)}
                         </Text>

@@ -1,8 +1,9 @@
 import { signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { formatCompactTokens, harnessIconId, projectBySlug, selectPreviewFrame } from "../store";
+import { agentHarnessLabel, formatCompactTokens, harnessIconId, projectBySlug, selectPreviewFrame } from "../store";
 import type { ChatCompaction, ChatHandoff, TurnChange } from "../types";
 import { HarnessIcon, UiButton, UiIcon } from "../ui";
+import { formatCompactModelName } from "./model-label";
 
 const captionCls = "text-(--type-caption-size)/(--type-caption-leading)";
 
@@ -61,20 +62,24 @@ export function TurnChangesBar(props: {
 
 export function ChatHandoffDivider(props: { handoff: ChatHandoff; pending?: boolean }) {
   const label = () => (props.pending ? "Context handoff pending" : "Context handoff");
+  const fromLabel = () =>
+    formatCompactModelName(props.handoff.from.label, { harnessLabel: agentHarnessLabel(props.handoff.from.harness) });
+  const toLabel = () =>
+    formatCompactModelName(props.handoff.to.label, { harnessLabel: agentHarnessLabel(props.handoff.to.harness) });
   return (
     <View
       testID={props.pending ? "chat-handoff-pending" : "chat-handoff"}
-      accessibilityLabel={`${label()}. ${props.handoff.from.label} to ${props.handoff.to.label}.`}
+      accessibilityLabel={`${label()}. ${fromLabel()} to ${toLabel()}.`}
       class="min-w-0 flex-row items-center gap-1 py-1.5"
     >
       <View class="h-px min-w-1.5 flex-1 bg-hairline" />
       <UiIcon name="ArrowLeftRight" size={12} tone="icon-muted" />
       <Text class={`shrink-0 text-muted-foreground ${captionCls} line-clamp-1`}>{label()}</Text>
       <HarnessIcon harness={harnessIconId(props.handoff.from.harness)} size={12} />
-      <Text class={`min-w-0 shrink text-foreground ${captionCls} line-clamp-1`}>{props.handoff.from.label}</Text>
+      <Text class={`min-w-0 shrink text-foreground ${captionCls} line-clamp-1`}>{fromLabel()}</Text>
       <Text class={`shrink-0 text-muted-foreground ${captionCls}`}>to</Text>
       <HarnessIcon harness={harnessIconId(props.handoff.to.harness)} size={12} />
-      <Text class={`min-w-0 shrink text-accent ${captionCls} line-clamp-1`}>{props.handoff.to.label}</Text>
+      <Text class={`min-w-0 shrink text-accent ${captionCls} line-clamp-1`}>{toLabel()}</Text>
       <View class="h-px min-w-1.5 flex-1 bg-hairline" />
     </View>
   );

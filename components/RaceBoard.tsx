@@ -42,6 +42,7 @@ import {
 } from "../ui";
 import { SUBTLE_SCROLLBAR_THEME } from "../ui/scrollbar";
 import { FrameWorkingIndicator } from "./FrameWorkingIndicator";
+import { formatCompactModelName } from "./model-label";
 import {
   formatCandidateAudit,
   formatCandidateDisplay,
@@ -598,8 +599,10 @@ export function RaceBoard(props: {
                         const activeModelValue = () =>
                           slot().model ?? modelList()[0]?.id ?? "";
                         const activeModelTitle = () =>
-                          modelList().find((m) => m.id === activeModelValue())?.label ??
-                          "Default model";
+                          formatCompactModelName(
+                            modelList().find((m) => m.id === activeModelValue())?.label ?? "Default",
+                            { harnessLabel: agentHarnessLabel(slot().harness) },
+                          );
                         const effortList = () => effortsForHarness(slot().harness);
                         const effortItems = (): SelectItem[] =>
                           effortList().map((ef) => ({
@@ -932,7 +935,13 @@ export function RaceBoard(props: {
                                 const failed = () => candidate().status === "failed";
                                 const running = () => candidate().status === "running";
                                 const completed = () => candidate().status === "completed";
-                                const display = () => formatCandidateDisplay(session(), candidate(), candIdx());
+                                const display = () =>
+                                  formatCandidateDisplay(
+                                    session(),
+                                    candidate(),
+                                    candIdx(),
+                                    modelsForHarness(candidate().harness),
+                                  );
                                 const elapsed = () => formatElapsedMs(candidate().elapsedMs);
                                 const audit = () => formatCandidateAudit(candidate().auditErrors, candidate().auditWarnings);
                                 const liveActivity = () => candidate().activity?.trim() || null;
@@ -1001,6 +1010,11 @@ export function RaceBoard(props: {
                                         >
                                           {display().primary}
                                         </Text>
+                                        <If when={!display().blinded && Boolean(display().effort)}>
+                                          <Text class="shrink-0 text-muted-foreground/65 text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
+                                            {display().effort ?? ""}
+                                          </Text>
+                                        </If>
                                         <If when={Boolean(elapsed())}>
                                           <Text class="shrink-0 text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) tabular-nums">
                                             {elapsed() ?? ""}
@@ -1083,7 +1097,13 @@ export function RaceBoard(props: {
                               >
                                 {(candidate, detIdx) => {
                                   const auditExpanded = signal(false);
-                                  const display = () => formatCandidateDisplay(session(), candidate(), detIdx());
+                                  const display = () =>
+                                    formatCandidateDisplay(
+                                      session(),
+                                      candidate(),
+                                      detIdx(),
+                                      modelsForHarness(candidate().harness),
+                                    );
                                   const errors = () => candidate().auditErrors;
                                   const warnings = () => candidate().auditWarnings;
                                   const diagnostics = () => candidate().auditDiagnostics ?? [];
@@ -1109,10 +1129,16 @@ export function RaceBoard(props: {
                                             />
                                           </If>
                                           <Text
-                                            class={`flex-1 min-w-0 text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
+                                            class={`min-w-0 shrink text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
                                           >
-                                            {display().compact}
+                                            {display().primary}
                                           </Text>
+                                          <If when={!display().blinded && Boolean(display().effort)}>
+                                            <Text class="shrink-0 text-muted-foreground/65 text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
+                                              {display().effort ?? ""}
+                                            </Text>
+                                          </If>
+                                          <View class="flex-1" />
                                         </View>
                                         <If
                                           when={canInspectAudit()}

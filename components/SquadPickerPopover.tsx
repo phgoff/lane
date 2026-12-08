@@ -12,7 +12,6 @@ import {
   isSquadModeEnabled,
   modelsForHarness,
   pickerHarnesses,
-  reasoningEffortLabel,
   removeSquadSlot,
   resetSquadSlots,
   setSquadModeEnabled,
@@ -22,6 +21,7 @@ import {
 } from "../store";
 import { toolTooltip, UiIcon, UiIconButton } from "../ui";
 import { HarnessBadgeIcon } from "./ChatModelPicker";
+import { formatCompactEffortLabel, formatCompactModelName } from "./model-label";
 
 export function SquadPickerPopover(props: {
   slug: string;
@@ -75,12 +75,13 @@ export function SquadPickerPopover(props: {
     return Math.min(maxH, 92 + slots().length * 54);
   };
 
-  const slotSubtitle = (harness: string, modelId: string, effort: string) => {
-    const match = modelsForHarness(harness).find((m) => m.id === modelId);
-    const modelName = match?.label || modelId || "Default";
-    return effort && effort !== "default"
-      ? `${modelName} · ${reasoningEffortLabel(effort)}`
-      : modelName;
+  const slotSubtitleParts = (harness: string, modelId: string, effort: string) => {
+    const model = formatCompactModelName(modelId, {
+      harnessLabel: agentHarnessLabel(harness),
+      catalogModels: modelsForHarness(harness),
+    });
+    const effortLabel = formatCompactEffortLabel(effort, effortsForHarness(harness));
+    return { model, effortLabel };
   };
 
   const shortEffortLabel = (id: string, label: string) => {
@@ -199,9 +200,21 @@ export function SquadPickerPopover(props: {
                               {`P${idx() + 1}`}
                             </Text>
                           </View>
-                          <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
-                            {slotSubtitle(slot().harness, slot().model, slot().effort)}
-                          </Text>
+                          {(() => {
+                            const sub = () => slotSubtitleParts(slot().harness, slot().model, slot().effort);
+                            return (
+                              <View class="flex-row items-center gap-1.5 min-w-0">
+                                <Text class="min-w-0 shrink text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
+                                  {sub().model}
+                                </Text>
+                                <If when={Boolean(sub().effortLabel)}>
+                                  <Text class="shrink-0 text-muted-foreground/60 text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
+                                    {sub().effortLabel ?? ""}
+                                  </Text>
+                                </If>
+                              </View>
+                            );
+                          })()}
                         </View>
                         <UiIcon name="ChevronRight" size={12} tone="icon-muted" />
                       </Button>

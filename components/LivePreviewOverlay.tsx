@@ -24,6 +24,7 @@ import {
 import { CanvasFrameTiles } from "./CanvasFrameTiles";
 import { DeviceChromeShell } from "./DeviceChromeShell";
 import { trackFramePaint } from "./frame-paint";
+import { formatCompactEffortLabel, formatCompactModelName } from "./model-label";
 import { formatCandidateDisplay, isRaceBlinded } from "./race-format";
 import { syncFrameWebViewConfig } from "./workspace-camera";
 
@@ -349,8 +350,15 @@ function createPreviewCamera(isVisible: () => boolean, activeFrame: () => Design
 type PreviewCamera = ReturnType<typeof createPreviewCamera>;
 type PreviewTransitions = ReturnType<typeof createPreviewTransitions>;
 
-const resolveCandidateLabel = (item?: { harness: string; label: string; model?: string | null }) =>
-  item?.model ? (modelsForHarness(item.harness).find((m) => m.id === item.model)?.label ?? item.model.split("/").at(-1) ?? item.model) : (item?.label ?? "");
+const resolveCandidateLabel = (item?: { harness: string; label: string; model?: string | null }) => {
+  if (!item) return "";
+  const harnessName = item.label.split(" · ")[0]?.trim() || item.label;
+  if (!item.model) return harnessName;
+  return formatCompactModelName(item.model, {
+    harnessLabel: harnessName,
+    catalogModels: modelsForHarness(item.harness),
+  });
+};
 
 function hashSummary(s?: string | null): string {
   let h = 0;
@@ -658,7 +666,14 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
                             <If when={!isBlinded()}>
                               <HarnessIcon harness={harnessIconId(cand().harness)} size={13} />
                             </If>
-                            <Text class={`flex-1 min-w-0 text-foreground ${CTRL} line-clamp-1`}>{displayLabel()}</Text>
+                            <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
+                              <Text class={`min-w-0 shrink text-foreground ${CTRL} line-clamp-1`}>{displayLabel()}</Text>
+                              <If when={!isBlinded() && Boolean(formatCompactEffortLabel(cand().effort))}>
+                                <Text class={`shrink-0 text-muted-foreground/65 ${CAP} line-clamp-1`}>
+                                  {formatCompactEffortLabel(cand().effort) ?? ""}
+                                </Text>
+                              </If>
+                            </View>
                             <If when={cand().candidateId === candidate()?.candidateId}><UiIcon name="Check" size={12} tone="icon" /></If>
                           </Button>
                         );

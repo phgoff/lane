@@ -8,15 +8,15 @@ import type { PermissionDecision } from "../bridge/acp";
 import { nativeCommandKeyHeld } from "../bridge/core";
 import {
   activeAcpHarness, activeAcpTurnStatus, activeAgentModel, activeChatSession, activeChatSessionId, activeFrameId,
-  activePageId, activeReasoningEffort, activeSquadPlayers, attachFrameReference, cancelActiveTurn, canSteerActiveChat, canUndo,
+  activePageId, activeReasoningEffort, activeSquadPlayers, agentHarnessLabel, attachFrameReference, cancelActiveTurn, canSteerActiveChat, canUndo,
   canvasSelectionRevision, cardThumbnailUrl, chatForProject, clearDismissedChatContext, compactChatSession,
   compactionBlockedReason, configuredSquadSlots, consumeComposerInsert, continueInNewChatSession, createNewChatSession,
   currentFollowUpMode, currentPickedElement, customHarnessBadge, dismissChatContextTarget, dismissChatContextTargets,
-  filterSkills, formatCompactTokens, formatTurnCost, harnessIconId, isAgentBusy, isAutoCompactEnabled,
+  effortsForHarness, filterSkills, formatCompactTokens, formatTurnCost, harnessIconId, isAgentBusy, isAutoCompactEnabled,
   isChatContextDismissed, isSessionCompacting, isSquadModeEnabled, loadSkillsForProject, openReferencePreview,
   parseComposerSkillTrigger, pendingChatHandoff, pendingComposerInsert, pendingPermissionsForProject,
   pendingQuestionForProject, pickedElements, prepareChatSubmissionWithSkills, prependSelectionContexts,
-  prewarmHarnessCatalogs, projectBySlug, queuedChatMessages, reasoningEffortLabel, referencesForProject,
+  prewarmHarnessCatalogs, projectBySlug, queuedChatMessages, referencesForProject,
   removeQueuedChatMessage, resolveSelectionContext, respondAcpPermission, respondAcpQuestion, runningTurnDurationMs,
   selectedFrameIds, sessionContextSnapshot, setAutoCompactEnabled, showToast, skillsForProject,
   stripComposerSkillTrigger, submitAcpChatMessage, toggleFrameInSelection, toggleTurnUndo, topRedoTurnId, topUndoTurnId,
@@ -36,6 +36,7 @@ import { HarnessBadgeIcon } from "./ChatModelPicker";
 import { ChatSkillPicker } from "./ChatSkillPicker";
 import { ChatCompactionDivider, ChatHandoffDivider, TurnChangesBar } from "./ChatTurnMeta";
 import { McpReferenceCardGrid } from "./McpReferenceCards";
+import { formatCompactEffortLabel, formatCompactModelName } from "./model-label";
 
 export { ActivityTimelineCard };
 
@@ -614,11 +615,10 @@ function ChatComposerToolbar(props: {
   onSend: () => void; onStop: () => void;
 }) {
   const activeHarnessBadge = computed(() => customHarnessBadge(activeAcpHarness()));
-  const modelTriggerLabel = () => {
-    const base = activeAgentModel().label;
-    const effort = activeReasoningEffort();
-    return effort !== "default" ? `${base} · ${reasoningEffortLabel(effort)}` : base;
-  };
+  const compactModelName = () =>
+    formatCompactModelName(activeAgentModel().label, { harnessLabel: agentHarnessLabel(activeAcpHarness()) });
+  const compactEffortLabel = () =>
+    formatCompactEffortLabel(activeReasoningEffort(), effortsForHarness(activeAcpHarness()));
   return (
     <View class="flex-row items-center justify-between gap-1.5 min-w-0">
       <View class="flex-row items-center gap-1 shrink-0">
@@ -645,7 +645,12 @@ function ChatComposerToolbar(props: {
       <View class="flex-row items-center gap-1.5 flex-1 min-w-0 justify-end">
         <Button testID="chat-model-trigger" accessibilityLabel="Select agent and model" onPress={props.onToggleModel} class="h-7 max-w-full min-w-0 shrink flex-row items-center gap-1.5 px-1.5 bg-transparent hover:bg-muted rounded-md corner-squircle">
           <HarnessBadgeIcon harness={harnessIconId(activeAcpHarness())} badge={activeHarnessBadge()} compact badgeTestID="chat-model-provider-badge" />
-          <Text class={`min-w-0 shrink text-foreground ${chatCaption} line-clamp-1`}>{modelTriggerLabel()}</Text>
+          <View class="min-w-0 shrink flex-row items-center gap-1.5">
+            <Text class={`min-w-0 shrink text-foreground ${chatCaption} line-clamp-1`}>{compactModelName()}</Text>
+            <If when={Boolean(compactEffortLabel())}>
+              <Text class={`shrink-0 text-muted-foreground/65 ${chatCaption} line-clamp-1`}>{compactEffortLabel() ?? ""}</Text>
+            </If>
+          </View>
           <View class="w-3 shrink-0 items-center justify-center"><UiIcon name="ChevronDown" size={11} tone="icon-muted" /></View>
         </Button>
 

@@ -800,23 +800,181 @@ fn format_card_elapsed(ms: Option<f64>) -> String {
     }
 }
 
-fn candidate_card_label(session: &RaceSession, cand: &RaceCandidate, idx: usize) -> (String, String) {
+fn compact_card_effort(raw: Option<&str>) -> Option<String> {
+    let effort = raw?.trim();
+    if effort.is_empty() || effort.eq_ignore_ascii_case("default") {
+        return None;
+    }
+    let clean = effort
+        .strip_prefix("Thinking:")
+        .or_else(|| effort.strip_prefix("thinking:"))
+        .unwrap_or(effort)
+        .trim();
+    if clean.is_empty() || clean.eq_ignore_ascii_case("default") {
+        return None;
+    }
+    let label = match clean.to_ascii_lowercase().as_str() {
+        "minimal" => "Minimal".to_owned(),
+        "low" => "Low".to_owned(),
+        "medium" => "Medium".to_owned(),
+        "high" => "High".to_owned(),
+        "xhigh" | "max" => "Max".to_owned(),
+        _ => {
+            let mut chars = clean.chars();
+            let first = chars.next()?;
+            format!("{}{}", first.to_uppercase(), chars.as_str())
+        }
+    };
+    Some(label)
+}
+
+fn humanize_card_model_slug(slug: &str) -> String {
+    let mut clean = slug.trim();
+    if clean.len() > 9 {
+        if let Some((head, tail)) = clean.rsplit_once('-') {
+            if tail.len() == 8 && tail.chars().all(|c| c.is_ascii_digit()) {
+                clean = head;
+            }
+        }
+    }
+    for suffix in ["-preview", "-latest", "-Preview", "-Latest"] {
+        if let Some(stripped) = clean.strip_suffix(suffix) {
+            clean = stripped;
+            break;
+        }
+    }
+    let parts: Vec<&str> = clean.split('-').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return slug.trim().to_owned();
+    }
+    let mut words: Vec<String> = Vec::with_capacity(parts.len());
+    let mut i = 0;
+    while i < parts.len() {
+        let part = parts[i];
+        let lower = part.to_ascii_lowercase();
+        if part.chars().all(|c| c.is_ascii_digit())
+            && i + 1 < parts.len()
+            && (1..=2).contains(&parts[i + 1].len())
+            && parts[i + 1].chars().all(|c| c.is_ascii_digit())
+        {
+            words.push(format!("{part}.{}", parts[i + 1]));
+            i += 2;
+            continue;
+        }
+        let word = match lower.as_str() {
+            "gpt" => "GPT".to_owned(),
+            "glm" => "GLM".to_owned(),
+            "kimi" => "Kimi".to_owned(),
+            "deepseek" => "DeepSeek".to_owned(),
+            "qwen" => "Qwen".to_owned(),
+            "grok" => "Grok".to_owned(),
+            "o1" | "o3" | "o4" | "4o" => lower,
+            _ if part.len() >= 2
+                && part[..part.len() - 1].chars().all(|c| c.is_ascii_digit())
+                && part.ends_with(['b', 'B']) =>
+            {
+                part.to_ascii_uppercase()
+            }
+            _ => {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            }
+        };
+        words.push(word);
+        i += 1;
+    }
+    let joined = words.join(" ");
+    if let Some(rest) = joined.strip_prefix("GPT ") {
+        if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return format!("GPT-{rest}");
+        }
+    }
+    joined
+}
+
+fn compact_card_model_name(raw: &str, harness: &str, harness_name: &str) -> String {
+    let mut text = raw.trim().to_owned();
+    for suffix in [" (recommended)", " (Recommended)", " (default)", " (Default)"] {
+        if let Some(stripped) = text.strip_suffix(suffix) {
+            text = stripped.trim().to_owned();
+        }
+    }
+    let harness_prefix = format!("{harness}/");
+    if let Some(stripped) = text.strip_prefix(&harness_prefix) {
+        text = stripped.trim().to_owned();
+    } else if !text.contains(' ') {
+        if let Some((_, rhs)) = text.split_once('/') {
+            text = rhs.trim().to_owned();
+        }
+    } else if let Some((lhs, rhs)) = text.split_once('/') {
+        let provider = lhs.trim().to_ascii_lowercase();
+        if matches!(
+            provider.as_str(),
+            "anthropic" | "openai" | "google" | "xai" | "openrouter" | "antigravity"
+                | "claude" | "codex" | "codex-business" | "opencode" | "grok" | "pi"
+        ) {
+            text = rhs.trim().to_owned();
+        }
+    }
+    if !text.contains(' ') && !text.contains('/') && text.contains('-') {
+        text = humanize_card_model_slug(&text);
+    }
+    let harness_default = format!("{harness_name} Default");
+    if text.eq_ignore_ascii_case(&harness_default)
+        || matches!(
+            text.to_ascii_lowercase().as_str(),
+            "antigravity default" | "claude code default" | "codex default"
+                | "grok build default" | "opencode default" | "pi default"
+        )
+    {
+        return "Default".to_owned();
+    }
+    for vendor in ["Anthropic ", "OpenAI ", "Google ", "xAI "] {
+        if let Some(stripped) = text.strip_prefix(vendor) {
+            text = stripped.trim().to_owned();
+            break;
+        }
+    }
+    if let Some(rest) = text.strip_prefix("Claude ").or_else(|| text.strip_prefix("claude ")) {
+        let lower_rest = rest.to_ascii_lowercase();
+        if lower_rest.starts_with("opus")
+            || lower_rest.starts_with("sonnet")
+            || lower_rest.starts_with("haiku")
+            || rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+        {
+            text = rest.trim().to_owned();
+        }
+    }
+    if let Some(rest) = text.strip_prefix("Gemini ").or_else(|| text.strip_prefix("gemini ")) {
+        if rest.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            text = rest.trim().to_owned();
+        }
+    }
+    if let Some(stripped) = text.strip_suffix(" Preview").or_else(|| text.strip_suffix(" preview")) {
+        text = stripped.trim().to_owned();
+    }
+    if text.is_empty() { raw.trim().to_owned() } else { text }
+}
+
+fn candidate_card_label(
+    session: &RaceSession,
+    cand: &RaceCandidate,
+    idx: usize,
+) -> (String, Option<String>, String) {
     if session.blind_mode && !session.blind_revealed {
         let letter = (b'A' + (idx.min(25) as u8)) as char;
-        return (format!("Contender {letter}"), "Blind arena".into());
+        return (format!("Contender {letter}"), None, "Blind arena".into());
     }
     let harness_name = cand.label.split(" · ").next().unwrap_or(&cand.label).trim();
+    let effort = compact_card_effort(cand.effort.as_deref());
     if let Some(raw_model) = cand.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-        let prefix = format!("{}/", cand.harness);
-        let clean = raw_model.strip_prefix(&prefix).unwrap_or(raw_model);
-        let sub = match cand.effort.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-            Some(effort) => format!("{harness_name} · {effort}"),
-            None => harness_name.to_owned(),
-        };
-        (clean.to_owned(), sub)
+        let clean = compact_card_model_name(raw_model, &cand.harness, harness_name);
+        (clean, effort, harness_name.to_owned())
     } else {
-        let sub = cand.effort.clone().unwrap_or_default();
-        (harness_name.to_owned(), sub)
+        (harness_name.to_owned(), effort, String::new())
     }
 }
 
@@ -872,7 +1030,7 @@ fn build_race_card_html(
     let cols = session.candidates.len().clamp(2, 4);
     let mut cards_html = String::new();
     for (idx, cand) in session.candidates.iter().take(4).enumerate() {
-        let (title, subtitle) = candidate_card_label(session, cand, idx);
+        let (title, effort, subtitle) = candidate_card_label(session, cand, idx);
         let is_winner = session.winner_candidate_id.as_deref() == Some(cand.candidate_id.as_str());
         let elapsed = format_card_elapsed(cand.elapsed_ms);
         let audit_text = if cand.audit_errors > 0 {
@@ -894,6 +1052,10 @@ fn build_race_card_html(
         } else {
             ""
         };
+        let effort_html = match effort.as_deref() {
+            Some(label) => format!(r#"<span class="cand-effort">{}</span>"#, escape_html(label)),
+            None => String::new(),
+        };
         let elapsed_html = if elapsed.is_empty() {
             String::new()
         } else {
@@ -909,7 +1071,7 @@ fn build_race_card_html(
             r#"<div class="cand-card{winner_cls}">
   <div class="cand-head">
     <div class="cand-ident">
-      <div class="cand-title-row"><span class="cand-title">{}</span>{winner_pill}</div>
+      <div class="cand-title-row"><span class="cand-title">{}</span>{effort_html}{winner_pill}</div>
       {subtitle_html}
     </div>
     <div class="cand-metrics">{elapsed_html}<span class="audit-pill">{}</span></div>
@@ -978,10 +1140,14 @@ fn build_race_card_html(
   .card-winner {{ border-color: {accent}; box-shadow: 0 0 0 1px {accent}, 0 14px 36px -16px rgba(36,99,235,0.28); }}
   .cand-head {{ display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }}
   .cand-ident {{ min-width: 0; flex: 1; }}
-  .cand-title-row {{ display: flex; align-items: center; gap: 8px; }}
+  .cand-title-row {{ display: flex; align-items: baseline; gap: 6px; min-width: 0; }}
   .cand-title {{
     font-size: 15px; font-weight: 650; letter-spacing: -0.015em; color: {fg};
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }}
+  .cand-effort {{
+    font-size: 12px; font-weight: 500; color: {muted}; opacity: 0.65;
+    white-space: nowrap; flex-shrink: 0;
   }}
   .cand-sub {{ font-size: 12px; color: {muted}; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }}
   .winner-pill {{
@@ -1879,9 +2045,29 @@ mod tests {
             dir.join("_races").join(&session.race_id).join("_card/card-dark.html"),
         )
         .unwrap();
-        assert!(card_html.contains("grok-4"));
+        assert!(card_html.contains("Grok 4"));
+        assert!(card_html.contains(r#"<span class="cand-effort">High</span>"#));
+        assert!(!card_html.contains("Grok Build · high"));
+        assert!(card_html.contains("Sonnet 4"));
         assert!(card_html.contains("Winner"));
         assert!(card_html.contains("Blind revealed"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compact_card_labels_strip_vendor_prefixes_and_separate_effort() {
+        assert_eq!(compact_card_model_name("Claude Opus 5.5", "claude", "Claude Code"), "Opus 5.5");
+        assert_eq!(compact_card_model_name("Gemini 4 Neon", "antigravity", "Pro"), "4 Neon");
+        assert_eq!(compact_card_model_name("Grok Build Default", "grok", "Grok Build"), "Default");
+        assert_eq!(compact_card_model_name("Default (recommended)", "claude", "Claude Code"), "Default");
+        assert_eq!(compact_card_model_name("anthropic/claude-opus-4-6", "claude", "Claude Code"), "Opus 4.6");
+        assert_eq!(compact_card_model_name("google/gemini-3.1-pro-preview", "antigravity", "Pro"), "3.1 Pro");
+        assert_eq!(compact_card_model_name("OpenCode / Big Pickle", "opencode", "OpenCode"), "Big Pickle");
+        assert_eq!(compact_card_model_name("codex-business/gpt-6.2-sol", "codex-business-pool", "Codex"), "GPT-6.2 Sol");
+        assert_eq!(compact_card_effort(Some("medium")).as_deref(), Some("Medium"));
+        assert_eq!(compact_card_effort(Some("xhigh")).as_deref(), Some("Max"));
+        assert_eq!(compact_card_effort(Some("Thinking: off")).as_deref(), Some("Off"));
+        assert_eq!(compact_card_effort(Some("default")), None);
+        assert_eq!(compact_card_effort(None), None);
     }
 }

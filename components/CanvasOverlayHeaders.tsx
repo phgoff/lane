@@ -5,7 +5,7 @@ import {
 import { Button, Input } from "nsh/base";
 import {
   archiveRaceForProject, exportRaceCardForProject, harnessIconId, hasSelectedLayer, isDeviceChromeEnabled,
-  openCompareModal, queueComposerInsert, removeCanvasReference, setActiveCommentId, setActiveFrameId,
+  modelsForHarness, openCompareModal, queueComposerInsert, removeCanvasReference, setActiveCommentId, setActiveFrameId,
   setRaceBlindModeForProject, setUiInputFocused, squadPlayerForFrame,
 } from "../store";
 import type { CanvasReference, DesignFrame } from "../types";
@@ -673,10 +673,11 @@ export function CanvasOverlayHeaders(props: {
                   const running = () => cand().status === "running";
                   const failed = () => cand().status === "failed";
                   const winner = () => race().status === "promoted" && race().winnerCandidateId === cand().candidateId;
-                  const display = () => formatCandidateDisplay(race(), cand(), idx());
+                  const display = () => formatCandidateDisplay(race(), cand(), idx(), modelsForHarness(cand().harness));
                   const elapsed = () => formatElapsedMs(cand().elapsedMs);
                   const audit = () => formatCandidateAudit(cand().auditErrors, cand().auditWarnings);
                   const settledCandW = () => rl().candW * props.camera.viewportCamera().zoom;
+                  const showEffort = () => !display().blinded && Boolean(display().effort) && settledCandW() >= 150;
                   const showElapsed = () => Boolean(elapsed()) && settledCandW() >= 210;
                   const showAudit = () =>
                     !running() && !failed() && cand().status !== "ready" &&
@@ -733,6 +734,11 @@ export function CanvasOverlayHeaders(props: {
                             >
                               {display().primary}
                             </Text>
+                            <If when={showEffort()}>
+                              <Text class={`shrink-0 text-muted-foreground/65 ${CAP} line-clamp-1`}>
+                                {display().effort ?? ""}
+                              </Text>
+                            </If>
                             <If when={running()}>
                               <FrameWorkingIndicator active width={14} />
                             </If>

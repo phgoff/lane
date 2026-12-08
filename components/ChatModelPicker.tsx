@@ -6,6 +6,7 @@ import {
   activeAcpHarness,
   activeAgentModel,
   activeReasoningEffort,
+  agentHarnessLabel,
   agentModelKey,
   effortsForHarness,
   favoriteAgentModels,
@@ -27,6 +28,7 @@ import {
 } from "../store";
 import { HarnessIcon, UiIcon, UiIconButton, UiPopover, toolTooltip } from "../ui";
 import { StarIcon } from "../ui/Icons";
+import { formatCompactModelName } from "./model-label";
 
 const APPROVAL_OPTIONS = [
   { id: "ask", enabled: false, label: "Ask for approval" },
@@ -433,7 +435,7 @@ export function ChatModelPicker(props: {
           <View class="min-w-0 flex-row items-center justify-between gap-2 px-0.5">
             <Text class="shrink-0 text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">Reasoning</Text>
             <Text class="min-w-0 shrink text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
-              {activeAgentModel().label}
+              {formatCompactModelName(activeAgentModel().label, { harnessLabel: agentHarnessLabel(activeAcpHarness()) })}
             </Text>
           </View>
           <Scroll class="rounded-lg bg-field max-h-17.5">
