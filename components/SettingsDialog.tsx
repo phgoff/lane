@@ -122,6 +122,26 @@ interface ServerEditor extends CommandEditor {
   enabled: boolean;
   transport: McpServerConfig["transport"];
   url: string;
+  headersText: string;
+}
+
+function formatHeadersText(headers?: Record<string, string> | null): string {
+  return Object.entries(headers ?? {}).map(([name, value]) => `${name}: ${value}`).join("\n");
+}
+
+function parseHeadersText(text: string): Record<string, string> | undefined {
+  const entries: [string, string][] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const sep = line.indexOf(":");
+    const name = line.slice(0, sep).trim();
+    const value = line.slice(sep + 1).trim();
+    if (sep <= 0 || !name || !/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name) || /[\r\n\0]/.test(value)) {
+      throw new Error("Enter one HTTP header per line in Header-Name: value form.");
+    }
+    entries.push([name, value]);
+  }
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 function commandEditor(
@@ -557,6 +577,7 @@ export function SettingsDialog() {
       enabled: server?.enabled ?? true,
       transport: server?.transport ?? "stdio",
       url: server?.url ?? "",
+      headersText: formatHeadersText(server?.headers),
     });
 
   const compileHarness = (editor: HarnessEditor): CustomAcpHarness => {
@@ -579,7 +600,8 @@ export function SettingsDialog() {
     if (editor.transport === "stdio") return { ...identity, ...commandConfig(editor), transport: "stdio" };
     const url = editor.url.trim();
     if (!/^https?:\/\/[^\s/]+/i.test(url)) throw new Error("Enter an HTTP or HTTPS URL.");
-    return { ...identity, transport: "http", url };
+    const headers = parseHeadersText(editor.headersText);
+    return headers ? { ...identity, transport: "http", url, headers } : { ...identity, transport: "http", url };
   };
 
   const applyHarnessEdit = () => {
@@ -1112,9 +1134,23 @@ export function SettingsDialog() {
                                 />
                               </SettingsField>
                               <If when={editor().transport === "stdio"} else={
-                                <SettingsField label="Server URL">
-                                  <UiInput accessibilityLabel="Server URL" value={editor().url} placeholder="https://example.com/mcp" onChange={(url) => patchServer({ url })} />
-                                </SettingsField>
+                                <View class="gap-3">
+                                  <SettingsField label="Server URL">
+                                    <UiInput accessibilityLabel="Server URL" value={editor().url} placeholder="https://example.com/mcp" onChange={(url) => patchServer({ url })} />
+                                  </SettingsField>
+                                  <SettingsField label="Headers (optional)">
+                                    <Input
+                                      accessibilityLabel="HTTP headers"
+                                      multiline
+                                      autoCorrect={false}
+                                      autoCapitalize="none"
+                                      placeholder="Authorization: Bearer ..."
+                                      value={editor().headersText}
+                                      onChange={(event) => patchServer({ headersText: event.value })}
+                                      class="h-16 rounded-md border border-hairline bg-field px-2.5 py-1.5 text-foreground focus:border-ring text-(--type-body-size)/(--type-body-leading)"
+                                    />
+                                  </SettingsField>
+                                </View>
                               }>
                                 <CommandFields value={editor()} onChange={patchServer} />
                               </If>

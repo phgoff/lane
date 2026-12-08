@@ -377,7 +377,12 @@
       link.setAttribute("rel", "stylesheet"); link.setAttribute("href", href);
       s.replaceWith(link);
     });
-    clone.querySelectorAll("[data-lane-bridge],[data-lane-pick-ui],[data-lane-theme],[data-lane-safe-area]").forEach((n) => n.remove());
+    clone.querySelectorAll("[data-lane-bridge],[data-lane-pick-ui],[data-lane-theme],[data-lane-safe-area],[data-lane-scrollbars],[data-design-lab-scrollbars]").forEach((n) => n.remove());
+    let keptColorScheme = false;
+    clone.querySelectorAll('meta[name="color-scheme"]').forEach((m) => {
+      if (keptColorScheme) m.remove();
+      else keptColorScheme = true;
+    });
     clone.querySelectorAll("[contenteditable]").forEach((n) => n.removeAttribute("contenteditable"));
     clone.classList.remove("dl-replay-reset");
     clone.querySelectorAll(".dl-replay-reset").forEach((n) => n.classList.remove("dl-replay-reset"));

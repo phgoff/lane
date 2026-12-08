@@ -76,6 +76,8 @@ pub struct McpServerConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub headers: Option<BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<BTreeMap<String, String>>,
 }
 
@@ -112,6 +114,9 @@ impl McpServerConfig {
                     matches!(uri.scheme_str(), Some("http" | "https")) && uri.host().is_some()
                 }) {
                     return Err(format!("Enter an HTTP or HTTPS URL for {}.", self.name));
+                }
+                if let Some(headers) = &self.headers {
+                    validate_headers(headers)?;
                 }
             }
         }
@@ -198,6 +203,36 @@ fn validate_env(env: &BTreeMap<String, String>) -> Result<(), String> {
         .any(|(key, val)| key.is_empty() || key.contains(['=', '\0']) || val.contains('\0'))
     {
         return Err("Enter valid environment variables in KEY=VALUE form.".into());
+    }
+    Ok(())
+}
+
+fn validate_headers(headers: &BTreeMap<String, String>) -> Result<(), String> {
+    for (name, val) in headers {
+        let valid_name = !name.is_empty()
+            && name.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(
+                        b,
+                        b'!' | b'#'
+                            | b'$'
+                            | b'%'
+                            | b'&'
+                            | b'\''
+                            | b'*'
+                            | b'+'
+                            | b'-'
+                            | b'.'
+                            | b'^'
+                            | b'_'
+                            | b'`'
+                            | b'|'
+                            | b'~'
+                    )
+            });
+        if !valid_name || val.contains(['\r', '\n', '\0']) {
+            return Err("Enter valid HTTP headers in Header-Name: value form.".into());
+        }
     }
     Ok(())
 }

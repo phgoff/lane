@@ -4,6 +4,7 @@ use crate::paths::{
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -250,10 +251,19 @@ pub fn acp_servers(servers: &[McpServerConfig]) -> Value {
                 let env: Vec<_> = env.into_iter().map(|(name, value)| json!({ "name": name, "value": value })).collect();
                 json!({ "name": server.id, "command": program, "args": server.args.as_deref().unwrap_or_default(), "env": env })
             }
-            McpTransport::Http => json!({
-                "type": "http", "name": server.id,
-                "url": server.url.as_deref().unwrap_or_default().trim(), "headers": [],
-            }),
+            McpTransport::Http => {
+                let headers: Vec<_> = server
+                    .headers
+                    .as_ref()
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, value)| json!({ "name": name, "value": value }))
+                    .collect();
+                json!({
+                    "type": "http", "name": server.id,
+                    "url": server.url.as_deref().unwrap_or_default().trim(), "headers": headers,
+                })
+            }
         }
     }).collect())
 }
@@ -261,20 +271,23 @@ pub fn acp_servers(servers: &[McpServerConfig]) -> Value {
 struct HttpMcpSession<'a> {
     agent: ureq::Agent,
     url: &'a str,
+    headers: BTreeMap<String, String>,
     session_id: Option<String>,
     protocol: String,
 }
 
 impl<'a> HttpMcpSession<'a> {
-    fn new(url: &'a str) -> Self {
+    fn new(url: &'a str, headers: BTreeMap<String, String>) -> Self {
         let agent = ureq::Agent::config_builder()
             .max_redirects(0)
+            .http_status_as_error(false)
             .timeout_global(Some(MCP_REQUEST_TIMEOUT))
             .build()
             .new_agent();
         Self {
             agent,
             url,
+            headers,
             session_id: None,
             protocol: PROTOCOL_VERSION.into(),
         }
@@ -282,10 +295,11 @@ impl<'a> HttpMcpSession<'a> {
 
     fn post(&mut self, payload: &Value) -> Result<Value, String> {
         let expected_id = payload["id"].as_u64();
-        let mut req = self
-            .agent
-            .post(self.url)
-            .header("Accept", "application/json, text/event-stream");
+        let mut req = self.agent.post(self.url);
+        for (name, value) in &self.headers {
+            req = req.header(name.as_str(), value.as_str());
+        }
+        req = req.header("Accept", "application/json, text/event-stream");
         if let Some(session_id) = &self.session_id {
             req = req.header("Mcp-Session-Id", session_id);
         }
@@ -295,8 +309,27 @@ impl<'a> HttpMcpSession<'a> {
         let mut response = req
             .send_json(payload)
             .map_err(|err| format!("MCP HTTP request failed: {err}"))?;
-        if !response.status().is_success() {
-            return Err(format!("MCP HTTP returned {}", response.status()));
+        let status = response.status();
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            let auth_hint = response
+                .headers()
+                .get("www-authenticate")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("");
+            if auth_hint.to_ascii_lowercase().contains("bearer")
+                || auth_hint.to_ascii_lowercase().contains("oauth")
+                || auth_hint.to_ascii_lowercase().contains("resource_metadata")
+            {
+                return Err(format!(
+                    "MCP HTTP returned {status}: server requires OAuth login in your agent CLI or an Authorization header."
+                ));
+            }
+            return Err(format!(
+                "MCP HTTP returned {status}: add an Authorization header (or sign in via your agent CLI)."
+            ));
+        }
+        if !status.is_success() {
+            return Err(format!("MCP HTTP returned {status}"));
         }
         if payload["method"] == "initialize" {
             self.session_id = response
@@ -335,9 +368,11 @@ impl<'a> HttpMcpSession<'a> {
 impl Drop for HttpMcpSession<'_> {
     fn drop(&mut self) {
         if let Some(session_id) = &self.session_id {
-            let _ = self
-                .agent
-                .delete(self.url)
+            let mut req = self.agent.delete(self.url);
+            for (name, value) in &self.headers {
+                req = req.header(name.as_str(), value.as_str());
+            }
+            let _ = req
                 .header("Mcp-Session-Id", session_id)
                 .header("MCP-Protocol-Version", &self.protocol)
                 .config()
@@ -381,7 +416,10 @@ pub fn test_server(server: &McpServerConfig) -> Result<Vec<McpToolInfo>, String>
             })
         }
         McpTransport::Http => {
-            let mut session = HttpMcpSession::new(server.url.as_deref().unwrap_or_default().trim());
+            let mut session = HttpMcpSession::new(
+                server.url.as_deref().unwrap_or_default().trim(),
+                server.headers.clone().unwrap_or_default(),
+            );
             let initialized = session.post(&json!({
                 "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": initialize_params(PROTOCOL_VERSION),
             }))?;
@@ -586,5 +624,91 @@ mod tests {
         let (_tx, rx) = mpsc::channel::<Result<Option<String>, String>>();
         let err = read_response_from_channel(&rx, 7, Duration::from_millis(30)).unwrap_err();
         assert!(err.contains("timed out"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn http_server_forwards_custom_headers_and_explains_oauth_401() {
+        use tiny_http::{Header, Response, Server, StatusCode};
+
+        let server_cfg: McpServerConfig = serde_json::from_value(json!({
+            "id": "taste",
+            "name": "Taste",
+            "enabled": true,
+            "transport": "http",
+            "url": "https://example.com/mcp",
+            "headers": {"Authorization": "Bearer tok-123", "X-Team": "studio"}
+        }))
+        .unwrap();
+        let acp = acp_servers(&[server_cfg]);
+        assert_eq!(
+            acp[0]["headers"],
+            json!([
+                {"name": "Authorization", "value": "Bearer tok-123"},
+                {"name": "X-Team", "value": "studio"}
+            ])
+        );
+
+        let listener = Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", listener.server_addr());
+        let handle = thread::spawn(move || {
+            // Request 1: unauthorized -> 401 with Bearer challenge
+            let req1 = listener.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+            assert!(!req1.headers().iter().any(|h| h.field.equiv("authorization")));
+            req1.respond(
+                Response::empty(StatusCode(401)).with_header(
+                    Header::from_bytes("WWW-Authenticate", r#"Bearer resource_metadata="https://example.com/.well-known/oauth-protected-resource""#).unwrap(),
+                ),
+            )
+            .unwrap();
+
+            // Request 2..4: authorized with custom header
+            for step in ["initialize", "notifications/initialized", "tools/list"] {
+                let mut req = listener.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+                assert!(req
+                    .headers()
+                    .iter()
+                    .any(|h| h.field.equiv("authorization") && h.value == "Bearer tok-123"));
+                let payload: Value = serde_json::from_reader(req.as_reader()).unwrap();
+                assert_eq!(payload["method"], step);
+                if step == "notifications/initialized" {
+                    req.respond(Response::empty(StatusCode(202))).unwrap();
+                    continue;
+                }
+                let result = if step == "initialize" {
+                    json!({"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}}})
+                } else {
+                    json!({"tools": [{"name": "get_taste_pack"}]})
+                };
+                let body = json!({"jsonrpc": "2.0", "id": payload["id"], "result": result});
+                req.respond(
+                    Response::from_string(body.to_string())
+                        .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
+                )
+                .unwrap();
+            }
+        });
+
+        let err = test_server(&McpServerConfig {
+            name: "Protected".into(),
+            transport: McpTransport::Http,
+            url: Some(url.clone()),
+            ..McpServerConfig::default()
+        })
+        .unwrap_err();
+        assert!(err.contains("OAuth"), "expected OAuth guidance, got: {err}");
+
+        let mut headers = BTreeMap::new();
+        headers.insert("Authorization".into(), "Bearer tok-123".into());
+        let tools = test_server(&McpServerConfig {
+            name: "Protected".into(),
+            transport: McpTransport::Http,
+            url: Some(url),
+            headers: Some(headers),
+            ..McpServerConfig::default()
+        })
+        .unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "get_taste_pack");
+        handle.join().unwrap();
     }
 }

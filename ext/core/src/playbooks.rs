@@ -111,6 +111,9 @@ pub fn detect_mode(
         "redesign",
         "new screen",
         "create",
+        "landing page",
+        "from scratch",
+        "hero",
     ]) {
         Explore
     } else {
@@ -121,16 +124,16 @@ pub fn detect_mode(
 pub fn playbook_for_mode(mode: DesignPlaybookMode) -> &'static str {
     match mode {
         DesignPlaybookMode::Clone => {
-            "### Clone\n- Match reference geometry, hierarchy, and copy in one pass; batch missing crops with crop_reference_asset (cutout/trim for isolated subjects) and extract_reference_palette before apply_changes."
+            "### Clone\n- Match reference geometry, hierarchy, and copy in one pass; batch missing crops with crop_reference_asset (cutout/trim for isolated subjects) and extract_reference_palette before apply_changes.\n- After rendering, visually compare the rendered pixels side-by-side against the reference and close any remaining proportion, typography, or contrast gaps."
         }
         DesignPlaybookMode::Edit => {
             "### Edit\n- Scope edits to the named or selected region and preserve surrounding layout, copy, and shared tokens."
         }
         DesignPlaybookMode::Explore => {
-            "### Explore\n- Ground in connected reference MCP plugins or canvas references first, commit to 1 signature physical move, and frame a 45%+ focal hero stage; set domain tokens (tinted neutrals, borderless fills, concentric radii) instead of nesting cards."
+            "### Explore\n- Lock ONE cohesive art direction in design.md before writing HTML (max 2 reference anchors: 1 layout/atmosphere anchor + 1 typography/motion voice; read taste packs or kept-vs-passed boundaries from connected reference MCP plugins when available — never blend 5+ conflicting references).\n- For tall landing or marketing pages (height > 1400px), build the above-the-fold hero (1440x900) and its 1 signature interactive centerpiece FIRST, visually critique and tighten it, then compose 3-4 asymmetric acts (<45 KB clean HTML/CSS/JS total, no generic FAQ/3-col filler unless requested).\n- Real visual material only: use real product captures, bespoke art-directed media, shaders/canvas, or live interactive demos — NEVER empty \"0 frames\" app chrome, duplicated screenshots across comparison slots, gray wireframe skeletons, or fake div-drawn miniature UI widgets.\n- Run a 2-3 pass Art Director visual critique loop across Light and Dark parity (or locked polarity) against your reference anchor on 5 axes: (1) above-the-fold drama and populated focal subject, (2) singular studio cohesion, (3) real vs. fake visuals, (4) typographic scale/rhythm and restrained copy, (5) pixel defects (dark-mode contrast inversions, clipped code, broken outlines, overflow)."
         }
         DesignPlaybookMode::Polish => {
-            "### Polish\n- Fix overflow, alignment, and display-to-body type contrast first; enforce concentric radii, tinted neutrals, borderless light fills, 45%+ focal hero framing, and tactile motion while preserving copy."
+            "### Polish\n- Inspect rendered screenshots (Light and Dark parity) BEFORE editing to diagnose concrete visual defects: empty/weak hero, generic SaaS template cadence, fake mini-UI boxes, dark-mode contrast inversions, clipped code/overflow, or accumulated dead CSS.\n- Fix hierarchy, concentric radii, real media framing, tinted neutrals, borderless light fills, and tactile motion in targeted passes, then visually re-verify against the locked reference while preserving approved copy."
         }
         DesignPlaybookMode::Reskin => {
             "### Reskin\n- Express theme updates via tokensPatch on _system/tokens.json (Light and Dark parity) while preserving layout and copy."

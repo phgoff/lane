@@ -279,6 +279,43 @@ fn resolve_safe_frame_file(proj_dir: &Path, rel_file: &str) -> Result<std::path:
     crate::checkpoints::safe_path(proj_dir, Path::new(trimmed))
 }
 
+/// Strips ephemeral Lane bridge/theme/scrollbar injections and deduplicates
+/// `<meta name="color-scheme">` tags before persisting frame HTML to disk.
+pub fn sanitize_saved_frame_html(html: &str) -> String {
+    static INJECTED_STYLES: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?is)<style\b[^>]*\b(?:data-lane-scrollbars|data-design-lab-scrollbars|data-lane-theme|data-lane-safe-area)\b[^>]*>.*?</style>\s*"#,
+        )
+        .unwrap()
+    });
+    static INJECTED_SCRIPTS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)<script\b[^>]*\bdata-lane-bridge\b[^>]*>.*?</script>\s*"#).unwrap()
+    });
+    static INJECTED_META: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)<meta\b[^>]*\bdata-lane-theme\b[^>]*>\s*"#).unwrap()
+    });
+    static COLOR_SCHEME_META: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)<meta\b[^>]*\bname\s*=\s*(?:"color-scheme"|'color-scheme'|color-scheme)[^>]*>"#)
+            .unwrap()
+    });
+
+    let stripped = INJECTED_STYLES.replace_all(html, "");
+    let stripped = INJECTED_SCRIPTS.replace_all(&stripped, "");
+    let stripped = INJECTED_META.replace_all(&stripped, "");
+
+    let mut seen_color_scheme = false;
+    COLOR_SCHEME_META
+        .replace_all(&stripped, |caps: &regex::Captures<'_>| {
+            if seen_color_scheme {
+                String::new()
+            } else {
+                seen_color_scheme = true;
+                caps[0].to_string()
+            }
+        })
+        .into_owned()
+}
+
 /// Atomically writes updated HTML for a frame inside `proj_dir`, blocking path traversal.
 pub fn save_frame_html_in_dir(
     proj_dir: &Path,
@@ -286,7 +323,8 @@ pub fn save_frame_html_in_dir(
     html: &str,
 ) -> Result<(), String> {
     let target = resolve_safe_frame_file(proj_dir, rel_file)?;
-    crate::atomic_write_file(&target, html, "frame HTML")
+    let cleaned = sanitize_saved_frame_html(html);
+    crate::atomic_write_file(&target, &cleaned, "frame HTML")
 }
 
 /// Reads raw HTML for a frame inside `proj_dir`, blocking path traversal.
@@ -1228,7 +1266,7 @@ fn inject_theme(html: &mut String, theme: &str) {
 
     let background = if theme == "dark" { "#0e0e0f" } else { "#fff" };
     let style = format!(
-        r#"<meta name="color-scheme" content="{theme}"><style data-lane-theme>:root {{ color-scheme: {theme}; background-color: var(--color-bg, {background}); background-color: var(--color-bg, light-dark(#fff, #0e0e0f)); }}</style>"#
+        r#"<meta name="color-scheme" content="{theme}" data-lane-theme><style data-lane-theme>:root {{ color-scheme: {theme}; background-color: var(--color-bg, {background}); background-color: var(--color-bg, light-dark(#fff, #0e0e0f)); }}</style>"#
     );
     let pre_head = PRELUDE
         .find(&html[root_end..])
@@ -2689,7 +2727,7 @@ process.stdout.write(JSON.stringify({ beforePause, pausedQueues, duringPause, af
             "private, max-age=31536000, immutable"
         );
         let html = dark.body_mut().read_to_string().unwrap();
-        assert!(html.starts_with(r#"<!DOCTYPE html><!-- fixture --><html data-theme="dark" lang="en" class="existing dark"><HEAD><meta name="color-scheme" content="dark">"#));
+        assert!(html.starts_with(r#"<!DOCTYPE html><!-- fixture --><html data-theme="dark" lang="en" class="existing dark"><HEAD><meta name="color-scheme" content="dark" data-lane-theme>"#));
         assert!(html.contains("color-scheme: dark"));
         let mut light = ureq::get(&format!("{frame}?theme=light&rev=123&other=v=123"))
             .call()
@@ -3403,5 +3441,32 @@ process.stdout.write(JSON.stringify({ beforePause, pausedQueues, duringPause, af
             ureq::get(&format!("{base}/missing-race-lo.jpg")).call(),
             Err(ureq::Error::StatusCode(404))
         ));
+    }
+
+    #[test]
+    fn sanitize_saved_frame_html_strips_ephemeral_injections_and_deduplicates_color_scheme() {
+        let author = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"color-scheme\" content=\"light\"><title>Demo</title></head><body><h1>Hi</h1></body></html>\n";
+        let mut dirty = inject_html_wrappers(author, Some("<style data-lane-safe-area>:root{--safe-top:54px;}</style>"), Some("light"));
+        // Simulate legacy duplicate tags leaked from older serialized DOM saves.
+        dirty = dirty.replace(
+            "<head>",
+            "<head><meta name=\"color-scheme\" content=\"light\"><meta name=\"color-scheme\" content=\"light\">",
+        );
+        dirty = dirty.replace(
+            "</head>",
+            "<style data-design-lab-scrollbars>body{}</style><style data-lane-scrollbars>body{}</style></head>",
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("pages")).unwrap();
+        save_frame_html_in_dir(dir.path(), "pages/demo.html", &dirty).unwrap();
+        let saved = fs::read_to_string(dir.path().join("pages/demo.html")).unwrap();
+        assert!(!saved.contains("data-lane-scrollbars"), "{saved}");
+        assert!(!saved.contains("data-design-lab-scrollbars"), "{saved}");
+        assert!(!saved.contains("data-lane-theme"), "{saved}");
+        assert!(!saved.contains("data-lane-safe-area"), "{saved}");
+        assert!(!saved.contains("data-lane-bridge"), "{saved}");
+        assert_eq!(saved.matches(r#"name="color-scheme""#).count(), 1, "{saved}");
+        assert!(saved.contains("<h1>Hi</h1>"), "{saved}");
     }
 }
