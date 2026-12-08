@@ -416,6 +416,12 @@ export function nativePickSavePath(defaultName: string, defaultDir?: string): st
   return DesignCore.pickSavePath(defaultName, defaultDir ?? "") || null;
 }
 
+export async function nativePickOpenFiles(prompt = "Attach", defaultDir?: string): Promise<string[]> {
+  if (typeof DesignCore.pickOpenFiles !== "function") return [];
+  const list = await DesignCore.pickOpenFiles(prompt, defaultDir ?? "");
+  return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string" && p.trim().length > 0) : [];
+}
+
 export function nativeExportHtml(slug: string, frameIds: string[], start: string, destPath?: string) {
   return DesignCore.exportHtml(slug, frameIds, start, destPath ?? null);
 }

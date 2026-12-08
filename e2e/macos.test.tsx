@@ -162,6 +162,10 @@ test("drops local image files on the canvas and over a frame", async () => {
   await app.dropFiles("id:canvas-backdrop", [`file://${root}/Unsupported.txt`]);
   await app.waitFor("Drop a PNG, JPEG, WebP, AVIF, or SVG to add a reference.");
   await app.press("role:button[Dismiss notification]");
+  await app.dropFiles("id:chat-composer-shell", [`file://${root}/Unsupported.txt`]);
+  await app.waitFor("id:chat-file-chip-0 >> text:Unsupported.txt");
+  await app.press("id:chat-file-chip-remove-0");
+  await app.waitFor("id:chat-file-chip-0", { state: "gone" });
   const importedHeader = "id:canvas-ref-header-ref-import-2";
   await app.drag(importedHeader, { x: 1, y: 0 });
   const corner = "id:ref-resize-se-ref-import-2";
@@ -777,9 +781,10 @@ async function runChatModelAndNavigationPhase(app: App) {
   expect(app.texts()).not.toContain("Search local MCP screens…");
   expect(app.texts()).not.toContain("+ @frame");
   await app.screenshot(".e2e-shots/07-chat-drawer.png");
-  await app.press("role:button[Attach frame context]");
-  await app.wait(100);
-  expect(app.value("label:Ask the agent…") ?? "").toContain("@frame:");
+  await app.waitFor("id:chat-attach-file");
+  expect(app.shows("role:button[Attach file]")).toBe(true);
+  expect(app.texts()).toContain("Start on a blank canvas");
+  expect(app.texts()).toContain("Describe a screen, drop a reference, or use @ and $ skills.");
 
   await app.press("id:chat-model-trigger");
   await app.waitFor("id:chat-model-popover");
@@ -845,7 +850,7 @@ async function runChatModelAndNavigationPhase(app: App) {
   await app.press("role:button[Chat history]");
   await app.waitFor("History");
   await app.press("role:button[New chat] >> nth=0");
-  await app.waitFor("Ask the agent");
+  await app.waitFor("Start on a blank canvas");
   expect(app.texts()).not.toContain("Collapse chat");
 
   await app.press("id:page-menu-trigger");

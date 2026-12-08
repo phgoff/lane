@@ -5,6 +5,7 @@ fn main() {
             "src/canvas_metal.h",
             "src/canvas_metal.m",
             "src/dl_perf_probe.m",
+            "src/macos_dialogs.m",
             "src/webview_snapshot.m",
             "src/vector_stage.m",
         ] {
@@ -13,6 +14,7 @@ fn main() {
         cc::Build::new()
             .file("src/canvas_metal.m")
             .file("src/dl_perf_probe.m")
+            .file("src/macos_dialogs.m")
             .file("src/webview_snapshot.m")
             .file("src/vector_stage.m")
             .flag("-fobjc-arc")

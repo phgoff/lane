@@ -1,11 +1,11 @@
 import {
   Canvas, cleanup, Clipboard, colorScheme, computed, effect, type InputRef, keymap, List, type ListRef,
-  platform, reduceMotion, Scroll, signal, Text, token, untracked, View,
+  platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type ViewProps,
 } from "nsh";
 import { Button, Input, Switch, TextView, type TextViewClasses } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import type { PermissionDecision } from "../bridge/acp";
-import { nativeCommandKeyHeld } from "../bridge/core";
+import { nativeCommandKeyHeld, nativePickOpenFiles } from "../bridge/core";
 import {
   activeAcpHarness, activeAcpTurnStatus, activeAgentModel, activeChatSession, activeChatSessionId, activeFrameId,
   activePageId, activeReasoningEffort, activeSquadPlayers, agentHarnessLabel, attachFrameReference, cancelActiveTurn, canSteerActiveChat, canUndo,
@@ -30,6 +30,10 @@ import { SUBTLE_SCROLLBAR_THEME } from "../ui/scrollbar";
 import { ThinkingOrb } from "../ui/ThinkingOrb";
 import { ActivityTimelineCard, AgentActivityDisclosure, CollapsibleTraceCard, LiveTurnStatusStrip } from "./AgentActivityDisclosure";
 import { AgentQuestionCard } from "./AgentQuestionCard";
+import {
+  mergeAttachedFiles, parseDroppedFileUri, prepareChatSubmissionWithAttachments,
+  type ChatAttachedFile,
+} from "./chat-attachments";
 import { ChatHistoryPanel } from "./ChatHistoryPanel";
 import { ChatMentionPicker, filterMentionItems, parseComposerMentionTrigger, replaceComposerMentionTrigger, type ChatMentionItem, type ComposerMentionTrigger } from "./ChatMentionPicker";
 import { HarnessBadgeIcon } from "./ChatModelPicker";
@@ -256,7 +260,13 @@ function summarizeContextGroup(contexts: readonly SelectionContextChip[]): { kin
   return { kind, countLabel, pillLabel: sameFrame ? `${countLabel} · ${frameTitle}` : countLabel };
 }
 
-function ChatContextStrip(props: { contexts: SelectionContextChip[]; skills: SkillSummary[]; onRemoveSkill: (name: string) => void }) {
+function ChatContextStrip(props: {
+  contexts: SelectionContextChip[];
+  skills: SkillSummary[];
+  files: ChatAttachedFile[];
+  onRemoveSkill: (name: string) => void;
+  onRemoveFile: (path: string) => void;
+}) {
   const groupOpen = signal(false);
   const grouped = () => props.contexts.length > 2;
   const summary = computed(() => summarizeContextGroup(props.contexts));
@@ -268,7 +278,7 @@ function ChatContextStrip(props: { contexts: SelectionContextChip[]; skills: Ski
   };
 
   return (
-    <If when={props.contexts.length > 0 || props.skills.length > 0}>
+    <If when={props.contexts.length > 0 || props.skills.length > 0 || props.files.length > 0}>
       <View testID="chat-context-strip" class="min-w-0 flex-row flex-wrap items-center gap-1.5 px-1">
         <If
           when={grouped()}
@@ -357,6 +367,26 @@ function ChatContextStrip(props: { contexts: SelectionContextChip[]; skills: Ski
               <Text testID="chat-skill-chip-label" class={`min-w-0 shrink text-accent ${chatCaption} line-clamp-1`}>{`$${skill().name}`}</Text>
               <Button testID={`chat-skill-chip-remove-${skill().name}`} accessibilityLabel={`Remove skill ${skill().name}`} onPress={() => props.onRemoveSkill(skill().name)} class="size-4 shrink-0 items-center justify-center hover:bg-muted rounded-sm corner-squircle">
                 <UiIcon name="X" size={10} tone="accent" />
+              </Button>
+            </View>
+          )}
+        </Each>
+        <Each of={props.files} key={(file) => file.id}>
+          {(file, idx) => (
+            <View
+              testID={`chat-file-chip-${idx()}`}
+              tooltip={toolTooltip(file().path, "top")}
+              class="min-w-0 shrink max-w-full flex-row items-center gap-1.5 bg-field border border-hairline pl-2 pr-1 py-0.5 rounded-md corner-squircle"
+            >
+              <UiIcon name={file().kind === "image" ? "Image" : "FileText"} size={11} tone="muted-foreground" />
+              <Text testID="chat-file-chip-label" class={`min-w-0 shrink text-foreground ${chatCaption} line-clamp-1`}>{file().name}</Text>
+              <Button
+                testID={`chat-file-chip-remove-${idx()}`}
+                accessibilityLabel={`Remove file ${file().name}`}
+                onPress={() => props.onRemoveFile(file().path)}
+                class="size-4 shrink-0 items-center justify-center hover:bg-muted rounded-sm corner-squircle"
+              >
+                <UiIcon name="X" size={10} tone="muted-foreground" />
               </Button>
             </View>
           )}
@@ -608,9 +638,9 @@ function ChatContextMeter(props: { slug: string; onBeforeOpen?: () => void }) {
 }
 
 function ChatComposerToolbar(props: {
-  slug: string; busy: boolean; canSend: boolean; sendsToQueue: boolean;
+  slug: string; busy: boolean; canSend: boolean; sendsToQueue: boolean; attachingFile?: boolean;
   squadPickerOpen?: boolean; modelPickerOpen?: boolean;
-  onAttachFrameMention: () => void; onToggleSquad: () => void; onToggleModel: () => void;
+  onAttachFiles: () => void; onToggleSquad: () => void; onToggleModel: () => void;
   onOpenContextMeter?: () => void;
   onSend: () => void; onStop: () => void;
 }) {
@@ -622,7 +652,16 @@ function ChatComposerToolbar(props: {
   return (
     <View class="flex-row items-center justify-between gap-1.5 min-w-0">
       <View class="flex-row items-center gap-1 shrink-0">
-        <UiIconButton icon="Paperclip" size={13.5} accessibilityLabel="Attach frame context" tooltip="Attach frame context (@frame)" onPress={props.onAttachFrameMention} />
+        <UiIconButton
+          testID="chat-attach-file"
+          icon="Paperclip"
+          size={13.5}
+          disabled={props.attachingFile}
+          accessibilityLabel="Attach file"
+          tooltip="Attach file"
+          tooltipPlacement="top"
+          onPress={props.onAttachFiles}
+        />
         <Button
           testID="chat-squad-trigger" accessibilityLabel="Configure Parallel Squad"
           tooltip={toolTooltip(isSquadModeEnabled() ? `Parallel Squad on (${configuredSquadSlots().length} players). Click to configure.` : "Parallel Squad. Configure multi-agent turns.", "top")}
@@ -845,6 +884,8 @@ export function ChatDrawer(props: {
   const chatDraft = signal("");
   const historyOpen = signal(false);
   const attachedSkills = signal<SkillSummary[]>([]);
+  const attachedFiles = signal<ChatAttachedFile[]>([]);
+  const attachingFiles = signal(false);
   const dismissedAutocompleteDraft = signal<string | null>(null);
   const autocompleteIndex = signal(0);
   const composerFooterHeight = signal(96);
@@ -986,7 +1027,7 @@ export function ChatDrawer(props: {
 
   const isBusy = computed(() => isAgentBusy(props.slug));
   const handoff = computed(() => pendingChatHandoff(props.slug));
-  const canSend = computed(() => Boolean(chatDraft().trim()));
+  const canSend = computed(() => Boolean(chatDraft().trim()) || attachedFiles().length > 0);
   const macWindow = platform.os === "macos" ? currentWindow() : undefined;
   const sendsToQueue = () => isBusy() && (queueModifier() || currentFollowUpMode() === "queue" || !canSteerActiveChat(props.slug));
   const queueKeyHeld = (m: { platform: boolean; control: boolean }) => (platform.os === "macos" || platform.os === "ios" ? m.platform : m.control || m.platform);
@@ -1027,9 +1068,10 @@ export function ChatDrawer(props: {
   const selectionContexts = computed(() => collectSelectionContexts(props.slug));
   const submitChat = (mode?: "queue") => {
     const raw = chatDraft().trim();
-    if (!raw) return;
+    const files = attachedFiles();
+    if (!raw && files.length === 0) return;
     const compactMatch = /^\/compact(?:\s+([\s\S]*))?$/i.exec(raw);
-    if (compactMatch) {
+    if (compactMatch && files.length === 0) {
       const focus = compactMatch[1]?.trim() || undefined;
       const res = compactChatSession(props.slug, focus);
       if (!res.ok) {
@@ -1039,25 +1081,47 @@ export function ChatDrawer(props: {
       queueModifier.set(false);
       chatDraft.set("");
       attachedSkills.set([]);
+      attachedFiles.set([]);
       dismissedAutocompleteDraft.set(null);
       historyOpen.set(false);
       return;
     }
-    const prepared = prepareChatSubmissionWithSkills(props.slug, prependSelectionContexts(raw, selectionContexts()), attachedSkills());
+    const baseText = raw ? prependSelectionContexts(raw, selectionContexts()) : prependSelectionContexts("Inspect the attached files.", selectionContexts());
+    const withSkills = prepareChatSubmissionWithSkills(props.slug, baseText, attachedSkills());
+    const prepared = prepareChatSubmissionWithAttachments(withSkills.prompt, raw ? withSkills.displayText : "", files);
     if (!submitAcpChatMessage(props.slug, { prompt: prepared.prompt, text: prepared.displayText, displayText: prepared.displayText, mode })) return;
     queueModifier.set(false);
     chatDraft.set("");
     attachedSkills.set([]);
+    attachedFiles.set([]);
     dismissedAutocompleteDraft.set(null);
     historyOpen.set(false);
   };
 
-  const insertFrameMention = () => {
-    const ids = selectedFrameIds();
-    const activeId = activeFrameId();
-    const targetIds = ids.length > 0 ? ids : [];
-    if (targetIds.length === 0 && activeId) targetIds.push(activeId);
-    if (targetIds.length > 0) insertComposerText(`${targetIds.map((id) => `@frame:${id}`).join(" ")} `);
+  const attachLocalPaths = (paths: readonly string[]) => {
+    if (paths.length === 0) return;
+    historyOpen.set(false);
+    attachedFiles.update((prev) => mergeAttachedFiles(prev, paths));
+    focusComposerAt(chatDraft());
+  };
+
+  const handleAttachFiles = () => {
+    if (attachingFiles()) return;
+    attachingFiles.set(true);
+    const defaultDir = projectBySlug(props.slug)?.projectDir ?? "";
+    void nativePickOpenFiles("Attach", defaultDir)
+      .then((paths) => attachLocalPaths(paths))
+      .catch((err) => showToast(`Could not attach file: ${err instanceof Error ? err.message : String(err)}`, "error"))
+      .finally(() => attachingFiles.set(false));
+  };
+
+  const handleComposerFileDrop: NonNullable<ViewProps["onFileDrop"]> = (e) => {
+    const paths = e.uris.map(parseDroppedFileUri).filter((p): p is string => Boolean(p));
+    if (paths.length === 0) {
+      showToast("Drop a local file to attach it to chat.", "info");
+      return;
+    }
+    attachLocalPaths(paths);
   };
   const handleAttachPrompt = (card: McpSearchCard) => insertComposerText(`@ref:${card.referenceId ?? card.id} `);
   const handleAttachFrame = (card: McpSearchCard) => attachFrameReference(props.slug, card);
@@ -1090,7 +1154,10 @@ export function ChatDrawer(props: {
     previousSession = currentSession;
     previousUserMessage = currentUserMessage;
     if (!changedSession && !submitted) return;
-    if (changedSession) scrolledUp.set(false);
+    if (changedSession) {
+      scrolledUp.set(false);
+      attachedFiles.set([]);
+    }
     const frame = requestAnimationFrame(() => scrollToLatest(!changedSession));
     return () => cancelAnimationFrame(frame);
   });
@@ -1118,8 +1185,8 @@ export function ChatDrawer(props: {
                   when={hasMessages()}
                   else={
                     <View class="flex-1 min-h-0 items-center justify-center gap-1.5 px-6">
-                      <Text class={`text-foreground text-center ${chatBody} font-[${token("weight-emphasis")}]`}>Ask the agent</Text>
-                      <Text class={`text-muted-foreground text-center ${chatControl}`}>Edit screens, update colors, or inspect references.</Text>
+                      <Text class={`text-foreground text-center ${chatBody} font-[${token("weight-emphasis")}]`}>Start on a blank canvas</Text>
+                      <Text class={`max-w-[244px] text-muted-foreground text-center ${chatControl}`}>Describe a screen, drop a reference, or use @ and $ skills.</Text>
                     </View>
                   }
                 >
@@ -1172,10 +1239,18 @@ export function ChatDrawer(props: {
                 <ChatPendingQueue slug={props.slug} />
                 <ChatSquadRoster slug={props.slug} />
 
-                <View testID="chat-composer-shell" style={{ ...glassStyle(), borderColor: undefined }} class="border border-composer-border focus-within:border-composer-border-focus p-2 gap-1.5 rounded-xl corner-squircle">
+                <View
+                  testID="chat-composer-shell"
+                  onFileDrop={handleComposerFileDrop}
+                  style={{ ...glassStyle(), borderColor: undefined }}
+                  class="border border-composer-border focus-within:border-composer-border-focus p-2 gap-1.5 rounded-xl corner-squircle"
+                >
                   <ChatContextStrip
-                    contexts={selectionContexts()} skills={attachedSkills()}
+                    contexts={selectionContexts()}
+                    skills={attachedSkills()}
+                    files={attachedFiles()}
                     onRemoveSkill={(name) => attachedSkills.update((prev) => prev.filter((item) => item.name.toLowerCase() !== name.toLowerCase()))}
+                    onRemoveFile={(path) => attachedFiles.update((prev) => prev.filter((item) => item.path !== path))}
                   />
 
                   <Input
@@ -1193,9 +1268,9 @@ export function ChatDrawer(props: {
                   />
 
                   <ChatComposerToolbar
-                    slug={props.slug} busy={isBusy()} canSend={canSend()} sendsToQueue={sendsToQueue()}
+                    slug={props.slug} busy={isBusy()} canSend={canSend()} sendsToQueue={sendsToQueue()} attachingFile={attachingFiles()}
                     squadPickerOpen={props.squadPickerOpen} modelPickerOpen={props.modelPickerOpen}
-                    onAttachFrameMention={insertFrameMention}
+                    onAttachFiles={handleAttachFiles}
                     onToggleSquad={() => toggleSquadPicker(!props.squadPickerOpen)}
                     onToggleModel={() => toggleModelPicker(!props.modelPickerOpen)}
                     onOpenContextMeter={() => {

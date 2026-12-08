@@ -376,6 +376,7 @@ export const CORE_MODULE_STUBS = {
     summary: "Shared system active · 0 kits installed",
   },
   "DesignCore.loadFrameHtml": "<!doctype html><html><body><div class=\"cloned\">Cloned Frame</div></body></html>",
+  "DesignCore.pickOpenFiles": () => [],
   "DesignCore.exportHtml": { path: "/tmp/starter-ios-app-ios-home.html", warnings: [] },
   "DesignCore.exportFramePng": "/tmp/starter-ios-app-ios-home.png",
   "DesignCore.getSettings": {

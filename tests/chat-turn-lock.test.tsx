@@ -1,17 +1,34 @@
 import { expect, open, test } from "nsh/test";
 import { cloneStarterProject, CORE_MODULE_STUBS, DESKTOP_OPTS, STUB_TURN_EVENTS } from "./helpers";
 
-test("opens Chat Drawer, inserts @frame via paperclip, and streams one accumulated ACP reply", async () => {
-  const app = await open("../App.tsx", DESKTOP_OPTS);
+test("opens Chat Drawer, attaches a local file via paperclip, and streams one accumulated ACP reply", async () => {
+  const requests: unknown[] = [];
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    modules: {
+      "lane/core": {
+        ...CORE_MODULE_STUBS,
+        "DesignCore.pickOpenFiles": () => ["/tmp/hero-reference.png"],
+        "DesignCore.acpStartTurn": (...args: unknown[]) => {
+          requests.push(args);
+          return CORE_MODULE_STUBS["DesignCore.acpStartTurn"];
+        },
+      },
+    },
+  });
   await app.press("Starter iOS App");
   await app.press("id:frame-header-ios-home");
   await app.waitFor("id:chat-drawer");
+  await app.waitFor("Start on a blank canvas");
+  expect(app.texts()).toContain("Describe a screen, drop a reference, or use @ and $ skills.");
 
-  await app.press("role:button[Attach frame context]");
-  expect(app.value("label:Ask the agent…")).toBe("@frame:ios-home ");
+  await app.press("role:button[Attach file]");
+  await app.waitFor("id:chat-file-chip-0 >> text:hero-reference.png");
 
   await app.press("role:button[Send]");
   await app.waitFor("Hello! How can I help you today?");
+  expect(app.shows("id:chat-file-chip-0")).toBe(false);
+  expect(JSON.stringify(requests[0])).toContain("reference image: /tmp/hero-reference.png");
   const chatTexts = app.texts();
   expect(chatTexts.filter((t) => t.includes("Hello! How can I help you today?")).length).toBe(1);
   expect(chatTexts.some((t) => /^(?:Worked for .+ · |Activity · )1 step/.test(t))).toBe(true);
@@ -34,12 +51,12 @@ test("Chat Drawer history, new chat, minimize, and live model popover", async ()
   await app.waitFor("History");
   await app.waitFor("No history yet");
   await app.press("role:button[New chat] >> nth=0");
-  await app.waitFor("Ask the agent");
+  await app.waitFor("Start on a blank canvas");
   await app.press("role:button[Chat history]");
   await app.waitFor("History");
   expect(app.texts().some((t) => t.startsWith("0 turns ·"))).toBe(true);
   await app.press("role:button[New chat] >> nth=0");
-  await app.waitFor("Ask the agent");
+  await app.waitFor("Start on a blank canvas");
   expect(app.texts()).not.toContain("Collapse chat");
 });
 

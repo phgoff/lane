@@ -189,6 +189,7 @@ export function UiIconButton(props: {
   icon: IconName;
   onPress: () => void;
   tooltip?: string;
+  tooltipPlacement?: "top" | "bottom" | "right";
   accessibilityLabel?: string;
   variant?: ButtonVariant;
   active?: boolean;
@@ -229,7 +230,7 @@ export function UiIconButton(props: {
       onMouseEnter={props.onMouseEnter}
       onMouseLeave={props.onMouseLeave}
       accessibilityLabel={props.accessibilityLabel ?? props.tooltip ?? props.icon}
-      tooltip={toolTooltip(props.tooltip)}
+      tooltip={toolTooltip(props.tooltip, props.tooltipPlacement)}
       class={`size-7 shrink-0 items-center justify-center transition-transform duration-150 active:scale-[0.97] disabled:opacity-40 ${variantClass()} ${props.class ?? ""} rounded-md corner-squircle`}
       classList={
         variant() === "ghost"

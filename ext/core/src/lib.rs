@@ -734,6 +734,60 @@ end run
         Ok(path.strip_suffix('\n').unwrap_or(&path).to_owned())
     }
 
+    /// Opens a native macOS file-open sheet to attach one or more files. Empty when cancelled.
+    pub async fn pick_open_files(prompt: String, default_dir: String) -> Result<Vec<String>, String> {
+        #[cfg(target_os = "macos")]
+        {
+            use std::ffi::{c_char, c_void, CString};
+
+            extern "C" {
+                fn dl_pick_open_files(
+                    prompt_utf8: *const c_char,
+                    default_dir_utf8: *const c_char,
+                    ctx: *mut c_void,
+                    callback: extern "C" fn(*mut c_void, *const u8, usize),
+                );
+            }
+
+            extern "C" fn rx(ctx: *mut c_void, ptr: *const u8, len: usize) {
+                if ctx.is_null() || ptr.is_null() || len == 0 {
+                    return;
+                }
+                // SAFETY: `ctx` points to our local `Vec<u8>` alive for the duration of `dl_pick_open_files`.
+                let out = unsafe { &mut *(ctx as *mut Vec<u8>) };
+                let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+                out.extend_from_slice(bytes);
+            }
+
+            blocking(move || -> Result<Vec<String>, String> {
+                let c_prompt = CString::new(prompt.replace('\0', "")).unwrap_or_default();
+                let c_dir = CString::new(default_dir.replace('\0', "")).unwrap_or_default();
+                let mut raw = Vec::<u8>::new();
+                // SAFETY: C strings and `raw` stay valid until `dl_pick_open_files` returns.
+                unsafe {
+                    dl_pick_open_files(
+                        c_prompt.as_ptr(),
+                        c_dir.as_ptr(),
+                        (&raw mut raw).cast::<c_void>(),
+                        rx,
+                    );
+                }
+                if raw.is_empty() {
+                    return Ok(Vec::new());
+                }
+                serde_json::from_slice::<Vec<String>>(&raw)
+                    .map_err(|err| format!("Parse selected files: {err}"))
+            })
+            .await
+            .map_err(|err| format!("Open file picker failed: {err}"))?
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (prompt, default_dir);
+            Ok(Vec::new())
+        }
+    }
+
     /// Removes a selected DOM element and records a project undo checkpoint.
     pub fn delete_frame_element(
         slug: String,
