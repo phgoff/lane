@@ -682,7 +682,7 @@ function ChatComposerToolbar(props: {
       </View>
 
       <View class="flex-row items-center gap-1.5 flex-1 min-w-0 justify-end">
-        <Button testID="chat-model-trigger" accessibilityLabel="Select agent and model" onPress={props.onToggleModel} class="h-7 max-w-full min-w-0 shrink flex-row items-center gap-1.5 px-1.5 bg-transparent hover:bg-muted rounded-md corner-squircle">
+        <Button testID="chat-model-trigger" accessibilityLabel="Select agent and model" onPress={props.onToggleModel} class="h-7 max-w-full min-w-0 shrink flex-row items-center gap-1.5 px-2 bg-transparent hover:bg-muted rounded-md corner-squircle">
           <HarnessBadgeIcon harness={harnessIconId(activeAcpHarness())} badge={activeHarnessBadge()} compact badgeTestID="chat-model-provider-badge" />
           <View class="min-w-0 shrink flex-row items-center gap-1.5">
             <Text class={`min-w-0 shrink text-foreground ${chatCaption} line-clamp-1`}>{compactModelName()}</Text>
@@ -690,7 +690,6 @@ function ChatComposerToolbar(props: {
               <Text class={`shrink-0 text-muted-foreground/65 ${chatCaption} line-clamp-1`}>{compactEffortLabel() ?? ""}</Text>
             </If>
           </View>
-          <View class="w-3 shrink-0 items-center justify-center"><UiIcon name="ChevronDown" size={11} tone="icon-muted" /></View>
         </Button>
 
         <ChatContextMeter slug={props.slug} onBeforeOpen={props.onOpenContextMeter} />
