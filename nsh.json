@@ -1,0 +1,16 @@
+{
+  "name": "Lane",
+  "id": "dev.lane.app",
+  "version": "1.0.0",
+  "build": 1,
+  "icon": "assets/icon.png",
+  "theme": "./theme.json",
+  "rust": "ext/core",
+  "application": {
+    "quitMode": "lastWindowClosed"
+  },
+  "window": {
+    "minSize": { "width": 1080, "height": 700 },
+    "defaultPosition": "center"
+  }
+}

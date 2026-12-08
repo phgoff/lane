@@ -1,0 +1,28 @@
+---
+title: "Race promotion and project history"
+---
+stateDiagram-v2
+  s0: Candidates prepared
+  s1: Race discarded, original project
+  s2: Candidate work in progress
+  s3: One candidate still working
+  s4: Winner in project
+  s5: Candidates finished
+  s6: Race discarded, winner in project
+  s7: Original project restored
+  [*] --> s0
+  s0 --> s1: Discard the race
+  s0 --> s2: Run the models
+  s0 --> s4: Promote a candidate
+  s2 --> s1: Discard the race
+  s2 --> s3: First candidate finishes
+  s3 --> s1: Discard the race
+  s3 --> s5: All candidates finish
+  s4 --> s6: Discard the race
+  s4 --> s7: Undo promotion
+  s5 --> s1: Discard the race
+  s6 --> s1: Undo promotion
+  s7 --> s4: Redo promotion
+  s7 --> s1: Discard the race
+  s5 --> s4: Promote a candidate
+  s1 --> s6: Redo promotion

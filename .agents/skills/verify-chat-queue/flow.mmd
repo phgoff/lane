@@ -1,0 +1,26 @@
+---
+title: "Sending a follow-up while a turn is running"
+---
+stateDiagram-v2
+  s0: Writing in the running chat
+  s1: Original turn ends
+  s2: Waiting for steering confirmation
+  s3: Follow-up queued
+  s4: Writing in another chat
+  s5: Queued work starts
+  s6: Guidance delivered
+  [*] --> s0
+  s0 --> s1: turn ends
+  s0 --> s2: send follow-up
+  s0 --> s3: send follow-up
+  s0 --> s4: switch chats
+  s2 --> s3: agent defers guidance
+  s2 --> s1: turn ends
+  s2 --> s6: agent accepts guidance
+  s3 --> s5: turn ends
+  s4 --> s0: switch chats
+  s4 --> s1: turn ends
+  s4 --> s3: send follow-up
+  s6 --> s1: turn ends
+  s2 --> s5: turn ends
+  s6 --> s5: turn ends

@@ -1,0 +1,8 @@
+# Design Rules
+
+Read before editing `pages/`, `components/`, `ui/`, or `theme.json`.
+
+- **Colors**: Keep surfaces neutral (`background`, `sidebar`, `card`, `canvas`, `field`, `muted`). Canvas is flat matte (no dot grid). Use `primary` only on primary CTAs (`Send`, `Preview`, `New project`) — never on sliders or active tool/toggle pills. Use `selection-row` + `text-foreground` for active/selected rows and pills; neutral slider tokens (`slider-track`, `slider-fill`, `slider-thumb-border`); `accent` sparingly for focus rings (`focus-within:border-ring`) and active canvas outlines.
+- **Typography**: Sentence case everywhere (no ALL CAPS or eyebrow labels). Pair role size + leading from `theme.json` (`text-(--type-caption-size)/(--type-caption-leading)` for metadata, `text-(--type-control-size)/(--type-control-leading)` for controls/menus/layers, `body` for Settings, `heading` for dialog titles). Use `token("weight-emphasis")` inside reactive scopes for headings, active tabs, and primary actions; regular weight for repeated rows; `tabular-nums` for coordinates, dimensions, zoom, and numbers.
+- **Layout & Chrome**: 3-pane agent-first layout (docked left chat, flat canvas with bottom floating tool/zoom capsules, lightweight right inspector). Frameless artboards by default; shadows only on floating overlays/capsules/popovers — avoid nested bordered cards and decorative icon boxes. Use Tailwind utilities for fixed styles and inline styles only for measured geometry or native-only props.
+- **Motion**: Press `60–80ms` (`active:scale-[0.97]`), snap `120ms`, panels `200ms`, sheets `300ms`, dialogs `450ms`. Animate `opacity`/`transform` only (never layout); respect `reduceMotion()`.

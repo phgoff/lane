@@ -1,0 +1,17 @@
+---
+title: "Native capture timeout and immutable thumbnails"
+---
+stateDiagram-v2
+  s0: Waiting for native capture
+  s1: Pixels ready to cache
+  s2: Worker returned without pixels
+  s3: Thumbnail saved
+  s4: Capture is out of date
+  s5: Native thumbnail returned
+  [*] --> s0
+  s0 --> s1: Native capture returns pixels
+  s0 --> s2: Worker wait expires
+  s1 --> s3: Save pixels under their revision
+  s1 --> s4: Edit the frame
+  s0 --> s4: Native capture returns pixels
+  s3 --> s5: Read the existing native thumbnail

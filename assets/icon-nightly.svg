@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- Apple macOS HIG continuous-curvature squircle (824x824 centered at 100,100) -->
+    <path id="squircle" d="
+      M 512,100
+      C 700,100 794,100 859,165
+      C 924,230 924,324 924,512
+      C 924,700 924,794 859,859
+      C 794,924 700,924 512,924
+      C 324,924 230,924 165,859
+      C 100,794 100,700 100,512
+      C 100,324 100,230 165,165
+      C 230,100 324,100 512,100 Z
+    "/>
+
+    <!-- Subtle macOS Dock drop shadow -->
+    <filter id="dockShadow" x="-15%" y="-12%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#020612" flood-opacity="0.34"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#020612" flood-opacity="0.22"/>
+    </filter>
+
+    <!-- Clean, ring-free flat matte midnight navy background (zero 8-bit banding) -->
+    <!-- Subtle luminous lift directly behind bird, wide feather so no ring appears -->
+    <filter id="birdGlow" filterUnits="userSpaceOnUse" x="100" y="100" width="824" height="824">
+      <feDropShadow dx="0" dy="10" stdDeviation="18" flood-color="#040814" flood-opacity="0.45"/>
+    </filter>
+    <clipPath id="squircleClip"><use href="#squircle"/></clipPath>
+
+    <!-- Subtle glass rim highlight -->
+    <linearGradient id="rimLight" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.22"/>
+      <stop offset="22%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="85%" stop-color="#FFFFFF" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.30"/>
+    </linearGradient>
+
+    <!-- Frosted Pearl & Iridescent Sky-Lavender facets (4.9 palette) -->
+    <linearGradient id="nBackWing" x1="222" y1="332" x2="478" y2="518" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#BAE6FD"/>
+      <stop offset="55%" stop-color="#A5C8FF"/>
+      <stop offset="100%" stop-color="#A5B4FC"/>
+    </linearGradient>
+
+    <linearGradient id="nFrontWing" x1="298" y1="236" x2="544" y2="518" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F8FAFF"/>
+      <stop offset="55%" stop-color="#DBEAFE"/>
+      <stop offset="100%" stop-color="#C7D2FE"/>
+    </linearGradient>
+
+    <linearGradient id="nHeroBody" x1="478" y1="300" x2="714" y2="562" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="52%" stop-color="#EEF2FF"/>
+      <stop offset="100%" stop-color="#DDD6FE"/>
+    </linearGradient>
+
+    <linearGradient id="nHead" x1="622" y1="368" x2="776" y2="562" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0E7FF"/>
+      <stop offset="55%" stop-color="#C7D2FE"/>
+      <stop offset="100%" stop-color="#A5B4FC"/>
+    </linearGradient>
+
+    <linearGradient id="nBelly" x1="478" y1="518" x2="714" y2="692" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C7D2FE"/>
+      <stop offset="55%" stop-color="#DBEAFE"/>
+      <stop offset="100%" stop-color="#E0E7FF"/>
+    </linearGradient>
+
+    <linearGradient id="nTail" x1="478" y1="518" x2="382" y2="796" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C4B5FD"/>
+      <stop offset="48%" stop-color="#E0E7FF"/>
+      <stop offset="100%" stop-color="#F8FAFF"/>
+    </linearGradient>
+
+    <linearGradient id="nBeak" x1="755" y1="368" x2="848" y2="434" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#DBEAFE"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle Base (pure matte midnight navy, zero banding/rings) -->
+  <use href="#squircle" fill="#0F172A" filter="url(#dockShadow)"/>
+  <use href="#squircle" fill="none" stroke="url(#rimLight)" stroke-width="3"/>
+
+  <!-- Origami Bird (identical 7 facets to Main icon, frosted pearl-lavender Nightly finish) -->
+  <g clip-path="url(#squircleClip)">
+    <g transform="translate(-16, 4)" filter="url(#birdGlow)" stroke-linejoin="round">
+      <!-- 1. Back Wing (tucked cleanly under Front Wing to prevent AA seam) -->
+      <polygon points="222,332 396,332 490,518" fill="url(#nBackWing)"/>
+      <!-- 2. Front Wing (tucked cleanly under Hero Center Body to prevent AA seam) -->
+      <polygon points="298,236 544,300 494,524 478,518" fill="url(#nFrontWing)"/>
+      <!-- 3. Lower Belly (tucked cleanly under Hero Center Body & Tail to prevent AA seam) -->
+      <polygon points="478,510 714,562 486,696 462,670" fill="url(#nBelly)"/>
+      <!-- 4. Head & Neck (tucked cleanly under Hero Center Body to prevent AA seam) -->
+      <polygon points="580,430 776,368 714,562 640,510" fill="url(#nHead)"/>
+      <!-- 5. Hero Center Body -->
+      <polygon points="544,300 714,562 478,518" fill="url(#nHeroBody)"/>
+      <!-- 6. Tail -->
+      <polygon points="478,518 494,716 382,796" fill="url(#nTail)"/>
+      <!-- 7. Beak -->
+      <polygon points="776,368 848,434 753,434" fill="url(#nBeak)"/>
+    </g>
+  </g>
+</svg>

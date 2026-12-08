@@ -1,0 +1,15 @@
+---
+title: "Move an artboard past the canvas boundary"
+---
+stateDiagram-v2
+  s0: Canvas
+  s1: Pointer down
+  s2: Dragging another canvas target
+  s3: Dragging an artboard
+  [*] --> s0
+  s0 --> s1: press
+  s1 --> s0: release or leave
+  s1 --> s2: move past the drag threshold
+  s1 --> s3: move past the drag threshold
+  s2 --> s0: finish drag
+  s3 --> s0: finish drag

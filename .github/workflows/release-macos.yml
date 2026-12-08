@@ -1,0 +1,78 @@
+name: Release macOS
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package-macos:
+    name: Package Lane (macOS arm64)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ext/core -> target
+          shared-key: macos-release-rust
+
+      - uses: actions/cache@v4
+        id: nsh-cache
+        with:
+          path: |
+            ~/.nsh
+            ~/.local/bin/nsh
+          key: nsh-cli-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.toml') }}
+
+      - name: Install nsh CLI
+        if: steps.nsh-cache.outputs.cache-hit != 'true'
+        run: curl -fsSL https://nsh.dev/install.sh | sh
+
+      - name: Add nsh to PATH
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Run full verification gate
+        run: sh scripts/verify.sh
+
+      - name: Package Lane.app
+        run: |
+          nsh package --target macos
+          mkdir -p dist
+          ditto -c -k --sequesterRsrc --keepParent ".nsh/out/Lane.app" "dist/Lane-macos-arm64.zip"
+          shasum -a 256 "dist/Lane-macos-arm64.zip" > "dist/Lane-macos-arm64.zip.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lane-macos-arm64
+          path: dist/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --generate-notes --title "Lane $TAG"
+          fi

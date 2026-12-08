@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- Apple macOS HIG continuous-curvature squircle (824x824 centered at 100,100) -->
+    <path id="squircle" d="
+      M 512,100
+      C 700,100 794,100 859,165
+      C 924,230 924,324 924,512
+      C 924,700 924,794 859,859
+      C 794,924 700,924 512,924
+      C 324,924 230,924 165,859
+      C 100,794 100,700 100,512
+      C 100,324 100,230 165,165
+      C 230,100 324,100 512,100 Z
+    "/>
+
+    <!-- Subtle macOS Dock drop shadow -->
+    <filter id="dockShadow" x="-15%" y="-12%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#0A1938" flood-opacity="0.22"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0A1938" flood-opacity="0.12"/>
+    </filter>
+
+    <!-- Subtle bird lift shadow on cobalt -->
+    <filter id="birdShadow" filterUnits="userSpaceOnUse" x="100" y="100" width="824" height="824">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#0F2D75" flood-opacity="0.20"/>
+    </filter>
+    <clipPath id="squircleClip"><use href="#squircle"/></clipPath>
+
+    <!-- Satin Cobalt background gradient -->
+    <linearGradient id="bgCobalt" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3578F6"/>
+      <stop offset="55%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#1D55D6"/>
+    </linearGradient>
+
+    <!-- Subtle inner top highlight -->
+    <linearGradient id="rimLight" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="18%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="85%" stop-color="#000000" stop-opacity="0.0"/>
+      <stop offset="100%" stop-color="#091C4A" stop-opacity="0.18"/>
+    </linearGradient>
+
+    <!-- Facet gradients (crisp white & ice-blue) -->
+    <linearGradient id="fBackWing" x1="210" y1="320" x2="480" y2="515" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#CBE4FF"/>
+      <stop offset="100%" stop-color="#A8CEFF"/>
+    </linearGradient>
+
+    <linearGradient id="fFrontWing" x1="295" y1="230" x2="545" y2="515" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EEF6FF"/>
+      <stop offset="100%" stop-color="#CEE4FF"/>
+    </linearGradient>
+
+    <linearGradient id="fHeroBody" x1="475" y1="295" x2="720" y2="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F6FAFF"/>
+    </linearGradient>
+
+    <linearGradient id="fHead" x1="620" y1="360" x2="780" y2="560" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#CCE3FF"/>
+      <stop offset="100%" stop-color="#B0D2FF"/>
+    </linearGradient>
+
+    <linearGradient id="fBelly" x1="475" y1="515" x2="718" y2="690" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#B9D8FF"/>
+      <stop offset="100%" stop-color="#D4E8FF"/>
+    </linearGradient>
+
+    <linearGradient id="fTail" x1="475" y1="515" x2="380" y2="795" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F2F7FF"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle Base -->
+  <use href="#squircle" fill="url(#bgCobalt)" filter="url(#dockShadow)"/>
+  <use href="#squircle" fill="none" stroke="url(#rimLight)" stroke-width="3"/>
+
+  <!-- Origami Bird (7 crisp geometric facets, optically centered) -->
+  <g clip-path="url(#squircleClip)">
+    <g transform="translate(-16, 4)" filter="url(#birdShadow)" stroke-linejoin="round">
+      <!-- 1. Back Wing (tucked cleanly under Front Wing to prevent AA seam) -->
+      <polygon points="222,332 396,332 490,518" fill="url(#fBackWing)"/>
+      <!-- 2. Front Wing (tucked cleanly under Hero Center Body to prevent AA seam) -->
+      <polygon points="298,236 544,300 494,524 478,518" fill="url(#fFrontWing)"/>
+      <!-- 3. Lower Belly (tucked cleanly under Hero Center Body & Tail to prevent AA seam) -->
+      <polygon points="478,510 714,562 486,696 462,670" fill="url(#fBelly)"/>
+      <!-- 4. Head & Neck (tucked cleanly under Hero Center Body to prevent AA seam) -->
+      <polygon points="580,430 776,368 714,562 640,510" fill="url(#fHead)"/>
+      <!-- 5. Hero Center Body -->
+      <polygon points="544,300 714,562 478,518" fill="url(#fHeroBody)"/>
+      <!-- 6. Tail -->
+      <polygon points="478,518 494,716 382,796" fill="url(#fTail)"/>
+      <!-- 7. Beak -->
+      <polygon points="776,368 848,434 753,434" fill="#FFFFFF"/>
+    </g>
+  </g>
+</svg>

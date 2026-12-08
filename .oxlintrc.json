@@ -1,0 +1,43 @@
+{
+  "plugins": ["typescript", "unicorn", "oxc"],
+  "ignorePatterns": [
+    ".nsh/**",
+    "ext/core/target/**",
+    "ui/hugeicons-data.ts",
+    ".agents/**"
+  ],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/switch-exhaustiveness-check": [
+      "error",
+      {
+        "allowDefaultCaseForExhaustiveSwitch": true,
+        "considerDefaultExhaustiveForUnions": false
+      }
+    ],
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-unsafe-type-assertion": "error",
+    "complexity": ["error", { "max": 20 }],
+    "max-depth": ["error", 4],
+    "no-nested-ternary": "error",
+    "unicorn/no-nested-ternary": "error",
+    "eqeqeq": "error",
+    "no-debugger": "error",
+    "no-var": "error",
+    "prefer-const": "error"
+  },
+  "overrides": [
+    {
+      "files": ["ext/core/src/*.js"],
+      "rules": {
+        "no-var": "off",
+        "prefer-const": "off",
+        "no-unused-vars": "off"
+      }
+    }
+  ]
+}

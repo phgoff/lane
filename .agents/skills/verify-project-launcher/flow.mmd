@@ -1,0 +1,24 @@
+---
+title: "Create or duplicate a project"
+---
+stateDiagram-v2
+  s0: Project list
+  s1: Copy in project list
+  s2: Duplicate error
+  s3: Name the project
+  s4: Create error
+  s5: New workspace
+  [*] --> s0
+  s0 --> s1: duplicate a project
+  s0 --> s2: disk write fails
+  s0 --> s3: choose New project
+  s1 --> s2: disk write fails
+  s1 --> s3: choose New project
+  s2 --> s1: duplicate a project
+  s2 --> s3: choose New project
+  s3 --> s0: return to projects
+  s3 --> s4: disk write fails
+  s3 --> s5: save the project
+  s4 --> s0: return to projects
+  s4 --> s5: save the project
+  s5 --> s0: return to projects

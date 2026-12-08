@@ -1,0 +1,465 @@
+import {
+  batch, cleanup as onCleanup, colorScheme, computed, effect, Image, signal, Text, token,
+  View, WebView, type PixelSize, type Point, type WebViewRef,
+} from "nsh";
+import {
+  canvasSelectionRevision, copiedFramePresentations, deletePickedElement, framePreviewUrl,
+  handleWebViewBridgeMessage, hasSelectedLayer, isDeviceChromeEnabled,
+  liveAgentTargetsForFrame, localFrameHtml, raceCandidatePreviewUrl, setActiveCommentId,
+  setActiveFrameId, setPendingCommentPin, squadPlayerForFrame,
+} from "../store";
+import type { AgentCanvasPhase } from "../store/agent";
+import { frameThumbnailUrl, latestFrameThumbnailUrl, scheduleFrameSnapshotCapture, snapshotRevisionForPreview } from "../store/index";
+import { raceThumbnailUrl, scheduleRaceSnapshotCapture } from "../store/snapshots";
+import type { CanvasReference, DesignFrame } from "../types";
+import { UiIcon } from "../ui";
+import { chromeOffsets } from "../ui/device-catalog";
+import { AgentCanvasCursor } from "./AgentCanvasCursor";
+import { CommentPinList, type NumberedComment } from "./CanvasCommentLayer";
+import { CanvasFrameTiles } from "./CanvasFrameTiles";
+import type { CanvasPointerController, RectBox } from "./canvas-pointer";
+import { RACE_CANDIDATE_GAP, type CanvasRaceLayout, type CanvasVectorStage } from "./canvas-vector-stage";
+import { DeviceChromeShell } from "./DeviceChromeShell";
+import { trackFramePaint } from "./frame-paint";
+import { syncFrameWebViewConfig, type WorkspaceCamera } from "./workspace-camera";
+
+const CTRL = "text-(--type-control-size)/(--type-control-leading)";
+const CAP = "text-(--type-caption-size)/(--type-caption-leading)";
+const CORNER_POSITIONS = [
+  "-left-[3.5px] -top-[3.5px]", "-right-[3.5px] -top-[3.5px]",
+  "-left-[3.5px] -bottom-[3.5px]", "-right-[3.5px] -bottom-[3.5px]",
+] as const;
+
+const STATUS_LABELS: Record<DesignFrame["status"], string> = { approved: "Approved", rejected: "Rejected", draft: "Draft" };
+const statusLabel = (s: DesignFrame["status"]) => STATUS_LABELS[s] ?? "Draft";
+const sameSize = (a: Pick<DesignFrame, "width" | "height">, b: Pick<DesignFrame, "width" | "height">) => a.width === b.width && a.height === b.height;
+const latestOrRevThumb = (slug: string, f: DesignFrame, rev: string | null, theme: string, tier: "hi" | "lo") =>
+  (rev ? frameThumbnailUrl(slug, f, rev, theme, tier) : null) ?? latestFrameThumbnailUrl(slug, f, theme, tier);
+
+function resolveFrameThumb(
+  slug: string,
+  frame: DesignFrame,
+  rev: string | null,
+  theme: string,
+  byId: Map<string, DesignFrame>,
+  tier: "hi" | "lo",
+) {
+  const copy = copiedFramePresentations.get(frame);
+  const m = /^(.*)-copy(?:-\d+)?$/.exec(frame.id);
+  const persisted = m?.[1] ? (byId.get(m[1]) ?? null) : null;
+  const persistedClone = Boolean(persisted);
+  if (copy?.sourceRevision && rev === copy.revision && sameSize(frame, copy.source)) {
+    const thumb = frameThumbnailUrl(slug, copy.source, copy.sourceRevision, theme, tier);
+    if (thumb) return { url: thumb, persistedClone };
+  }
+  const own = rev ? frameThumbnailUrl(slug, frame, rev, theme, tier) : latestFrameThumbnailUrl(slug, frame, theme, tier);
+  if (own) return { url: own, persistedClone };
+  const src = copy?.source ?? persisted;
+  const stale = Boolean(copy && (!copy.sourceRevision || (copy.revision !== null && rev !== copy.revision)));
+  if (!src || !sameSize(frame, src) || stale) return { url: null, persistedClone };
+  const p = framePreviewUrl(slug, src.file);
+  return { url: latestOrRevThumb(slug, src, p ? snapshotRevisionForPreview(p) : null, theme, tier), persistedClone };
+}
+
+function isUnpresentedCopy(frame: DesignFrame): boolean {
+  const copy = copiedFramePresentations.get(frame);
+  return Boolean(copy && !copy.presented());
+}
+
+function artboardSurfaceBg(
+  transparent: boolean,
+  background: string | null | undefined,
+  ready: boolean,
+  thumbUrl: string | null,
+): string | undefined {
+  if (transparent) return "transparent";
+  return background ?? (!ready && thumbUrl ? token("canvas") : undefined);
+}
+
+function shouldRenderAgentCursor(
+  slug: string,
+  frameId: string,
+  isWorking: boolean,
+  allowSingleCursor: boolean | undefined,
+): boolean {
+  if (!isWorking && liveAgentTargetsForFrame(slug, frameId).length === 0) return false;
+  return Boolean(squadPlayerForFrame(slug, frameId)) || (allowSingleCursor ?? true);
+}
+
+export function CanvasFrameArtboard(props: {
+  slug: string; frame: DesignFrame; camera: WorkspaceCamera; pointer: CanvasPointerController; stage: CanvasVectorStage;
+  foreground: () => boolean; isRustSource: () => boolean; sampleWebViewAvailable: () => boolean; metalBackdrop?: () => boolean;
+  currentTool: () => string; activePageId: () => string; activeFrameId: () => string | null;
+  isTurnBusy: () => boolean; isSelected: () => boolean; isWorking: () => boolean;
+  allowSingleCursor?: () => boolean;
+  activeAgentLabel: () => string; agentActivity: () => { phase?: AgentCanvasPhase; action?: string } | null;
+  framesById: () => Map<string, DesignFrame>; comments: () => ReadonlyArray<NumberedComment>;
+  webViewRefs: Record<string, WebViewRef | undefined>; liveElementDeletes: Map<string, (selector: string) => void>;
+  frameWebViewConfig: () => { allowScroll: boolean; pick: boolean; theme: string };
+  onSendLayerPick: (frameId: string) => void; onDeleteElement: (id: string, selector: string, selectors?: string[]) => void;
+  onDeleteFrame: () => void; onContextMenu: (frame: DesignFrame, pos: Point) => void;
+  onUndo?: () => void; onRedo?: () => void; onDuplicate?: () => void; onInlineEditEnd?: () => void;
+}) {
+  const dragged = computed(() => props.pointer.draggedFrameIdSet().has(props.frame.id));
+  const liveUrl = computed<string | null>((prev) => (props.isRustSource() ? framePreviewUrl(props.slug, props.frame.file, prev) : null));
+  const hasSample = () => !props.isRustSource() && props.sampleWebViewAvailable();
+  const sampleHtml = computed(() => (hasSample() ? localFrameHtml(props.slug, props.frame, colorScheme()) : undefined));
+  const mountWebView = computed(() => (Boolean(liveUrl()) || hasSample()) && props.stage.shouldMountLiveWebView(props.frame));
+  const rev = computed(() => { const u = liveUrl(); return u ? snapshotRevisionForPreview(u) : null; });
+  const thumbTier = () => (props.metalBackdrop?.() && props.frame.height > 1600 ? "lo" as const : "hi" as const);
+  const thumbInfo = computed(() => resolveFrameThumb(props.slug, props.frame, rev(), colorScheme(), props.framesById(), thumbTier()));
+  const thumbUrl = () => thumbInfo().url;
+  const copy = () => copiedFramePresentations.get(props.frame);
+
+  effect(() => { const r = rev(); if (thumbInfo().persistedClone && r && !thumbUrl()) scheduleFrameSnapshotCapture(props.slug, props.frame.id, r, colorScheme()); });
+
+  const paint = trackFramePaint();
+  const adopted = signal<{ url: string; source: string } | null>(null);
+  const decoded = signal<string | null>(null);
+  const webViewSrc = () => { const e = adopted(); return e?.url === liveUrl() ? e.source : liveUrl(); };
+  const ready = () => !(liveUrl() || sampleHtml()) || paint.painted() === (liveUrl() ?? sampleHtml());
+  const offsets = () => chromeOffsets(props.frame, isDeviceChromeEnabled());
+  const metalCoversFrame = () => Boolean(props.metalBackdrop?.()) && !dragged() && !isUnpresentedCopy(props.frame);
+  const transparentSurface = () => metalCoversFrame() && !(mountWebView() && ready());
+  let applyingDelete = false;
+
+  effect(() => {
+    const c = copy();
+    if (c && !c.presented() && (!mountWebView() || ready() || (thumbUrl() !== null && decoded() === thumbUrl()))) c.presented.set(true);
+  });
+
+  return (
+    <View
+      style={{
+        position: "absolute", left: props.camera.docToWorldX(props.frame.x), top: props.camera.docToWorldY(props.frame.y),
+        zIndex: props.isWorking() ? 30 : undefined,
+        ...(isUnpresentedCopy(props.frame) ? { width: 0, height: 0, overflow: "hidden" } : {}),
+        transform: dragged() ? [{ translateX: props.pointer.dragDxAnim }, { translateY: props.pointer.dragDyAnim }] : undefined,
+      }}
+    >
+      <DeviceChromeShell
+        frame={props.frame}
+        chromeOn={isDeviceChromeEnabled()}
+        isSelected={props.isSelected()}
+        transparentSurface={transparentSurface()}
+      >
+        <View
+          class="overflow-hidden relative"
+          classList={{ "bg-card": !transparentSurface() }}
+          style={{
+            width: props.frame.width,
+            height: props.frame.height,
+            backgroundColor: artboardSurfaceBg(transparentSurface(), props.frame.background, ready(), thumbUrl()),
+          }}
+        >
+          <If
+            when={mountWebView()}
+            else={
+              <View
+                role="button" accessibilityLabel={props.frame.title}
+                onWheel={props.camera.onViewportWheel} onPinch={props.camera.onViewportPinch}
+                onPress={() => { if (!props.pointer.wasRecentDrag(100) && !props.pointer.wasRecentAdditivePress(240)) setActiveFrameId(props.frame.id); }}
+                onPressDown={(e) => props.pointer.startFrameSurfacePressDown(props.frame, e.pagePosition, e.position, e.modifiers)}
+                onContextMenu={(e) => props.onContextMenu(props.frame, e.pagePosition)}
+                class="flex-1 justify-between p-6" classList={{ "bg-card": !thumbUrl() && !transparentSurface() }}
+              >
+                <If when={!thumbUrl()}>
+                  <View class="gap-1">
+                    <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}>{props.frame.title}</Text>
+                    <Text class={`text-muted-foreground ${CAP} line-clamp-1`}>{props.frame.file}</Text>
+                  </View>
+                  <View class="flex-row items-center justify-between">
+                    <Text class={`text-muted-foreground ${CAP}`}>{props.frame.profile}</Text>
+                    <Text class={CTRL} classList={{ "text-live": props.frame.status === "approved", "text-destructive": props.frame.status === "rejected", "text-muted-foreground": props.frame.status === "draft" }}>
+                      {statusLabel(props.frame.status)}
+                    </Text>
+                  </View>
+                </If>
+              </View>
+            }
+          >
+            {() => {
+              const fid = props.frame.id;
+              let savedEditRev: string | null = null;
+              props.liveElementDeletes.set(fid, (selector) => {
+                if (applyingDelete) return;
+                const ref = props.webViewRefs[fid], prev = liveUrl(), r = savedEditRev ?? rev(), src = webViewSrc();
+                if (!ref || !prev || !r || !src || !ready()) { deletePickedElement(props.slug, fid, selector); return; }
+                deletePickedElement(props.slug, fid, selector, {
+                  revision: r,
+                  didCommit: (nextRev) => {
+                    savedEditRev = null;
+                    const next = new URL(prev); next.searchParams.set("v", nextRev); next.searchParams.set("theme", colorScheme());
+                    const edit = { url: next.href, source: src };
+                    applyingDelete = true; adopted.set(edit); paint.present(next.href);
+                    const reload = () => { if (adopted() === edit) batch(() => { paint.reset(); adopted.set(null); }); };
+                    void ref.evaluate(`window.__laneRemoveSavedElement(${JSON.stringify(selector)}, ${JSON.stringify(prev)}, ${JSON.stringify(next.href)})`, { timeout: 1000 })
+                      .then(({ value }) => { if (value !== true) reload(); }, reload).finally(() => { applyingDelete = false; });
+                  },
+                });
+              });
+              onCleanup(() => { props.liveElementDeletes.delete(fid); delete props.webViewRefs[fid]; adopted.set(null); paint.reset(); });
+              effect(() => { const r = rev(); if (r && ready()) scheduleFrameSnapshotCapture(props.slug, fid, r, colorScheme()); });
+              return (
+                <View testID={`frame-view-visible-${fid}`} class="flex-1">
+                  <WebView
+                    testID={`frame-webview-${fid}`} ref={(r) => { props.webViewRefs[fid] = r; }}
+                    src={webViewSrc() ?? undefined} html={sampleHtml()} allowNavigation={["127.0.0.1", "localhost"]}
+                    scrollable={props.currentTool() === "play"}
+                    onLoad={(e) => {
+                      if (adopted()?.url !== e.url) { savedEditRev = null; adopted.set(null); }
+                      const ref = props.webViewRefs[fid];
+                      syncFrameWebViewConfig(ref, props.frameWebViewConfig());
+                      props.stage.unlock120Hz();
+                      ref?.injectJavaScript(`window.__laneClearSelection?.(${canvasSelectionRevision()});`);
+                      props.onSendLayerPick(fid);
+                      props.pointer.flushPendingMarquee(fid);
+                      void paint.didLoad(ref, liveUrl(), e.url, sampleHtml()).then(() => {
+                        if (props.stage.shouldPauseWebViewNow(fid)) ref?.injectJavaScript("window.__laneSetCanvasPaused?.(true);");
+                      });
+                    }}
+                    onError={() => { if (!thumbUrl() || decoded() !== thumbUrl()) paint.present(liveUrl() ?? sampleHtml() ?? null); }}
+                    onMessage={(e: { data?: string }) => {
+                      if (typeof e?.data !== "string") return;
+                      if (props.foreground() && props.camera.handleFrameInput(e.data, () => ({ x: props.camera.docToWorldX(props.frame.x) + offsets().padLeft, y: props.camera.docToWorldY(props.frame.y) + offsets().padTop }))) return;
+                      const cb = {
+                        kind: "canvas" as const,
+                        deleteElement: props.onDeleteElement,
+                        deleteFrame: props.onDeleteFrame,
+                        didSaveEdit: (r: string) => { savedEditRev = r; },
+                        onUndo: props.onUndo,
+                        onRedo: props.onRedo,
+                        onDuplicate: props.onDuplicate,
+                        onInlineEditEnd: props.onInlineEditEnd,
+                      };
+                      if (!props.stage.deferLayersIfGesturing(fid, e.data, cb)) handleWebViewBridgeMessage(props.slug, e.data, fid, cb);
+                    }}
+                    class="flex-1 opacity-100"
+                  />
+                </View>
+              );
+            }}
+          </If>
+
+          <If when={!metalCoversFrame() || (mountWebView() && !ready())}>
+            <CanvasFrameTiles
+              slug={props.slug} testIDPrefix={`frame-thumbnail-${props.frame.id}`}
+              baseUrl={() => (mountWebView() && ready() && !props.stage.isStageCoveringFrame(props.frame.id) ? null : thumbUrl())} active={props.foreground}
+              suppressTiles={() => Boolean(props.metalBackdrop?.()) || (mountWebView() && ready() && !props.stage.isStageCoveringFrame(props.frame.id))}
+              frameX={() => props.frame.x} frameY={() => props.frame.y} width={() => props.frame.width} height={() => props.frame.height}
+              camera={props.camera.liveTileCamera} onBaseLoad={(url) => decoded.set(url)}
+            />
+          </If>
+
+          <If when={mountWebView() && props.currentTool() === "select"}>
+            <View
+              testID={`frame-pick-overlay-${props.frame.id}`}
+              accessibilityLabel={liveUrl() ? `Pick element in ${props.frame.title}` : `Select ${props.frame.title}`}
+              class="absolute cursor-default inset-0" style={{ zIndex: 5 }}
+              onWheel={props.camera.onViewportWheel} onPinch={props.camera.onViewportPinch} onPress={() => {}}
+              onMouseMove={(e) => props.pointer.onFramePickMove(props.frame, e.pagePosition, e.position, Boolean(e.modifiers?.alt))}
+              onMouseUp={() => { props.pointer.onUp({ triggerClick: true }); }}
+              onMouseLeave={() => props.pointer.onFramePickLeave(props.frame.id)}
+              onPressDown={(e) => props.pointer.startFramePickPressDown(props.frame, e.pagePosition, e.position, e.modifiers)}
+            />
+          </If>
+
+          <If when={props.currentTool() === "comment"}>
+            <View
+              testID={`frame-comment-target-${props.frame.id}`} accessibilityLabel={`Drop comment pin on ${props.frame.title}`}
+              class="absolute cursor-crosshair inset-0" style={{ zIndex: 6 }}
+              onPressDown={(e) => {
+                setActiveFrameId(props.frame.id); setActiveCommentId(null);
+                setPendingCommentPin({
+                  frameId: props.frame.id, pageId: props.activePageId(),
+                  x: Math.round(Math.max(0, Math.min(1, e.position.x / Math.max(1, props.frame.width))) * 10000) / 10000,
+                  y: Math.round(Math.max(0, Math.min(1, e.position.y / Math.max(1, props.frame.height))) * 10000) / 10000,
+                });
+              }}
+            />
+          </If>
+          <CommentPinList pins={props.comments()} camera={props.camera} frame={props.frame} />
+        </View>
+      </DeviceChromeShell>
+
+      <If when={shouldRenderAgentCursor(props.slug, props.frame.id, props.isWorking(), props.allowSingleCursor?.())}>
+        {() => {
+          const p = () => squadPlayerForFrame(props.slug, props.frame.id);
+          return (
+            <AgentCanvasCursor
+              active={props.isWorking()} width={props.frame.width + offsets().padLeft + offsets().padRight}
+              height={props.frame.height + offsets().padTop + offsets().padBottom} offsetX={offsets().padLeft} offsetY={offsets().padTop}
+              agentKey={p()?.id ?? "primary-agent"}
+              label={p()?.label ?? props.activeAgentLabel()} color={p()?.color}
+              phase={p()?.phase ?? props.agentActivity()?.phase} action={p()?.action ?? props.agentActivity()?.action}
+              targets={liveAgentTargetsForFrame(props.slug, props.frame.id)} invZoomAnim={props.camera.invZoomAnim}
+              borderRadius={isDeviceChromeEnabled() ? offsets().outerRadius : (props.frame.borderRadius ?? 2)}
+            />
+          );
+        }}
+      </If>
+
+      <If when={props.isSelected() && !props.isWorking()}>
+        <View
+          testID={`frame-selection-ring-${props.frame.id}`}
+          class="border-[1.5px] border-accent absolute -top-px -right-px -bottom-px -left-px corner-squircle pointer-events-none"
+          style={{ borderRadius: (isDeviceChromeEnabled() ? offsets().outerRadius : (props.frame.borderRadius ?? 2)) + 1 }}
+        >
+          <If when={!props.isTurnBusy() && !isDeviceChromeEnabled() && !hasSelectedLayer(props.frame.id)}>
+            {CORNER_POSITIONS.map((pos, idx) => (
+              <View
+                testID={idx === 0 ? `frame-corner-handle-${props.frame.id}` : undefined}
+                style={{ transform: [{ scale: props.camera.invZoomAnim }] }}
+                class={`border-[1.5px] border-accent bg-card absolute size-[7px] rounded-[1.5px] origin-center ${pos}`}
+              />
+            ))}
+          </If>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+export function CanvasRaceSectionArtboards(props: {
+  slug: string; layout: CanvasRaceLayout; camera: WorkspaceCamera; pointer: CanvasPointerController;
+  stage: CanvasVectorStage; foreground: () => boolean; isRustSource: () => boolean; metalBackdrop?: () => boolean;
+}) {
+  const dragged = () => { const v = props.pointer.visual(); return v.kind === "race-drag" && v.raceId === props.layout.race.raceId; };
+  const tf = () => (dragged() ? [{ translateX: props.pointer.dragDxAnim }, { translateY: props.pointer.dragDyAnim }] : undefined);
+
+  return (
+    <>
+      <View
+        testID={`canvas-race-section-${props.layout.race.raceId}`}
+        onWheel={props.camera.onViewportWheel} onPinch={props.camera.onViewportPinch}
+        onPressDown={(e) => props.pointer.startBackdropMarquee(e.pagePosition)}
+        class="absolute rounded-xl border border-hairline"
+        classList={{ "bg-field/45": !props.metalBackdrop?.() }}
+        style={{
+          left: props.camera.docToWorldX(props.layout.sectionX), top: props.camera.docToWorldY(props.layout.sectionY),
+          width: props.layout.sectionW, height: props.layout.sectionH, cursor: dragged() ? "grabbing" : "default", transform: tf(),
+        }}
+      />
+      <Each of={props.layout.race.candidates} key={(c) => `${props.layout.race.raceId}:${c.candidateId}`}>
+        {(cand, idx) => {
+          const cx = () => props.layout.startX + idx() * (props.layout.candW + RACE_CANDIDATE_GAP);
+          const key = () => `${props.layout.race.raceId}:${cand().candidateId}`;
+          const thumbTier = () => (props.metalBackdrop?.() && props.layout.candH > 1600 ? "lo" as const : "hi" as const);
+          const thumb = computed(() => props.isRustSource() ? raceThumbnailUrl(props.slug, props.layout.race.raceId, cand().candidateId, colorScheme(), props.layout.candW, props.layout.candH, thumbTier()) : null);
+          const loaded = signal<string | null>(null);
+          const url = computed<string | null>((prev) =>
+            props.isRustSource() && props.stage.liveRaceCandidateKeys().has(key())
+              ? raceCandidatePreviewUrl(props.slug, props.layout.race.raceId, cand().candidateId, props.layout.candFile, prev, `${cand().status}:${cand().summary}`)
+              : null,
+          );
+          effect(() => { if (!url()) loaded.set(null); });
+          const metalCoversCand = () =>
+            Boolean(props.metalBackdrop?.()) && !dragged() && props.layout.race.status !== "running" && cand().status !== "running";
+          const candReady = () => Boolean(url()) && loaded() === url();
+          const transparentCand = () => metalCoversCand() && !candReady();
+          return (
+            <View testID={`canvas-race-frame-${cand().candidateId}`} class="absolute" style={{ left: props.camera.docToWorldX(cx()), top: props.camera.docToWorldY(props.layout.rowY), width: props.layout.candW, transform: tf() }}>
+              <View class="relative overflow-hidden" classList={{ "bg-card": !transparentCand() }} style={{ width: props.layout.candW, height: props.layout.candH }}>
+                <If
+                  when={url()}
+                  else={
+                    <View
+                      role="button" accessibilityLabel={`${cand().label} preview`}
+                      onWheel={props.camera.onViewportWheel} onPinch={props.camera.onViewportPinch}
+                      onPress={() => props.stage.focusedRaceCandidateKey.set(key())}
+                      class="flex-1 items-center justify-center p-6 gap-2"
+                      classList={{ "bg-card": !thumb() && !transparentCand() }}
+                    >
+                      <If when={!thumb()}>
+                        <Text class={`text-foreground ${CTRL} font-medium`}>{cand().label}</Text>
+                        <Text class={`text-muted-foreground ${CAP}`}>{cand().status === "completed" ? "Preparing snapshot…" : cand().status}</Text>
+                      </If>
+                    </View>
+                  }
+                >
+                  {(u) => (
+                    <>
+                      <WebView
+                        testID={`frame-webview-race-${props.layout.race.raceId}-${cand().candidateId}`}
+                        src={u() || undefined} allowNavigation={["127.0.0.1", "localhost"]} scrollable={false}
+                        onLoad={() => {
+                          loaded.set(u() ?? null); props.stage.unlock120Hz();
+                          if (props.layout.race.status !== "running" && cand().status !== "running") {
+                            scheduleRaceSnapshotCapture(props.slug, props.layout.race.raceId, cand().candidateId, props.layout.candFile, colorScheme(), props.layout.candW, props.layout.candH);
+                          }
+                        }}
+                        onMessage={(e: { data?: string }) => {
+                          if (typeof e?.data === "string") props.camera.handleFrameInput(e.data, () => ({ x: props.camera.docToWorldX(cx()), y: props.camera.docToWorldY(props.layout.rowY) }));
+                        }}
+                        class="flex-1"
+                      />
+                      <View testID={`canvas-race-wheel-overlay-${cand().candidateId}`} class="absolute inset-0 cursor-default" onWheel={props.camera.onViewportWheel} onPinch={props.camera.onViewportPinch} />
+                    </>
+                  )}
+                </If>
+                <If when={!metalCoversCand() || (Boolean(url()) && !candReady())}>
+                  <CanvasFrameTiles
+                    slug={props.slug} testIDPrefix={`race-thumbnail-${cand().candidateId}`}
+                    baseUrl={() => (candReady() && !props.stage.isStageCoveringFrame(`race:${props.layout.race.raceId}:${cand().candidateId}`) ? null : thumb())} active={props.foreground}
+                    suppressTiles={() => Boolean(props.metalBackdrop?.()) || (candReady() && !props.stage.isStageCoveringFrame(`race:${props.layout.race.raceId}:${cand().candidateId}`))}
+                    frameX={cx} frameY={() => props.layout.rowY} width={() => props.layout.candW} height={() => props.layout.candH}
+                    camera={props.camera.liveTileCamera}
+                  />
+                </If>
+                <View class="absolute inset-0 border pointer-events-none" classList={{ "border-accent": props.layout.race.winnerCandidateId === cand().candidateId, "border-border": props.layout.race.winnerCandidateId !== cand().candidateId }} />
+              </View>
+            </View>
+          );
+        }}
+      </Each>
+    </>
+  );
+}
+
+export function CanvasReferenceCard(props: {
+  refItem: CanvasReference; bounds: RectBox; imgUrl: string | null; camera: WorkspaceCamera;
+  pointer: CanvasPointerController; isSelected: boolean; isDragged: boolean; isTurnBusy: boolean;
+  onImageSize: (id: string, src: string, size: PixelSize) => void;
+  onImageError: (id: string, url: string) => void; onContextMenu: (ref: CanvasReference, pos: Point) => void;
+}) {
+  const cursor = () => {
+    if (props.isTurnBusy || props.refItem.locked) return "default";
+    return props.isDragged ? "grabbing" : "grab";
+  };
+  return (
+    <View
+      testID={`canvas-ref-${props.refItem.id}`}
+      onContextMenu={(e) => props.onContextMenu(props.refItem, e.pagePosition)}
+      onPressDown={(e) => props.pointer.startRefPressDown(props.refItem, e.pagePosition, e.modifiers)}
+      class="absolute"
+      style={{
+        left: props.camera.docToWorldX(props.bounds.x), top: props.camera.docToWorldY(props.bounds.y),
+        width: props.bounds.width, height: props.bounds.height, cursor: cursor(),
+        transform: props.isDragged ? [{ translateX: props.pointer.dragDxAnim }, { translateY: props.pointer.dragDyAnim }] : undefined,
+      }}
+    >
+      <View class="relative flex-1 overflow-hidden bg-card items-center justify-center">
+        <If
+          when={props.imgUrl}
+          else={
+            <View class="items-center justify-center p-4 gap-1.5">
+              <UiIcon name="Image" size={22} tone="muted-foreground" />
+              <Text class={`text-foreground ${CTRL} line-clamp-2 text-center`}>{props.refItem.title}</Text>
+              <Text class={`text-muted-foreground ${CAP} line-clamp-1 text-center`}>{props.refItem.app ?? "Local image"}</Text>
+            </View>
+          }
+        >
+          {(url) => (
+            <Image
+              src={url()}
+              onLoad={({ size }) => { if (size.width > 0 && size.height > 0) props.onImageSize(props.refItem.id, props.refItem.src, size); }}
+              onError={() => props.onImageError(props.refItem.id, url())}
+              class="object-contain" style={{ width: props.bounds.width, height: props.bounds.height }}
+            />
+          )}
+        </If>
+        <View class="absolute inset-0 pointer-events-none" classList={{ "border-[1.5px] border-accent": props.isSelected, "border border-border": !props.isSelected }} />
+      </View>
+    </View>
+  );
+}

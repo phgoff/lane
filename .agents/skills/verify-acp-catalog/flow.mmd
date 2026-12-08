@@ -1,0 +1,23 @@
+---
+title: "Refreshing models across a settings change"
+---
+stateDiagram-v2
+  s0: Ready to refresh
+  s1: Using new settings
+  s2: Checking old settings
+  s3: First refresh ended
+  s4: Checking new settings
+  s5: New refresh failed
+  s6: New models cached
+  s7: New models cached while old probe runs
+  [*] --> s0
+  s0 --> s1: save new settings
+  s0 --> s2: refresh models
+  s1 --> s4: refresh models
+  s2 --> s3: probe fails or save model list
+  s2 --> s1: save new settings
+  s3 --> s1: save new settings
+  s4 --> s5: probe fails
+  s4 --> s6: save model list
+  s4 --> s7: save model list
+  s7 --> s6: discard old result or probe fails

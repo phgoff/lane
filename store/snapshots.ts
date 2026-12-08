@@ -1,0 +1,776 @@
+import { batch, colorScheme, Image, platform, signal, untracked, type Signal } from "nsh";
+import {
+  nativeRendererMode,
+  nativeSnapshotCaptureFrame,
+  nativeSnapshotCaptureRaceCandidate,
+  nativeSnapshotCloneFrame,
+  nativeSnapshotIndex,
+} from "../bridge/core";
+import type { DesignFrame } from "../types";
+import { currentLoopbackOrigin, projectBySlug } from "./projects";
+
+export type ThumbnailLodTier = "hi" | "lo";
+
+export const SNAPSHOT_TILE_HEIGHT = 720;
+export const SNAPSHOT_TILE_MIN_HEIGHT = 0;
+
+const frameMapByList = new WeakMap<readonly DesignFrame[], Map<string, DesignFrame>>();
+
+function lookupProjectFrame(slug: string, frameId: string): DesignFrame | undefined {
+  const frames = projectBySlug(slug)?.project.frames;
+  if (!frames) return undefined;
+  let byId = frameMapByList.get(frames);
+  if (!byId) {
+    byId = new Map(frames.map((item) => [item.id, item]));
+    frameMapByList.set(frames, byId);
+  }
+  return byId.get(frameId);
+}
+
+export interface SnapshotTile {
+  readonly index: number;
+  readonly y: number;
+  readonly height: number;
+  readonly url: string;
+}
+
+export function snapshotKeyFromUrl(url: string | null): string | null {
+  if (!url) return null;
+  const match = /\/design-thumbs\/[^/]+\/([^/?#]+?)(?:-lo\.jpg|\.(?:png|jpg))$/u.exec(url);
+  const encoded = match?.[1];
+  return encoded ? decodeURIComponent(encoded) : null;
+}
+
+export function snapshotTilesForBaseUrl(
+  baseUrl: string | null,
+  frameHeight: number,
+): SnapshotTile[] {
+  if (!baseUrl || frameHeight <= SNAPSHOT_TILE_MIN_HEIGHT) return [];
+  const stem = baseUrl.replace(/(?:-lo\.jpg|\.(?:png|jpg))$/u, "");
+  if (!stem || stem === baseUrl) return [];
+  const tiles: SnapshotTile[] = [];
+  const count = Math.ceil(frameHeight / SNAPSHOT_TILE_HEIGHT);
+  for (let index = 0; index < count; index++) {
+    const y = index * SNAPSHOT_TILE_HEIGHT;
+    const height = Math.min(SNAPSHOT_TILE_HEIGHT, frameHeight - y);
+    if (height <= 0) break;
+    tiles.push({ index, y, height, url: `${stem}-r${index}.png` });
+  }
+  return tiles;
+}
+
+export const snapshotsByProject = signal<Record<string, Record<string, boolean>>>({});
+
+// Per-key reactive signals so individual frame/race thumbnails only re-run when their own key changes.
+const keySignals = new Map<string, Signal<boolean>>();
+const keySignalsByProject = new Map<string, Map<string, Signal<boolean>>>();
+const tileReadySignalsByProject = new Map<string, Map<string, Signal<boolean>>>();
+// Incremental O(1) index: slug -> Map<frameThemeSlotKey, newestSnapshotKey>.
+const latestByFrameTheme = new Map<string, Map<string, string>>();
+const latestSignalsByProject = new Map<string, Map<string, Signal<string | null>>>();
+// Lightweight per-project revision counter used only by the central live-WebView schedulers.
+const projectEpochSignals = new Map<string, Signal<number>>();
+
+function getProjectEpochSignal(slug: string): Signal<number> {
+  let sig = projectEpochSignals.get(slug);
+  if (!sig) {
+    sig = signal(0);
+    projectEpochSignals.set(slug, sig);
+  }
+  return sig;
+}
+
+export function snapshotEpochForProject(slug: string): number {
+  return getProjectEpochSignal(slug)();
+}
+
+export function hasSnapshotTilesReady(slug: string, key: string): boolean {
+  let byKey = tileReadySignalsByProject.get(slug);
+  if (!byKey) {
+    byKey = new Map();
+    tileReadySignalsByProject.set(slug, byKey);
+  }
+  let sig = byKey.get(key);
+  if (!sig) {
+    sig = signal(false);
+    byKey.set(key, sig);
+  }
+  return sig();
+}
+
+function prefetchUrlBounded(url: string, maxSize: number): void {
+  if (prefetchedUrls.has(url)) return;
+  prefetchedUrls.add(url);
+  if (prefetchedUrls.size > maxSize) {
+    const oldest = prefetchedUrls.values().next().value;
+    if (oldest) prefetchedUrls.delete(oldest);
+  }
+  void Image.prefetch(url).catch(() => {
+    prefetchedUrls.delete(url);
+  });
+}
+
+function markSnapshotTilesReady(slug: string, key: string): void {
+  let byKey = tileReadySignalsByProject.get(slug);
+  if (!byKey) {
+    byKey = new Map();
+    tileReadySignalsByProject.set(slug, byKey);
+  }
+  let sig = byKey.get(key);
+  if (!sig) {
+    sig = signal(true);
+    byKey.set(key, sig);
+  } else if (!untracked(sig)) {
+    sig.set(true);
+  }
+}
+
+export function frameSnapshotKeyFor(
+  frame: Pick<DesignFrame, "id" | "width" | "height">,
+  revision: string,
+  theme: string,
+): string {
+  return snapshotKey(frame.id, revision, theme, frame.width, frame.height);
+}
+
+export function hasSnapshotKey(slug: string, key: string): boolean {
+  let byKey = keySignalsByProject.get(slug);
+  if (!byKey) {
+    byKey = new Map();
+    keySignalsByProject.set(slug, byKey);
+  }
+  let sig = byKey.get(key);
+  if (!sig) {
+    const initial = untracked(() => snapshotsByProject()[slug]?.[key] === true);
+    sig = signal(initial);
+    byKey.set(key, sig);
+    keySignals.set(`${slug}\0${key}`, sig);
+  }
+  return sig();
+}
+
+function frameThemeSlotKey(frameId: string, theme: string, width: number, height: number): string {
+  const sanitizedId = frameId.replace(/[^a-zA-Z0-9._-]/gu, "_");
+  return `${sanitizedId}\0${theme}\0${Math.round(width)}x${Math.round(height)}`;
+}
+
+function parseFrameSnapshotSlot(key: string): string | null {
+  // Revision tokens never contain `-`, so the split before `-(light|dark)-WxH` is unambiguous.
+  const match = /^wk-(.+)-([^-]+)-(light|dark)-(\d+x\d+)$/.exec(key);
+  if (!match) return null;
+  return `${match[1]}\0${match[3]}\0${match[4]}`;
+}
+
+function latestFrameSnapshotKey(
+  slug: string,
+  frame: Pick<DesignFrame, "id" | "width" | "height">,
+  theme: string,
+): string | null {
+  const slot = frameThemeSlotKey(frame.id, theme, frame.width, frame.height);
+  let bySlot = latestSignalsByProject.get(slug);
+  if (!bySlot) {
+    bySlot = new Map();
+    latestSignalsByProject.set(slug, bySlot);
+  }
+  let sig = bySlot.get(slot);
+  if (!sig) {
+    const initial = latestByFrameTheme.get(slug)?.get(slot) ?? null;
+    sig = signal<string | null>(initial);
+    bySlot.set(slot, sig);
+  }
+  return sig();
+}
+
+function thumbnailUrlForKey(
+  slug: string,
+  key: string,
+  tier: ThumbnailLodTier = "hi",
+): string | null {
+  const origin = currentLoopbackOrigin();
+  if (!origin) return null;
+  const suffix = tier === "lo" ? "-lo.jpg" : ".png";
+  return `${origin}/design-thumbs/${encodeURIComponent(slug)}/${encodeURIComponent(key)}${suffix}`;
+}
+
+function replaceProjectSnapshots(slug: string, keys: readonly string[]): void {
+  const snapshots: Record<string, boolean> = {};
+  const nextLatest = new Map<string, string>();
+  for (const key of keys) {
+    snapshots[key] = true;
+    const slot = parseFrameSnapshotSlot(key);
+    if (slot) {
+      const existing = nextLatest.get(slot);
+      if (!existing || key > existing) {
+        nextLatest.set(slot, key);
+      }
+    }
+  }
+  latestByFrameTheme.set(slug, nextLatest);
+  batch(() => {
+    snapshotsByProject.update((projects) => ({ ...projects, [slug]: snapshots }));
+    const byKey = keySignalsByProject.get(slug);
+    if (byKey) {
+      for (const [key, sig] of byKey) {
+        const present = snapshots[key] === true;
+        if (untracked(sig) !== present) sig.set(present);
+      }
+    }
+    const bySlot = latestSignalsByProject.get(slug);
+    if (bySlot) {
+      for (const [slot, sig] of bySlot) {
+        const nextKey = nextLatest.get(slot) ?? null;
+        if (untracked(sig) !== nextKey) sig.set(nextKey);
+      }
+    }
+    getProjectEpochSignal(slug).update((n) => n + 1);
+  });
+}
+
+function addProjectSnapshotKeys(slug: string, keys: readonly string[]): void {
+  if (keys.length === 0) return;
+  let latestMap = latestByFrameTheme.get(slug);
+  if (!latestMap) {
+    latestMap = new Map();
+    latestByFrameTheme.set(slug, latestMap);
+  }
+  const updatedSlots: Array<[string, string]> = [];
+  for (const key of keys) {
+    const slot = parseFrameSnapshotSlot(key);
+    if (slot) {
+      const existing = latestMap.get(slot);
+      if (!existing || key > existing) {
+        latestMap.set(slot, key);
+        updatedSlots.push([slot, key]);
+      }
+    }
+  }
+  batch(() => {
+    snapshotsByProject.update((projects) => {
+      const existing = projects[slug] ?? {};
+      let changed = false;
+      for (const key of keys) {
+        if (existing[key] !== true) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return projects;
+      const next = { ...existing };
+      for (const key of keys) {
+        next[key] = true;
+      }
+      return { ...projects, [slug]: next };
+    });
+    const byKey = keySignalsByProject.get(slug);
+    if (byKey) {
+      for (const key of keys) {
+        const sig = byKey.get(key);
+        if (sig && !untracked(sig)) sig.set(true);
+      }
+    }
+    const bySlot = latestSignalsByProject.get(slug);
+    if (bySlot) {
+      for (const [slot, key] of updatedSlots) {
+        const sig = bySlot.get(slot);
+        if (sig && untracked(sig) !== key) sig.set(key);
+      }
+    }
+    getProjectEpochSignal(slug).update((n) => n + 1);
+  });
+}
+
+const STARTUP_REFRESH_DELAYS_MS = [250, 750, 1500] as const;
+const POST_CAPTURE_POLL_DELAYS_MS = [350, 750, 1250, 2000, 3000, 4000, 5000, 6000] as const;
+const startupRefreshTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
+const prefetchedUrls = new Set<string>();
+
+export function snapshotKey(
+  frameId: string,
+  revision: string,
+  theme: string,
+  width: number,
+  height: number,
+): string {
+  return `wk-${frameId}-${revision}-${theme}-${Math.round(width)}x${Math.round(height)}`
+    .replace(/[^a-zA-Z0-9._-]/gu, "_");
+}
+
+export function snapshotRevisionForPreview(previewUrl: string): string | null {
+  const fileRevision = /[?&]v=([^&#]+)/.exec(previewUrl)?.[1];
+  return fileRevision ? decodeURIComponent(fileRevision) : null;
+}
+
+function sameSnapshotKeys(
+  prev: Record<string, boolean> | undefined,
+  keys: readonly string[],
+): boolean {
+  if (!prev) return keys.length === 0;
+  let count = 0;
+  for (const key in prev) {
+    if (prev[key]) count += 1;
+  }
+  if (count !== keys.length) return false;
+  for (let i = 0; i < keys.length; i++) {
+    if (prev[keys[i]] !== true) return false;
+  }
+  return true;
+}
+
+function selectActivePrefetchKeys(slug: string, keys: readonly string[]): string[] {
+  if (keys.length === 0) return [];
+  const frames = untracked(() => projectBySlug(slug)?.project.frames ?? []);
+  const theme = untracked(colorScheme);
+  const latestMap = latestByFrameTheme.get(slug);
+  const filterSet = keys.length < (latestMap?.size ?? 0) ? new Set(keys) : null;
+  const selected: string[] = [];
+  const seen = new Set<string>();
+  if (latestMap && latestMap.size > 0) {
+    for (const frame of frames) {
+      if (selected.length >= 8) break;
+      const newest = latestMap.get(frameThemeSlotKey(frame.id, theme, frame.width, frame.height));
+      if (!newest) continue;
+      if (filterSet && !filterSet.has(newest)) continue;
+      seen.add(newest);
+      selected.push(newest);
+    }
+  }
+  const themeTag = `-${theme}-`;
+  for (const key of keys) {
+    if (selected.length >= 16) break;
+    if (!key.startsWith("wk-race-") || !key.includes(themeTag) || seen.has(key)) continue;
+    seen.add(key);
+    selected.push(key);
+  }
+  return selected;
+}
+
+function prefetchSnapshotKeys(slug: string, keys: readonly string[]): void {
+  // When the native Metal compositor is active, tiles decode directly from disk via ImageIO;
+  // prefetching full-res PNGs into NSH's CoreAnimation image cache duplicates ~60-120 MB of CG Raster Data.
+  if (platform.os === "macos") {
+    try {
+      if (nativeRendererMode() !== "dom") return;
+    } catch {
+      return;
+    }
+  }
+  const origin = untracked(currentLoopbackOrigin);
+  if (!origin || typeof Image?.prefetch !== "function") return;
+  const activeKeys = selectActivePrefetchKeys(slug, keys).slice(0, 8);
+  for (const key of activeKeys) {
+    const url = `${origin}/design-thumbs/${encodeURIComponent(slug)}/${encodeURIComponent(key)}.png`;
+    prefetchUrlBounded(url, 16);
+  }
+}
+
+function syncSnapshotList(slug: string): string[] {
+  try {
+    const { keys, tiledKeys } = nativeSnapshotIndex(slug);
+    const current = untracked(() => snapshotsByProject()[slug]);
+    batch(() => {
+      if (!sameSnapshotKeys(current, keys)) {
+        replaceProjectSnapshots(slug, keys);
+        prefetchSnapshotKeys(slug, keys);
+      }
+      for (const tiledKey of tiledKeys) {
+        markSnapshotTilesReady(slug, tiledKey);
+      }
+    });
+    return keys;
+  } catch {
+    return [];
+  }
+}
+
+export function refreshSnapshotsForProject(slug: string): void {
+  syncSnapshotList(slug);
+  const existing = startupRefreshTimers.get(slug);
+  if (existing) {
+    for (const timer of existing) clearTimeout(timer);
+  }
+  // Bounded startup refreshes handle partial cache publication while early captures settle.
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  for (const delay of STARTUP_REFRESH_DELAYS_MS) {
+    timers.push(setTimeout(() => {
+      syncSnapshotList(slug);
+    }, delay));
+  }
+  startupRefreshTimers.set(slug, timers);
+}
+
+export function cloneFrameSnapshots(
+  sourceSlug: string,
+  sourceFrameId: string,
+  sourceRevision: string,
+  targetSlug: string,
+  targetFrameId: string,
+  targetRevision: string,
+  width: number,
+  height: number,
+): string[] {
+  const keys = nativeSnapshotCloneFrame(
+    sourceSlug,
+    sourceFrameId,
+    sourceRevision,
+    targetSlug,
+    targetFrameId,
+    targetRevision,
+    width,
+    height,
+  );
+  if (keys.length > 0) {
+    addProjectSnapshotKeys(targetSlug, keys);
+    prefetchSnapshotKeys(targetSlug, keys);
+  }
+  return keys;
+}
+
+export function hasFrameThumbnail(
+  slug: string,
+  frame: Pick<DesignFrame, "id" | "width" | "height">,
+  revision: string,
+  theme: string,
+): boolean {
+  const key = snapshotKey(frame.id, revision, theme, frame.width, frame.height);
+  return hasSnapshotKey(slug, key);
+}
+
+export function frameThumbnailUrl(
+  slug: string,
+  frame: Pick<DesignFrame, "id" | "width" | "height">,
+  revision: string,
+  theme: string,
+  tier: ThumbnailLodTier = "hi",
+): string | null {
+  const key = snapshotKey(frame.id, revision, theme, frame.width, frame.height);
+  if (!hasSnapshotKey(slug, key)) return null;
+  return thumbnailUrlForKey(slug, key, tier);
+}
+
+/**
+ * Resolve the newest persisted thumbnail for a frame without requiring the
+ * file revision to have been synchronised first. This is used during startup,
+ * when the snapshot index can be available before the frame-server revision
+ * map is populated.
+ */
+export function latestFrameThumbnailUrl(
+  slug: string,
+  frame: DesignFrame,
+  theme: string,
+  tier: ThumbnailLodTier = "hi",
+): string | null {
+  if (theme !== "light" && theme !== "dark") return null;
+  const key = latestFrameSnapshotKey(slug, frame, theme);
+  return key ? thumbnailUrlForKey(slug, key, tier) : null;
+}
+
+/**
+ * Resolves the best cached snapshot key for a frame in O(1) without allocating
+ * per-key reactive signals (used by the native Metal canvas scene builder).
+ */
+export function resolveFrameSnapshotKeyFast(
+  slug: string,
+  frame: Pick<DesignFrame, "id" | "width" | "height">,
+  revision: string | null,
+  theme: string,
+): string {
+  const byKey = untracked(() => snapshotsByProject()[slug]);
+  if (revision && byKey) {
+    const exact = snapshotKey(frame.id, revision, theme, frame.width, frame.height);
+    if (byKey[exact] === true) return exact;
+  }
+  const slot = frameThemeSlotKey(frame.id, theme, frame.width, frame.height);
+  return latestByFrameTheme.get(slug)?.get(slot) ?? "";
+}
+
+export function resolveRaceSnapshotKeyFast(
+  slug: string,
+  raceId: string,
+  candidateId: string,
+  theme: string,
+  width: number,
+  height: number,
+): string {
+  const key = raceSnapshotKey(raceId, candidateId, theme, width, height);
+  return untracked(() => snapshotsByProject()[slug]?.[key] === true) ? key : "";
+}
+
+export function raceSnapshotKey(
+  raceId: string,
+  candidateId: string,
+  theme: string,
+  width: number,
+  height: number,
+): string {
+  return `wk-race-${raceId}-${candidateId}-${theme}-${Math.round(width)}x${Math.round(height)}`
+    .replace(/[^a-zA-Z0-9._-]/gu, "_");
+}
+
+export function hasRaceThumbnail(
+  slug: string,
+  raceId: string,
+  candidateId: string,
+  theme: string,
+  width: number,
+  height: number,
+): boolean {
+  const key = raceSnapshotKey(raceId, candidateId, theme, width, height);
+  return hasSnapshotKey(slug, key);
+}
+
+export function raceThumbnailUrl(
+  slug: string,
+  raceId: string,
+  candidateId: string,
+  theme: string,
+  width: number,
+  height: number,
+  tier: ThumbnailLodTier = "hi",
+): string | null {
+  const key = raceSnapshotKey(raceId, candidateId, theme, width, height);
+  if (!hasSnapshotKey(slug, key)) return null;
+  return thumbnailUrlForKey(slug, key, tier);
+}
+
+export function scheduleRaceSnapshotCapture(
+  slug: string,
+  raceId: string,
+  candidateId: string,
+  file: string,
+  theme: string,
+  width: number,
+  height: number,
+): void {
+  if (theme !== "light" && theme !== "dark") return;
+  const expectedKey = raceSnapshotKey(raceId, candidateId, theme, width, height);
+  const needsTiles = height > SNAPSHOT_TILE_MIN_HEIGHT;
+  const cached = untracked(() => snapshotsByProject()[slug]?.[expectedKey] === true);
+  const tilesDone = !needsTiles || untracked(() => hasSnapshotTilesReady(slug, expectedKey));
+  if (cached && tilesDone) return;
+  pendingCaptures.set(JSON.stringify(["race", slug, raceId, candidateId, theme]), {
+    kind: "race",
+    slug,
+    raceId,
+    candidateId,
+    file,
+    theme,
+    width,
+    height,
+    expectedKey,
+  });
+  captureTimer ??= setTimeout(drainSnapshotQueue, CAPTURE_INTERVAL);
+}
+
+type SnapshotCapture =
+  | {
+      kind: "frame";
+      slug: string;
+      frameId: string;
+      revision: string;
+      theme: Parameters<typeof nativeSnapshotCaptureFrame>[3];
+    }
+  | {
+      kind: "race";
+      slug: string;
+      raceId: string;
+      candidateId: string;
+      file: string;
+      theme: string;
+      width: number;
+      height: number;
+      expectedKey: string;
+    };
+
+const CAPTURE_INTERVAL = 350;
+const priorityCaptures = new Map<string, SnapshotCapture>();
+const pendingCaptures = new Map<string, SnapshotCapture>();
+let captureTimer: number | undefined;
+let cameraIdleAt = 0;
+
+export function deferFrameSnapshotCaptures(): void {
+  cameraIdleAt = Date.now() + CAPTURE_INTERVAL;
+}
+
+function pollForCapturedKey(
+  slug: string,
+  expectedKey: string | null,
+  attempt = 0,
+  onMissing?: () => void,
+  verifyComplete?: () => string,
+): void {
+  if (attempt >= POST_CAPTURE_POLL_DELAYS_MS.length) {
+    if (onMissing) onMissing();
+    return;
+  }
+  setTimeout(() => {
+    const keys = syncSnapshotList(slug);
+    if (expectedKey && keys.includes(expectedKey)) {
+      if (!verifyComplete) {
+        markSnapshotTilesReady(slug, expectedKey);
+        return;
+      }
+      const verified = verifyComplete();
+      if (verified) {
+        markSnapshotTilesReady(slug, verified);
+        prefetchSnapshotKeys(slug, [verified]);
+        return;
+      }
+    }
+    pollForCapturedKey(slug, expectedKey, attempt + 1, onMissing, verifyComplete);
+  }, POST_CAPTURE_POLL_DELAYS_MS[attempt]);
+}
+
+const raceCaptureRetries = new Map<string, number>();
+
+function drainSnapshotQueue(): void {
+  captureTimer = undefined;
+  const idleDelay = cameraIdleAt - Date.now();
+  if (idleDelay > 0) {
+    captureTimer = setTimeout(drainSnapshotQueue, idleDelay);
+    return;
+  }
+
+  // Drain synchronous disk-cache hits in a single pass so warm relaunches mark
+  // all pre-existing Retina tiles ready immediately without 350ms stalls per card.
+  while (priorityCaptures.size > 0 || pendingCaptures.size > 0) {
+    const queue = priorityCaptures.size > 0 ? priorityCaptures : pendingCaptures;
+    const next = queue.entries().next();
+    if (next.done) return;
+    const [id, task] = next.value;
+    queue.delete(id);
+
+    let dispatchedAsync = false;
+    try {
+      if (task.kind === "race") {
+        const checkRace = () =>
+          nativeSnapshotCaptureRaceCandidate(
+            task.slug,
+            task.raceId,
+            task.candidateId,
+            task.file,
+            task.theme,
+            task.width,
+            task.height,
+          );
+        const key = checkRace();
+        if (key) {
+          raceCaptureRetries.delete(task.expectedKey);
+          addProjectSnapshotKeys(task.slug, [key]);
+          markSnapshotTilesReady(task.slug, key);
+          prefetchSnapshotKeys(task.slug, [key]);
+        } else {
+          dispatchedAsync = true;
+          pollForCapturedKey(
+            task.slug,
+            task.expectedKey,
+            0,
+            () => {
+              const retries = raceCaptureRetries.get(task.expectedKey) ?? 0;
+              if (retries >= 2) return;
+              raceCaptureRetries.set(task.expectedKey, retries + 1);
+              scheduleRaceSnapshotCapture(
+                task.slug,
+                task.raceId,
+                task.candidateId,
+                task.file,
+                task.theme,
+                task.width,
+                task.height,
+              );
+            },
+            task.height > SNAPSHOT_TILE_MIN_HEIGHT ? checkRace : undefined,
+          );
+        }
+      } else {
+        const { slug, frameId, revision, theme } = task;
+        const frameMeta = untracked(() => {
+          const frame = lookupProjectFrame(slug, frameId);
+          return frame
+            ? { key: snapshotKey(frameId, revision, theme, frame.width, frame.height), height: frame.height }
+            : null;
+        });
+        const expectedKey = frameMeta?.key ?? null;
+        const checkFrame = () => nativeSnapshotCaptureFrame(slug, frameId, revision, theme);
+        const key = checkFrame();
+        if (key) {
+          addProjectSnapshotKeys(slug, [key]);
+          markSnapshotTilesReady(slug, key);
+          prefetchSnapshotKeys(slug, [key]);
+        } else {
+          dispatchedAsync = true;
+          pollForCapturedKey(
+            slug,
+            expectedKey,
+            0,
+            undefined,
+            (frameMeta?.height ?? 0) > SNAPSHOT_TILE_MIN_HEIGHT ? checkFrame : undefined,
+          );
+        }
+      }
+    } catch {
+    }
+
+    if (dispatchedAsync) {
+      if (priorityCaptures.size > 0 || pendingCaptures.size > 0) {
+        captureTimer ??= setTimeout(drainSnapshotQueue, CAPTURE_INTERVAL);
+      }
+      return;
+    }
+  }
+}
+
+export function scheduleFrameSnapshotCapture(
+  slug: string,
+  frameId: string,
+  revision: string,
+  theme: string,
+  prioritize = false,
+): void {
+  if (theme !== "light" && theme !== "dark") return;
+  const skip = untracked(() => {
+    const frame = lookupProjectFrame(slug, frameId);
+    if (!frame) return false;
+    const key = snapshotKey(frameId, revision, theme, frame.width, frame.height);
+    const cached = snapshotsByProject()[slug]?.[key] === true;
+    if (!cached) return false;
+    if (frame.height <= SNAPSHOT_TILE_MIN_HEIGHT) return true;
+    return hasSnapshotTilesReady(slug, key);
+  });
+  if (skip) return;
+
+  const entryKey = JSON.stringify([slug, frameId, theme]);
+  const task: SnapshotCapture = { kind: "frame", slug, frameId, revision, theme };
+  if (prioritize) {
+    pendingCaptures.delete(entryKey);
+    priorityCaptures.set(entryKey, task);
+  } else if (!priorityCaptures.has(entryKey)) {
+    pendingCaptures.set(entryKey, task);
+  }
+  captureTimer ??= setTimeout(drainSnapshotQueue, CAPTURE_INTERVAL);
+}
+
+export interface ViewportCamera {
+  panX: number;
+  panY: number;
+  zoom: number;
+  worldOriginX: number;
+  worldOriginY: number;
+  viewportW: number;
+  viewportH: number;
+}
+
+export function isFrameInPaddedViewport(
+  frame: Pick<DesignFrame, "x" | "y" | "width" | "height">,
+  camera: ViewportCamera,
+  paddingFactor = 0.65,
+): boolean {
+  const { panX, panY, zoom, worldOriginX, worldOriginY, viewportW, viewportH } = camera;
+  if (viewportW <= 0 || viewportH <= 0) return true;
+
+  const padX = viewportW * paddingFactor;
+  const padY = viewportH * paddingFactor;
+  const left = (frame.x - worldOriginX) * zoom + panX;
+  const top = (frame.y - worldOriginY) * zoom + panY;
+  return left <= viewportW + padX && left + frame.width * zoom >= -padX &&
+    top <= viewportH + padY && top + frame.height * zoom >= -padY;
+}

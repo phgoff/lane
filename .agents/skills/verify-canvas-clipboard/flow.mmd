@@ -1,0 +1,28 @@
+---
+title: "Copy an element or a whole frame"
+---
+stateDiagram-v2
+  s0: Empty clipboard
+  s1: Element ready to paste
+  s2: Frame ready to paste
+  s3: Element needs an unlocked frame in the source project
+  s4: Pasted element
+  s5: Pasted frame
+  [*] --> s0
+  s0 --> s1: copy
+  s0 --> s2: copy
+  s0 --> s3: copy
+  s1 --> s2: copy
+  s1 --> s3: change target
+  s1 --> s4: paste
+  s2 --> s1: copy
+  s2 --> s5: paste
+  s3 --> s1: change target or copy
+  s3 --> s2: copy
+  s2 --> s3: copy
+  s4 --> s1: copy or change target
+  s4 --> s2: copy
+  s4 --> s3: change target
+  s5 --> s1: copy
+  s5 --> s2: copy or change target
+  s5 --> s3: copy

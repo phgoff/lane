@@ -1,0 +1,33 @@
+---
+title: "Testing an MCP server draft"
+---
+stateDiagram-v2
+  s0: Draft ready to test
+  s1: Draft discarded
+  s2: Settings saved
+  s3: Testing connection
+  s4: Draft edited since last test
+  s5: Test failed
+  s6: Reading tools
+  s7: Connected
+  [*] --> s0
+  s0 --> s1: discard changes
+  s0 --> s2: save settings
+  s0 --> s3: test draft
+  s3 --> s4: edit server details
+  s3 --> s5: show test result
+  s3 --> s6: finish initialization
+  s5 --> s3: test draft
+  s5 --> s1: discard changes
+  s5 --> s2: save settings
+  s5 --> s4: edit server details
+  s6 --> s3: read tools
+  s6 --> s4: edit server details
+  s3 --> s7: show test result
+  s7 --> s3: test draft
+  s7 --> s1: discard changes
+  s7 --> s2: save settings
+  s7 --> s4: edit server details
+  s4 --> s3: test draft
+  s4 --> s1: discard changes
+  s4 --> s2: save settings

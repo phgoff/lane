@@ -1,0 +1,16 @@
+---
+title: "Operation log append and recovery"
+---
+stateDiagram-v2
+  s0: Empty log
+  s1: Append in progress
+  s2: Committed operations
+  s3: Incomplete final line
+  [*] --> s0
+  s0 --> s1: Acquire the writer lock
+  s1 --> s2: Commit the next operation
+  s1 --> s3: Write stops before the newline
+  s2 --> s1: Acquire the writer lock
+  s3 --> s0: Trim the incomplete line
+  s3 --> s1: Acquire the writer lock
+  s3 --> s2: Trim the incomplete line

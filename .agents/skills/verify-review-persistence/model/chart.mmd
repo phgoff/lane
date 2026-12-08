@@ -1,0 +1,31 @@
+---
+title: "Project comments and canvas references"
+---
+stateDiagram-v2
+  direction LR
+  state "At the same time" as all {
+    state "Comments" as r0 {
+      s0: No thread
+      s1: Frame thread
+      s2: Page thread
+      s3: Reply waiting to save
+      [*] --> s0
+      s0 --> s1: Pin a comment
+      s0 --> s2: Pin a comment
+      s1 --> s0: Delete the thread with its replies
+      s1 --> s3: Submit a reply
+      s2 --> s0: Delete the thread with its replies
+      s2 --> s3: Submit a reply
+      s3 --> s1: Persist the reply
+      s3 --> s2: Persist the reply
+    }
+    --
+    state "References" as r1 {
+      s4: Discover images on disk
+      s5: Image assigned to a page
+      s6: Saved reference list is empty
+      [*] --> s4
+      s4 --> s5: Import an image to the page
+      s5 --> s6: Remove the reference from the canvas
+    }
+  }

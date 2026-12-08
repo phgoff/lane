@@ -1,0 +1,289 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  changes:
+    name: Detect change scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      full: ${{ steps.scope.outputs.full }}
+      rust: ${{ steps.scope.outputs.rust }}
+      frontend: ${{ steps.scope.outputs.frontend }}
+      models: ${{ steps.scope.outputs.models }}
+      macos_native: ${{ steps.scope.outputs.macos_native }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+
+      - uses: dorny/paths-filter@v3
+        id: filter
+        if: github.event_name == 'pull_request'
+        with:
+          filters: |
+            full:
+              - 'scripts/**'
+              - '.github/**'
+              - 'nsh.json'
+              - 'tsconfig.json'
+              - 'ext/core/Cargo.*'
+            rust:
+              - 'ext/core/**'
+            frontend:
+              - '*.ts'
+              - '*.tsx'
+              - 'bridge/**'
+              - 'components/**'
+              - 'desktop/**'
+              - 'pages/**'
+              - 'store/**'
+              - 'tests/**'
+              - 'ui/**'
+              - 'theme.json'
+              - 'e2e/headless-frame-bridge.ts'
+            models:
+              - '.agents/skills/verify-*/**'
+            macos_native:
+              - 'ext/core/build.rs'
+              - 'ext/core/src/webview_snapshot.m'
+              - 'ext/core/src/snapshots.rs'
+              - 'ext/core/src/assets_ops.rs'
+              - 'desktop/**'
+              - 'nsh.json'
+
+      - id: scope
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ steps.filter.outputs.full }}" = "true" ]; then
+            echo "full=true" >> "$GITHUB_OUTPUT"
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "frontend=true" >> "$GITHUB_OUTPUT"
+            echo "models=true" >> "$GITHUB_OUTPUT"
+            echo "macos_native=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "full=false" >> "$GITHUB_OUTPUT"
+            echo "rust=${{ steps.filter.outputs.rust }}" >> "$GITHUB_OUTPUT"
+            echo "frontend=${{ steps.filter.outputs.frontend }}" >> "$GITHUB_OUTPUT"
+            echo "models=${{ steps.filter.outputs.models }}" >> "$GITHUB_OUTPUT"
+            echo "macos_native=${{ steps.filter.outputs.macos_native }}" >> "$GITHUB_OUTPUT"
+          fi
+
+  static-and-hygiene:
+    name: Static, NSH & privacy audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+      - name: Run static audit
+        run: sh scripts/verify.sh --static-only
+
+  rust-test-and-clippy:
+    name: Rust tests & clippy
+    needs: changes
+    if: needs.changes.outputs.full == 'true' || needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ext/core -> target
+          shared-key: rust-core
+
+      - uses: taiki-e/install-action@nextest
+
+      - name: Run Rust unit tests (cargo-nextest)
+        run: cargo nextest run --locked --manifest-path ext/core/Cargo.toml
+
+      - name: Run Rust clippy (-D warnings)
+        run: cargo clippy --locked --manifest-path ext/core/Cargo.toml --all-targets -- -D warnings
+
+  tla-models:
+    name: TLA+ state-machine models
+    needs: changes
+    if: >-
+      needs.changes.outputs.full == 'true' ||
+      needs.changes.outputs.models == 'true' ||
+      needs.changes.outputs.rust == 'true' ||
+      needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/lane
+          key: tla2tools-1.7.4
+
+      - name: Run all TLA+ models in parallel
+        env:
+          XDG_CACHE_HOME: ${{ runner.temp }}/../.cache
+        run: |
+          export XDG_CACHE_HOME="$HOME/.cache"
+          sh scripts/check-models.sh --models-only
+
+  nsh-check-build-test:
+    name: NSH check, build & headless tests
+    needs: changes
+    if: >-
+      needs.changes.outputs.full == 'true' ||
+      needs.changes.outputs.frontend == 'true' ||
+      needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/cache@v4
+        id: nsh-cache
+        with:
+          path: |
+            ~/.nsh
+            ~/.local/bin/nsh
+          key: nsh-cli-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.toml') }}
+
+      - name: Install nsh CLI
+        if: steps.nsh-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Add cached nsh to PATH
+        if: steps.nsh-cache.outputs.cache-hit == 'true'
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .nsh/rust -> target
+          shared-key: nsh-rust-target
+
+      - name: Typecheck (TypeScript 7) & bundle
+        run: |
+          nsh check
+          nsh build
+
+      - name: Run headless desktop & subsystem tests in parallel
+        run: sh scripts/verify.sh --tests-only
+
+  macos-native-build:
+    name: macOS native Rust & .app bundle
+    needs: changes
+    if: needs.changes.outputs.full == 'true' || needs.changes.outputs.macos_native == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ext/core -> target
+          shared-key: macos-rust-core
+
+      - uses: actions/cache@v4
+        id: nsh-macos-cache
+        with:
+          path: |
+            ~/.nsh
+            ~/.local/bin/nsh
+          key: nsh-cli-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.toml') }}
+
+      - name: Install nsh CLI
+        if: steps.nsh-macos-cache.outputs.cache-hit != 'true'
+        run: curl -fsSL https://nsh.dev/install.sh | sh
+
+      - name: Add nsh to PATH
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Test macOS Objective-C/AppKit Rust crate & package .app
+        run: |
+          cargo test --locked --manifest-path ext/core/Cargo.toml --quiet
+          cargo clippy --locked --manifest-path ext/core/Cargo.toml --all-targets -- -D warnings
+          nsh package --target macos
+          test -d ".nsh/out/Lane.app"
+
+  ci-gate:
+    name: CI Gate
+    needs:
+      - changes
+      - static-and-hygiene
+      - rust-test-and-clippy
+      - tla-models
+      - nsh-check-build-test
+      - macos-native-build
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify required checks
+        shell: bash
+        run: |
+          full="${{ needs.changes.outputs.full }}"
+          check_job() {
+            name="$1"
+            result="$2"
+            if [ "$result" = "success" ]; then
+              return 0
+            fi
+            if [ "$result" = "skipped" ] && [ "$full" != "true" ] && [ "$name" != "static-and-hygiene" ]; then
+              return 0
+            fi
+            echo "FAIL: job '$name' ended with status '$result' (full=$full)" >&2
+            return 1
+          }
+          check_job "static-and-hygiene" "${{ needs.static-and-hygiene.result }}"
+          check_job "rust-test-and-clippy" "${{ needs.rust-test-and-clippy.result }}"
+          check_job "tla-models" "${{ needs.tla-models.result }}"
+          check_job "nsh-check-build-test" "${{ needs.nsh-check-build-test.result }}"
+          check_job "macos-native-build" "${{ needs.macos-native-build.result }}"
+          echo "All required CI checks passed."

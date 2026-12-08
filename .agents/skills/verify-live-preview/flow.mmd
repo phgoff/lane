@@ -1,0 +1,9 @@
+flowchart TD
+  closed["Preview closed"] -->|open frame preview / open race preview| cover["Cached snapshot covering load"]
+  cover -->|WebView paint completes| live["Frame or race candidate live"]
+  live -->|switch candidate or frame| cover
+  live -->|start pan or zoom gesture| gesture["120Hz gesture active"]
+  gesture -->|120Hz AnimatedValue tick| gesture
+  gesture -->|settle gesture layout| live
+  live -->|exit preview| closed
+  cover -->|exit preview| closed

@@ -1,0 +1,33 @@
+---
+title: "Opening and closing an agent session"
+---
+stateDiagram-v2
+  s0: Starting agent
+  s1: Waiting for agent
+  s2: Waiting for prompt reply
+  s3: Connection failed
+  s4: Opening session
+  s5: Previous session failed
+  s6: Turn cancelled
+  s7: Turn completed
+  s8: Process closed
+  s9: Ready to reuse the session
+  [*] --> s0
+  s0 --> s1: start process
+  s0 --> s2: reuse previous session
+  s1 --> s3: invalid reply or connection closes
+  s1 --> s4: agent responds
+  s2 --> s5: invalid reply or connection closes
+  s0 --> s6: stop reaches starting agent
+  s3 --> s8: reap process
+  s4 --> s3: invalid reply or connection closes
+  s4 --> s2: session opens
+  s2 --> s6: prompt reply arrives or invalid reply or connection closes or agent stops
+  s2 --> s7: prompt reply arrives
+  s1 --> s6: invalid reply or connection closes or agent stops
+  s6 --> s8: reap process
+  s2 --> s3: invalid reply or connection closes
+  s7 --> s9: keep session for next turn
+  s5 --> s0: retry with a new process
+  s4 --> s6: invalid reply or connection closes or agent stops
+  s7 --> s8: reap process

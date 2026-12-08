@@ -1,0 +1,19 @@
+---
+title: "Keep the latest frame document on screen"
+---
+stateDiagram-v2
+  s0: Waiting for load
+  s1: Waiting for first paint
+  s2: Frame unmounted
+  s3: Current document shown
+  s4: Next document loading
+  [*] --> s0
+  s0 --> s1: document loads
+  s0 --> s2: leave frame
+  s0 --> s3: show committed edit or fallback
+  s1 --> s2: leave frame
+  s1 --> s3: show committed edit or fallback or paint completes
+  s3 --> s4: document loads
+  s3 --> s2: leave frame
+  s4 --> s2: leave frame
+  s4 --> s3: show committed edit or fallback or paint completes

@@ -1,0 +1,20 @@
+---
+title: "Open a workspace and follow its preview links"
+---
+stateDiagram-v2
+  s0: Projects
+  s1: Canvas
+  state "Preview" as s2 {
+    s3: Page 1
+    s4: Page 2
+    [*] --> s3: play
+    [*] --> s4: play
+  }
+  [*] --> s0
+  s0 --> s1: open project
+  s1 --> s0: return to projects
+  s1 --> s2
+  s3 --> s4: follow link or go back
+  s4 --> s3: go back or follow link
+  s2 --> s1: exit preview
+  s2 --> s0: return to projects

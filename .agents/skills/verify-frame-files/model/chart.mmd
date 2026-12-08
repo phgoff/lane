@@ -1,0 +1,23 @@
+---
+title: "Frame revisions and standalone HTML export"
+---
+stateDiagram-v2
+  direction LR
+  state "At the same time" as all {
+    state "Frame" as r0 {
+      s0: Original nested frame
+      s1: Edited nested frame
+      [*] --> s0
+      s0 --> s1: Save the frame and publish its revision
+    }
+    --
+    state "Export" as r1 {
+      s2: No export
+      s3: Export contains the original frame
+      s4: Export contains the edited frame
+      [*] --> s2
+      s2 --> s3: Save a standalone HTML export [when Original nested frame]
+      s2 --> s4: Save a standalone HTML export [when Edited nested frame]
+      s3 --> s4: Save a standalone HTML export [when Edited nested frame]
+    }
+  }

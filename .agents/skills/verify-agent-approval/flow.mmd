@@ -1,0 +1,25 @@
+---
+title: "Answering a question while an approval is open"
+---
+stateDiagram-v2
+  s0: Agent working
+  s1: Question open
+  s2: Approval pending
+  s3: Turn finished
+  s4: Stopping the turn
+  s5: Question with approval pending
+  s6: Turn cancelled
+  [*] --> s0
+  s0 --> s1: agent asks a question
+  s0 --> s2: agent requests approval
+  s0 --> s3: turn ends
+  s0 --> s4: stop turn
+  s1 --> s4: stop turn
+  s2 --> s5: agent asks a question
+  s2 --> s4: stop turn
+  s4 --> s6: turn ends
+  s2 --> s0: approval closes
+  s1 --> s0: question closes
+  s5 --> s4: stop turn
+  s5 --> s1: approval closes
+  s5 --> s2: question closes
