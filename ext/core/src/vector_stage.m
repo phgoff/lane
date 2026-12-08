@@ -276,12 +276,28 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     [ucc removeAllUserScripts];
     double fw = fmax(1.0, spec->rect.size.width);
     double fh = fmax(1.0, spec->rect.size.height);
+    // Anchor CSS `position: fixed` to the artboard's exact `fw x fh` box instead of WebKit's
+    // zoomed visual viewport (which shrinks to `vpSize / pageScale` under `_setPageScale:withOrigin:`).
+    // A 2D identity `transform` on `<html>` establishes a fixed-position containing block while
+    // preserving `body` background propagation, `backdrop-filter`, and full vector sharpness.
     NSString *src = [NSString stringWithFormat:
         @"try{"
-         "Object.defineProperty(window,'innerWidth',{get:()=>%g,configurable:true});"
-         "Object.defineProperty(window,'innerHeight',{get:()=>%g,configurable:true});"
+         "window.__laneVsSize={w:%g,h:%g};"
+         "Object.defineProperty(window,'innerWidth',{get:()=>window.__laneVsSize.w,configurable:true});"
+         "Object.defineProperty(window,'innerHeight',{get:()=>window.__laneVsSize.h,configurable:true});"
+         "const apply=(w,h)=>{"
+           "window.__laneVsSize={w,h};"
+           "const parent=document.head||document.documentElement;"
+           "if(!parent)return;"
+           "let s=document.getElementById('__lane_vs_viewport');"
+           "if(!s){s=document.createElement('style');s.id='__lane_vs_viewport';s.setAttribute('data-lane-bridge','1');parent.appendChild(s);}"
+           "s.textContent='html{transform:translate(0,0)!important;width:'+w+'px!important;min-width:'+w+'px!important;max-width:'+w+'px!important;height:'+h+'px!important;min-height:'+h+'px!important;max-height:'+h+'px!important;}';"
+         "};"
+         "window.__laneApplyVsViewport=apply;"
+         "apply(%g,%g);"
+         "if(!document.head)document.addEventListener('DOMContentLoaded',()=>apply(window.__laneVsSize.w,window.__laneVsSize.h),{once:true});"
          "}catch{}",
-        fw, fh];
+        fw, fh, fw, fh];
     WKUserScript *script = [[WKUserScript alloc] initWithSource:src
                                                   injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                forMainFrameOnly:YES];
@@ -370,11 +386,10 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 
 - (void)applyFixedLayoutForCurrentFrameForce:(BOOL)force {
     if (!_webView || !_frame) return;
-    double vpH = fmax(16.0, self.activeVpH);
-    CGSize layoutSz = CGSizeMake(fmax(1.0, _frame->rect.size.width),
-                                 fmax(1.0, fmin(_frame->rect.size.height, vpH)));
-    CGSize cssUnitSz = CGSizeMake(fmax(1.0, _frame->rect.size.width),
-                                  fmax(1.0, _frame->rect.size.height));
+    double fw = fmax(1.0, _frame->rect.size.width);
+    double fh = fmax(1.0, _frame->rect.size.height);
+    CGSize layoutSz = CGSizeMake(fw, fh);
+    CGSize cssUnitSz = CGSizeMake(fw, fh);
     BOOL sameLayout = _layoutApplied &&
                       fabs(_appliedLayoutSize.width - layoutSz.width) < 0.5 &&
                       fabs(_appliedLayoutSize.height - layoutSz.height) < 0.5 &&
@@ -390,6 +405,10 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     }
     if ([_webView respondsToSelector:@selector(_setViewportSizeForCSSViewportUnits:)]) {
         [_webView _setViewportSizeForCSSViewportUnits:cssUnitSz];
+    }
+    if (_frameReady) {
+        NSString *js = [NSString stringWithFormat:@"window.__laneApplyVsViewport&&window.__laneApplyVsViewport(%g,%g);", fw, fh];
+        [_webView evaluateJavaScript:js completionHandler:nil];
     }
     _appliedLayoutSize = layoutSz;
     _appliedViewportUnits = cssUnitSz;
