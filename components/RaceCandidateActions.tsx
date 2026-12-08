@@ -26,8 +26,16 @@ export function RaceCandidateActions(props: {
   const canPlay = () => props.candidate.status !== "running" && props.candidate.status !== "failed";
   const canPromote = () => canPromoteRaceCandidate(props.race, props.candidate);
 
+  // Canvas artboard headers stay frameless & quiet (zero puffy white pills); Race Board rows keep subtle keylines.
+  const iconChrome = props.onCanvas
+    ? "size-5.5 rounded-md hover:bg-field"
+    : "size-6 rounded-md border border-hairline bg-card/90 hover:bg-field";
+  const buttonChrome = props.onCanvas
+    ? "h-5.5 flex-row items-center gap-1 rounded-md px-1.5 active:scale-[0.97] hover:bg-selection-row disabled:opacity-40"
+    : "h-6 flex-row items-center gap-1 rounded-md border border-hairline bg-card/95 px-2 active:scale-[0.97] hover:bg-selection-row disabled:opacity-45";
+
   return (
-    <View class="shrink-0 flex-row items-center gap-1">
+    <View class="shrink-0 flex-row items-center gap-0.5">
       <UiIconButton
         icon="Play"
         size={11}
@@ -40,7 +48,7 @@ export function RaceCandidateActions(props: {
           candidateId: props.candidate.candidateId,
           label: labelForA11y(),
         })}
-        class="size-6 rounded-md border border-hairline bg-card/90 hover:bg-field"
+        class={iconChrome}
       />
       <If when={!isActive()}>
         <If
@@ -51,7 +59,7 @@ export function RaceCandidateActions(props: {
               accessibilityLabel={actionLabel()}
               disabled={!canPromote()}
               onPress={() => promoteRaceWinnerForProject(props.slug, props.race.raceId, props.candidate.candidateId)}
-              class="h-6 flex-row items-center gap-1 rounded-md border border-hairline bg-card/95 px-2 active:scale-[0.97] hover:bg-selection-row disabled:opacity-45"
+              class={buttonChrome}
             >
               <UiIcon name="Check" size={11} tone="icon" />
               <Text class={`text-foreground ${CAP} font-[${token("weight-emphasis")}]`}>
@@ -69,7 +77,7 @@ export function RaceCandidateActions(props: {
             tooltip={switching() ? "Switch workspace to this contender" : "Promote contender to canvas"}
             disabled={!canPromote()}
             onPress={() => promoteRaceWinnerForProject(props.slug, props.race.raceId, props.candidate.candidateId)}
-            class="size-6 rounded-md border border-hairline bg-card/95 hover:bg-selection-row"
+            class={iconChrome}
           />
         </If>
       </If>

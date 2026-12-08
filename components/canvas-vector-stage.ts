@@ -23,10 +23,10 @@ import {
 } from "./workspace-camera";
 
 export const LIVE_FRAME_LIMIT = 4;
-export const RACE_SECTION_PAD_X = 48;
-export const RACE_SECTION_PAD_TOP = 76;
-export const RACE_SECTION_PAD_BOTTOM = 44;
-export const RACE_CANDIDATE_GAP = 64;
+export const RACE_SECTION_PAD_X = 40;
+export const RACE_SECTION_PAD_TOP = 56;
+export const RACE_SECTION_PAD_BOTTOM = 40;
+export const RACE_CANDIDATE_GAP = 56;
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
 export interface CanvasRaceLayout {

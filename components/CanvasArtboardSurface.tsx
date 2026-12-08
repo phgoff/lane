@@ -340,8 +340,8 @@ export function CanvasRaceSectionArtboards(props: {
         testID={`canvas-race-section-${props.layout.race.raceId}`}
         onWheel={props.camera.onViewportWheel} onPinch={props.camera.onViewportPinch}
         onPressDown={(e) => props.pointer.startBackdropMarquee(e.pagePosition)}
-        class="absolute rounded-xl border border-hairline"
-        classList={{ "bg-field/45": !props.metalBackdrop?.() }}
+        class="absolute rounded-2xl corner-squircle border border-hairline"
+        classList={{ "bg-field/35": !props.metalBackdrop?.() }}
         style={{
           left: props.camera.docToWorldX(props.layout.sectionX), top: props.camera.docToWorldY(props.layout.sectionY),
           width: props.layout.sectionW, height: props.layout.sectionH, cursor: dragged() ? "grabbing" : "default", transform: tf(),
