@@ -1511,6 +1511,22 @@ test("Chat skill picker discovers project and personal skills via $ and / trigge
   await app.waitFor("id:chat-mention-picker");
   await app.keyboard.press("Escape");
   await app.waitFor("id:chat-mention-picker", { state: "gone" });
+
+  // Send a message with an attached skill and verify the sent bubble keeps $skill inline with text (no pill row).
+  await app.clear(composer);
+  await app.press("id:chat-model-trigger");
+  await app.press("id:chat-harness-tabs >> role:button[Fixture Agent]");
+  await app.waitFor(FIXTURE_MODEL);
+  await app.press(FIXTURE_MODEL);
+  await app.type(composer, "can you read this skill?");
+  await app.press("role:button[Send]");
+  await app.waitFor("$frontend-design can you read this skill?");
+  expect(app.shows("id:chat-user-pills")).toBe(false);
+  await app.waitUntil(() => !app.shows("role:button[Stop turn]"));
+  await app.screenshot(".e2e-shots/verify-skill-inline-message-light.png");
+  await app.setColorScheme("dark");
+  await app.screenshot(".e2e-shots/verify-skill-inline-message-dark.png");
+  await app.setColorScheme("light");
 }, 120000);
 
 test("Live Preview stage canvas and device shell align top-left across zoom changes on macOS", async () => {

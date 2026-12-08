@@ -2,13 +2,16 @@ import {
   AnimatedValue, Canvas, cleanup as onCleanup, colorScheme, computed, effect,
   lifecycle, Path2D, reduceMotion, signal, Text, token, untracked, View,
 } from "nsh";
-import type { AgentCanvasPhase, AgentElementTarget } from "../store/agent";
+import { harnessIconId, type AgentCanvasPhase, type AgentElementTarget } from "../store/agent";
+import type { LayerNode } from "../types";
+import { HarnessIcon } from "../ui";
 import { tintRgba } from "../ui/thinking-orbs-engine";
 
 export interface AgentCursorTrack {
   key: string;
   label: string;
   color?: string;
+  harness?: string;
   targets: AgentElementTarget[];
 }
 
@@ -48,12 +51,54 @@ const MULTI_TARGET_OFFSETS: ReadonlyArray<readonly [number, number]> = [
   [0.44, 0.56],
 ];
 
-const FRAME_PATROL_OFFSETS: ReadonlyArray<readonly [number, number]> = [
-  [0.30, 0.24],
-  [0.66, 0.36],
-  [0.40, 0.58],
-  [0.62, 0.72],
+const FRAME_PATROL_PATTERNS: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
+  [
+    [0.30, 0.24],
+    [0.66, 0.36],
+    [0.40, 0.58],
+    [0.62, 0.72],
+  ],
+  [
+    [0.68, 0.22],
+    [0.32, 0.44],
+    [0.64, 0.64],
+    [0.28, 0.32],
+  ],
+  [
+    [0.46, 0.18],
+    [0.24, 0.52],
+    [0.70, 0.46],
+    [0.38, 0.74],
+  ],
+  [
+    [0.26, 0.38],
+    [0.58, 0.20],
+    [0.72, 0.60],
+    [0.34, 0.68],
+  ],
 ];
+
+const LANDMARK_HIT_OFFSETS: ReadonlyArray<readonly [number, number]> = [
+  [0.36, 0.46],
+  [0.62, 0.42],
+  [0.44, 0.58],
+  [0.56, 0.48],
+];
+
+export function hashCursorSeed(seed: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function rotateArray<T>(items: ReadonlyArray<T>, offset: number): T[] {
+  if (items.length <= 1) return [...items];
+  const shift = ((offset % items.length) + items.length) % items.length;
+  return shift === 0 ? [...items] : [...items.slice(shift), ...items.slice(0, shift)];
+}
 
 const SMALL_ORBIT_OFFSETS: ReadonlyArray<readonly [number, number]> = [
   [-0.55, -0.35],
@@ -91,6 +136,7 @@ export function groupCursorTracks(
   defaultLabel: string,
   defaultColor?: string,
   defaultKey?: string,
+  defaultHarness?: string,
 ): AgentCursorTrack[] {
   const cleanDefault = defaultLabel.trim() || "Agent";
   const fallbackKey = (defaultKey ?? cleanDefault).trim().toLowerCase() || "agent";
@@ -102,18 +148,26 @@ export function groupCursorTracks(
     const existing = byKey.get(key);
     if (existing) {
       existing.targets.push(target);
+      if (!existing.harness && target.agentHarness) existing.harness = target.agentHarness;
     } else {
       byKey.set(key, {
         key,
         label,
         color: target.agentColor ?? defaultColor,
+        harness: target.agentHarness ?? defaultHarness,
         targets: [target],
       });
     }
   }
 
   if (byKey.size === 0 && active) {
-    byKey.set(fallbackKey, { key: fallbackKey, label: cleanDefault, color: defaultColor, targets: [] });
+    byKey.set(fallbackKey, {
+      key: fallbackKey,
+      label: cleanDefault,
+      color: defaultColor,
+      harness: defaultHarness,
+      targets: [],
+    });
   }
 
   return Array.from(byKey.values());
@@ -136,10 +190,12 @@ function buildSingleTargetWaypoints(
   outerH: number,
   offsetX: number,
   offsetY: number,
+  seedHash: number | null,
 ): CursorWaypoint[] {
   const rect = target.rect;
+  const shift = seedHash === null ? 0 : seedHash % 4;
   if (rect.width >= 140 && rect.height >= 96) {
-    return SINGLE_TARGET_OFFSETS.map(([rx, ry]) => ({
+    return rotateArray(SINGLE_TARGET_OFFSETS, shift).map(([rx, ry]) => ({
       ...clampPoint(offsetX + rect.x + rect.width * rx, offsetY + rect.y + rect.height * ry, outerW, outerH),
       targetIndex: 0,
     }));
@@ -148,10 +204,68 @@ function buildSingleTargetWaypoints(
   const cy = offsetY + rect.y + rect.height * 0.5;
   const rx = Math.min(48, Math.max(22, rect.width * 0.6));
   const ry = Math.min(28, Math.max(16, rect.height * 0.75));
-  return SMALL_ORBIT_OFFSETS.map(([dx, dy]) => ({
+  return rotateArray(SMALL_ORBIT_OFFSETS, shift).map(([dx, dy]) => ({
     ...clampPoint(cx + dx * rx, cy + dy * ry, outerW, outerH),
     targetIndex: 0,
   }));
+}
+
+function buildLandmarkWaypoints(
+  layers: ReadonlyArray<LayerNode>,
+  outerW: number,
+  outerH: number,
+  offsetX: number,
+  offsetY: number,
+  patrolH: number,
+  seedHash: number,
+): CursorWaypoint[] {
+  const candidates: Array<{ x: number; y: number; area: number }> = [];
+  for (const node of layers) {
+    const r = node.rect;
+    if (!r || r.width < 44 || r.height < 20) continue;
+    if (r.width > outerW * 0.94 && r.height > outerH * 0.6) continue;
+    const cy = offsetY + r.y + r.height * 0.5;
+    if (cy < 28 || cy > patrolH) continue;
+    const [rx, ry] = LANDMARK_HIT_OFFSETS[(candidates.length + seedHash) % LANDMARK_HIT_OFFSETS.length] ?? [0.45, 0.5];
+    const pt = clampPoint(offsetX + r.x + r.width * rx, offsetY + r.y + r.height * ry, outerW, outerH);
+    candidates.push({ x: pt.x, y: pt.y, area: r.width * r.height });
+  }
+  if (candidates.length < 2) return [];
+
+  const minSpacing = Math.max(56, Math.min(110, outerW * 0.22));
+  const rotated = rotateArray(candidates, seedHash % candidates.length);
+  const picked: CursorWaypoint[] = [];
+  for (const c of rotated) {
+    if (picked.some((p) => Math.hypot(p.x - c.x, p.y - c.y) < minSpacing)) continue;
+    picked.push({ x: c.x, y: c.y, targetIndex: -1 });
+    if (picked.length >= 4) break;
+  }
+  return picked.length >= 2 ? picked : [];
+}
+
+function buildSeededFramePatrol(
+  outerW: number,
+  outerH: number,
+  patrolH: number,
+  seedHash: number | null,
+): CursorWaypoint[] {
+  if (seedHash === null) {
+    const pattern = FRAME_PATROL_PATTERNS[0] ?? [];
+    return pattern.map(([rx, ry]) => ({
+      ...clampPoint(outerW * rx, patrolH * ry, outerW, outerH),
+      targetIndex: -1,
+    }));
+  }
+  const pattern = FRAME_PATROL_PATTERNS[seedHash % FRAME_PATROL_PATTERNS.length] ?? FRAME_PATROL_PATTERNS[0] ?? [];
+  const rotated = rotateArray(pattern, (seedHash >>> 3) % pattern.length);
+  return rotated.map(([rx, ry], idx) => {
+    const jx = ((((seedHash >>> (idx * 4)) & 7) - 3.5) / 3.5) * 0.04;
+    const jy = ((((seedHash >>> (idx * 4 + 2)) & 7) - 3.5) / 3.5) * 0.04;
+    return {
+      ...clampPoint(outerW * (rx + jx), patrolH * (ry + jy), outerW, outerH),
+      targetIndex: -1,
+    };
+  });
 }
 
 export function buildCursorWaypoints(
@@ -160,9 +274,12 @@ export function buildCursorWaypoints(
   outerH: number,
   offsetX = 0,
   offsetY = 0,
+  seed?: string,
+  layers?: ReadonlyArray<LayerNode>,
 ): CursorWaypoint[] {
   const w = Math.max(80, outerW);
   const h = Math.max(80, outerH);
+  const seedHash = seed ? hashCursorSeed(seed) : null;
 
   if (targets.length > 1) {
     return targets.map((target, idx) => {
@@ -177,14 +294,16 @@ export function buildCursorWaypoints(
   }
 
   if (targets.length === 1 && targets[0]) {
-    return buildSingleTargetWaypoints(targets[0], w, h, offsetX, offsetY);
+    return buildSingleTargetWaypoints(targets[0], w, h, offsetX, offsetY, seedHash);
   }
 
   const patrolH = Math.min(h, Math.max(w * 1.15, 720));
-  return FRAME_PATROL_OFFSETS.map(([rx, ry]) => ({
-    ...clampPoint(w * rx, patrolH * ry, w, h),
-    targetIndex: -1,
-  }));
+  if (layers && layers.length > 0 && seedHash !== null) {
+    const landmarkPts = buildLandmarkWaypoints(layers, w, h, offsetX, offsetY, patrolH, seedHash);
+    if (landmarkPts.length >= 2) return landmarkPts;
+  }
+
+  return buildSeededFramePatrol(w, h, patrolH, seedHash);
 }
 
 export function nextWaypointIndex(
@@ -284,10 +403,18 @@ interface CursorMotionState {
   arcSign: 1 | -1;
 }
 
-function resolveDwellMs(shouldLoop: boolean, targetCount: number, initialDelay?: number): number {
+function resolveDwellMs(
+  shouldLoop: boolean,
+  targetCount: number,
+  motionSeed: number,
+  step: number,
+  initialDelay?: number,
+): number {
   if (initialDelay !== undefined) return initialDelay;
-  if (!shouldLoop) return 620;
-  return targetCount >= 2 ? 900 : 1050;
+  if (!shouldLoop) return 560;
+  const base = targetCount >= 2 ? 720 : 820;
+  const jitter = (((motionSeed + step * 37) % 7) - 3) * 55;
+  return Math.max(420, base + jitter);
 }
 
 function startCursorPatrol(opts: {
@@ -295,17 +422,20 @@ function startCursorPatrol(opts: {
   waypoints: ReadonlyArray<CursorWaypoint>;
   targetCount: number;
   isActive: boolean;
+  motionSeed: number;
   cursorX: AnimatedValue;
   cursorY: AnimatedValue;
   setActiveTargetIndex: (index: number) => void;
 }): () => void {
-  const { state, waypoints, targetCount, isActive, cursorX, cursorY, setActiveTargetIndex } = opts;
+  const { state, waypoints, targetCount, isActive, motionSeed, cursorX, cursorY, setActiveTargetIndex } = opts;
   const first = waypoints[0];
   if (!first) return () => {};
 
   let cancelled = false;
   let rafId: number | undefined;
   let dwellTimer: ReturnType<typeof setTimeout> | undefined;
+  let stepCounter = 0;
+  const speedScale = 0.88 + ((motionSeed >>> 4) % 7) * 0.045;
 
   const stop = () => {
     cancelled = true;
@@ -325,7 +455,7 @@ function startCursorPatrol(opts: {
     const from = { x: state.curX, y: state.curY };
     const dist = Math.hypot(wp.x - from.x, wp.y - from.y);
     if (dist < 1.5) { snap(wp); onDone(); return; }
-    const duration = glideDurationMs(dist);
+    const duration = Math.round(glideDurationMs(dist) * speedScale);
     const sign = state.arcSign;
     state.arcSign = sign === 1 ? -1 : 1;
     const startedAt = Date.now();
@@ -357,7 +487,8 @@ function startCursorPatrol(opts: {
   const scheduleNext = (idx: number, dir: 1 | -1, initialDelay?: number) => {
     if (cancelled) return;
     if (!shouldLoop && !(shouldRevealOnce && idx + 1 < waypoints.length)) return;
-    const dwellMs = resolveDwellMs(shouldLoop, targetCount, initialDelay);
+    const dwellMs = resolveDwellMs(shouldLoop, targetCount, motionSeed, stepCounter, initialDelay);
+    stepCounter += 1;
     dwellTimer = setTimeout(() => {
       dwellTimer = undefined;
       if (cancelled) return;
@@ -369,12 +500,19 @@ function startCursorPatrol(opts: {
     }, dwellMs);
   };
 
+  const mountDelay = 140 + (motionSeed % 5) * 95;
   if (!state.hasMounted) {
     state.hasMounted = true;
     snap(first);
-    scheduleNext(0, 1, 160);
+    scheduleNext(0, 1, mountDelay);
   } else {
-    glideTo(first, () => scheduleNext(0, 1));
+    const distToFirst = Math.hypot(first.x - state.curX, first.y - state.curY);
+    if (distToFirst < 16 && shouldLoop && waypoints[1]) {
+      setActiveTargetIndex(first.targetIndex);
+      scheduleNext(0, 1, 180);
+    } else {
+      glideTo(first, () => scheduleNext(0, 1));
+    }
   }
 
   return stop;
@@ -388,13 +526,25 @@ function AgentPresenceCursor(props: {
   outerH: () => number;
   offsetX: () => number;
   offsetY: () => number;
+  frameId: () => string | undefined;
+  layers: () => ReadonlyArray<LayerNode> | undefined;
   defaultColor: () => string;
   phase: () => AgentCanvasPhase | undefined;
   action: () => string | undefined;
   invZoomAnim: AnimatedValue;
 }) {
+  const seedKey = () => `${props.track().key}:${props.frameId() ?? ""}`;
+  const motionSeed = () => hashCursorSeed(seedKey());
   const rawWaypoints = () =>
-    buildCursorWaypoints(props.track().targets, props.outerW(), props.outerH(), props.offsetX(), props.offsetY());
+    buildCursorWaypoints(
+      props.track().targets,
+      props.outerW(),
+      props.outerH(),
+      props.offsetX(),
+      props.offsetY(),
+      seedKey(),
+      props.layers(),
+    );
   const routeKey = computed(() => waypointSignature(rawWaypoints()));
 
   const initPoint = rawWaypoints()[0] ?? { x: 40, y: 40, targetIndex: -1 };
@@ -405,7 +555,7 @@ function AgentPresenceCursor(props: {
     curX: initPoint.x,
     curY: initPoint.y,
     hasMounted: false,
-    arcSign: 1,
+    arcSign: (motionSeed() & 1) === 0 ? 1 : -1,
   };
 
   effect(() => {
@@ -415,6 +565,7 @@ function AgentPresenceCursor(props: {
     const backgrounded = lifecycle() === "background";
     const waypoints = untracked(rawWaypoints);
     const targetCount = untracked(() => props.track().targets.length);
+    const seed = untracked(motionSeed);
     const first = waypoints[0];
     if (!first) return;
 
@@ -433,6 +584,7 @@ function AgentPresenceCursor(props: {
       waypoints,
       targetCount,
       isActive,
+      motionSeed: seed,
       cursorX,
       cursorY,
       setActiveTargetIndex: (index) => activeTargetIndex.set(index),
@@ -453,6 +605,7 @@ function AgentPresenceCursor(props: {
   });
 
   const agentName = () => props.track().label;
+  const trackHarness = () => props.track().harness;
   const statusText = () => formatCursorStatus(props.action(), props.phase(), focusedTarget()?.state);
   const showStatus = () => statusText().toLowerCase() !== agentName().toLowerCase();
 
@@ -496,8 +649,15 @@ function AgentPresenceCursor(props: {
         />
         <View
           testID={props.index() === 0 ? "agent-canvas-cursor-pill" : undefined}
-          class="absolute left-[10px] top-[10px] rounded-md border border-floating-border bg-popover px-1.5 py-[2px] flex-row items-center gap-1 max-w-[148px] shadow-xs"
+          class="absolute left-[10px] top-[10px] rounded-md border border-floating-border bg-popover px-1.5 py-[2px] flex-row items-center gap-1 max-w-[152px] shadow-xs"
         >
+          <If when={trackHarness()}>
+            {(harness) => (
+              <View testID={props.index() === 0 ? "agent-canvas-cursor-icon" : undefined} class="shrink-0">
+                <HarnessIcon harness={harnessIconId(harness())} size={11} />
+              </View>
+            )}
+          </If>
           <Text class="text-[10px] leading-[13px] font-medium text-foreground line-clamp-1 shrink">
             {agentName()}
           </Text>
@@ -515,7 +675,8 @@ function AgentPresenceCursor(props: {
 
 export function AgentCanvasCursor(props: {
   active: boolean; width: number; height: number; offsetX?: number; offsetY?: number;
-  agentKey?: string; label?: string; color?: string; phase?: AgentCanvasPhase; action?: string;
+  frameId?: string; layers?: ReadonlyArray<LayerNode>;
+  agentKey?: string; label?: string; harness?: string; color?: string; phase?: AgentCanvasPhase; action?: string;
   targets?: ReadonlyArray<AgentElementTarget>; invZoomAnim: AnimatedValue; borderRadius?: number; ghost?: boolean;
 }) {
   const ink = () => {
@@ -524,7 +685,7 @@ export function AgentCanvasCursor(props: {
   };
 
   const tracks = computed<AgentCursorTrack[]>(() =>
-    groupCursorTracks(props.targets ?? [], props.active, props.label ?? "Agent", props.color, props.agentKey),
+    groupCursorTracks(props.targets ?? [], props.active, props.label ?? "Agent", props.color, props.agentKey, props.harness),
   );
 
   return (
@@ -539,6 +700,8 @@ export function AgentCanvasCursor(props: {
             outerH={() => props.height}
             offsetX={() => props.offsetX ?? 0}
             offsetY={() => props.offsetY ?? 0}
+            frameId={() => props.frameId}
+            layers={() => props.layers}
             defaultColor={ink}
             phase={() => props.phase}
             action={() => props.action}
@@ -552,7 +715,7 @@ export function AgentCanvasCursor(props: {
 
 export function GhostBuildingArtboard(props: {
   width: number; height: number; left: number; top: number;
-  label?: string; phase?: AgentCanvasPhase; action?: string; invZoomAnim: AnimatedValue;
+  label?: string; harness?: string; phase?: AgentCanvasPhase; action?: string; invZoomAnim: AnimatedValue;
 }) {
   return (
     <View testID="ghost-building-artboard" class="absolute pointer-events-none" style={{ left: props.left, top: props.top, width: props.width, height: props.height }}>
@@ -582,7 +745,9 @@ export function GhostBuildingArtboard(props: {
         active
         width={props.width}
         height={props.height}
+        frameId="ghost-building-artboard"
         label={props.label}
+        harness={props.harness}
         phase={props.phase}
         action={props.action}
         invZoomAnim={props.invZoomAnim}

@@ -14,14 +14,16 @@ import {
   nativeRaceRunCandidates, nativeRaceSetBlindMode, nativeRaceStartSlots, type RaceCandidate,
   type RaceSession, type RaceSlotInput,
 } from "../bridge/race";
+import { formatCompactModelName } from "../components/model-label";
 import type {
   AgentActivityStep, ChatAgent, ChatCompaction, ChatHandoff, ChatMessage, ChatSession, LayerNode, McpSearchCard,
   PickedElement, ReasoningEffort, TraceStep, TurnChange, TurnUsage,
 } from "../types";
 import { classifyCanvasActivity, formatSelectorLabel, type AgentCanvasActivity, type AgentCanvasPhase } from "../ui/activity-classifier";
 import {
-  extractSelectorClues, finishAgentFrameWork, liveAgentTargetsForFrame, matchLayersForClues,
-  reconcileAgentLayerDiff, setAgentBuildingTargets, snapshotAgentBeforeLayers, type AgentElementTarget,
+  clearAllAgentTargetsForProject, extractSelectorClues, finishAgentFrameWork, finishAllAgentWorkForProject,
+  liveAgentTargetsForFrame, matchLayersForClues, reconcileAgentLayerDiff, setAgentBuildingTargets,
+  snapshotAgentBeforeLayers, visibleCursorTargetsForFrame, type AgentElementTarget, type TargetAttribution,
 } from "./agent-targets";
 import { invalidateProjectCaches, projectBySlug, redoProject, syncHistoryFlags, syncProjectRevision, undoProject } from "./projects";
 import { enrichPromptWithInlineSkills } from "./skills";
@@ -34,7 +36,7 @@ import {
 
 export {
   deriveSessionContextSnapshot, formatCompactTokens, formatTurnCost, formatTurnTelemetry, formatTurnUsageStats,
-  inferModelContextSize, liveAgentTargetsForFrame,
+  inferModelContextSize, liveAgentTargetsForFrame, visibleCursorTargetsForFrame,
 };
 export type {
   AgentCanvasActivity, AgentCanvasPhase, AgentElementTarget, ContextMeterLevel, ReasoningEffort,
@@ -55,6 +57,7 @@ export interface SelectionContextChip {
 export interface SquadSlotConfig { id: string; harness: AcpHarness; model: string; effort: string; color: string; }
 export interface SquadPlayer {
   id: string; turnId: string; harness: AcpHarness; label: string; color: string;
+  slotIndex: number; model: string;
   frameId: string; frameTitle: string; phase: AgentCanvasPhase; action: string;
   status: "running" | "done" | "error" | "cancelled";
 }
@@ -82,7 +85,7 @@ interface RunningSquadWorker {
 interface SquadQueueState {
   userPrompt: string; chatId: string; assistantMsgId: string; totalFrames: number;
   queue: Array<{ id: string; title: string; file: string }>;
-  completedRecaps: Array<{ label: string; frameTitle: string; status: SquadPlayer["status"] }>;
+  completedRecaps: Array<{ label: string; slotIndex: number; frameTitle: string; status: SquadPlayer["status"] }>;
 }
 
 type TerminalTurnStatus = "completed" | "cancelled" | "failed";
@@ -690,6 +693,21 @@ export const activeAgentModel = (): AgentModelOption => {
   return { id, label: id, harness, provider: providerForHarness(harness) };
 };
 
+export function resolveCompactAgentLabel(harness: AcpHarness, modelOrLabel?: string | null): string {
+  const harnessName = agentHarnessLabel(harness);
+  const compact = formatCompactModelName(modelOrLabel, {
+    harnessLabel: harnessName,
+    catalogModels: modelsForHarness(harness),
+  });
+  return compact === "Default" ? harnessName : compact;
+}
+
+export const activeAgentModelLabel = (): string => {
+  const harness = acpHarness();
+  const model = activeAgentModel();
+  return resolveCompactAgentLabel(harness, model.label || model.id);
+};
+
 function selectedChatAgent(): ChatAgent {
   const model = activeAgentModel();
   return { harness: model.harness, modelId: model.id, label: model.label };
@@ -821,17 +839,48 @@ function setTurnView(slug: string, status: AcpTurnStatus, frameIds = activeWorki
 }
 
 function focusWorkingFrame(slug: string, frameId: string): void {
-  const current = activeWorkingFrameIds(slug);
-  if (current.length === 1 && current[0] === frameId) return;
+  const previous = turnViewByProject()[slug]?.frameIds ?? [];
+  if (previous.length === 1 && previous[0] === frameId) return;
+  for (const prevId of previous) {
+    if (prevId !== frameId && !squadPlayerForFrame(slug, prevId)) {
+      finishAgentFrameWork(slug, prevId);
+    }
+  }
   snapshotAgentBeforeLayers(slug, frameId, layersForFrame(slug, frameId));
   setTurnView(slug, activeAcpTurnStatus(slug), [frameId]);
+}
+
+function buildPickedElementTarget(
+  picked: PickedElement,
+  frame: { width: number; height: number },
+  attribution?: TargetAttribution,
+): AgentElementTarget | null {
+  if (!picked.rect || picked.rect.width < 16 || picked.rect.height < 12) return null;
+  return {
+    id: `build:${picked.selector}`,
+    selector: picked.selector,
+    tag: picked.tagName.toLowerCase(),
+    label: formatSelectorLabel(picked.selector, picked.tagName, picked.text),
+    rect: {
+      x: Math.max(0, Math.round(picked.rect.x)),
+      y: Math.max(0, Math.round(picked.rect.y)),
+      width: Math.min(Math.round(picked.rect.width), frame.width),
+      height: Math.min(Math.round(picked.rect.height), frame.height),
+    },
+    state: "building",
+    ...(attribution?.agentId ? { agentId: attribution.agentId } : {}),
+    ...(attribution?.agentLabel ? { agentLabel: attribution.agentLabel } : {}),
+    ...(attribution?.agentColor ? { agentColor: attribution.agentColor } : {}),
+    ...(attribution?.agentHarness ? { agentHarness: attribution.agentHarness } : {}),
+    updatedAt: Date.now(),
+  };
 }
 
 function primeAgentTargetsFromText(
   slug: string,
   frameId: string,
   textHint: string,
-  attribution?: { agentLabel?: string; agentColor?: string },
+  attribution?: TargetAttribution,
   includePicked = false,
 ): void {
   const frame = projectBySlug(slug)?.project.frames.find((f) => f.id === frameId);
@@ -841,23 +890,9 @@ function primeAgentTargetsFromText(
   const picked = includePicked && activeFrameId() === frameId ? currentPickedElement() : null;
   if (picked?.selector) clues.unshift({ kind: "selector", value: picked.selector });
   let matched = matchLayersForClues(layers, clues, frame.width, frame.height, 3, attribution);
-  if (matched.length === 0 && picked?.rect && picked.rect.width >= 16 && picked.rect.height >= 12) {
-    matched = [{
-      id: `build:${picked.selector}`,
-      selector: picked.selector,
-      tag: picked.tagName.toLowerCase(),
-      label: formatSelectorLabel(picked.selector, picked.tagName, picked.text),
-      rect: {
-        x: Math.max(0, Math.round(picked.rect.x)),
-        y: Math.max(0, Math.round(picked.rect.y)),
-        width: Math.min(Math.round(picked.rect.width), frame.width),
-        height: Math.min(Math.round(picked.rect.height), frame.height),
-      },
-      state: "building",
-      ...(attribution?.agentLabel ? { agentLabel: attribution.agentLabel } : {}),
-      ...(attribution?.agentColor ? { agentColor: attribution.agentColor } : {}),
-      updatedAt: Date.now(),
-    }];
+  if (matched.length === 0 && picked) {
+    const pickedTarget = buildPickedElementTarget(picked, frame, attribution);
+    if (pickedTarget) matched = [pickedTarget];
   }
   if (matched.length > 0) setAgentBuildingTargets(slug, frameId, matched);
 }
@@ -870,6 +905,9 @@ export function handleAgentFrameLayersUpdated(
   const frame = projectBySlug(slug)?.project.frames.find((f) => f.id === frameId);
   if (!frame) return;
   const player = squadPlayerForFrame(slug, frameId);
+  const attribution: TargetAttribution = player
+    ? { agentId: player.id, agentLabel: player.label, agentColor: player.color, agentHarness: player.harness }
+    : { agentId: "primary-agent", agentLabel: activeAgentModelLabel(), agentHarness: activeAcpHarness() };
   reconcileAgentLayerDiff(
     slug,
     frameId,
@@ -877,7 +915,7 @@ export function handleAgentFrameLayersUpdated(
     frame.width,
     frame.height,
     activeWorkingFrameIds(slug).includes(frameId),
-    player ? { agentLabel: player.label, agentColor: player.color } : undefined,
+    attribution,
   );
 }
 
@@ -1865,21 +1903,21 @@ export function removeSquadSlot(index: number): void {
 
 export const resetSquadSlots = (): void => customSquadSlots.set(null);
 
+export function resolveSquadSlotDisplayLabel(harness: AcpHarness, model: string): string {
+  return resolveCompactAgentLabel(harness, model);
+}
+
 function pickSquadSlots(count: number): ResolvedSquadSlot[] {
   const configured = configuredSquadSlots();
   const activeId = acpHarness();
   const limit = Math.min(count, configured.length);
   const slots: ResolvedSquadSlot[] = [];
-  const labelUseCount = new Map<string, number>();
   for (let i = 0; i < limit; i += 1) {
     const cfg = configured[i];
     if (!cfg) continue;
-    const baseLabel = agentHarnessLabel(cfg.harness);
-    const used = (labelUseCount.get(baseLabel) ?? 0) + 1;
-    labelUseCount.set(baseLabel, used);
     slots.push({
       harness: cfg.harness,
-      label: used === 1 ? baseLabel : `${baseLabel} ${used}`,
+      label: resolveSquadSlotDisplayLabel(cfg.harness, cfg.model),
       model: cfg.model,
       effort: cfg.effort || (cfg.harness === activeId ? reasoningEffort() : "high"),
       color: cfg.color,
@@ -1899,12 +1937,14 @@ function makeSquadPlayer(
   id: string,
   turnId: string,
   slot: ResolvedSquadSlot,
+  slotIndex: number,
   frame: { id: string; title: string },
   action: string,
   status: SquadPlayer["status"],
 ): SquadPlayer {
   return {
     id, turnId, harness: slot.harness, label: slot.label, color: slot.color,
+    slotIndex, model: slot.model,
     frameId: frame.id, frameTitle: frame.title, phase: "thinking", action, status,
   };
 }
@@ -1936,7 +1976,7 @@ function launchSquadWorkerForFrame(
       chatId: `${queueState.chatId}::squad-${slotIndex + 1}`,
       options: { model: slot.model, effort: slot.effort, restartSession: true },
     });
-    const player = makeSquadPlayer(playerId, handle.turnId, slot, frame, "Connecting", "running");
+    const player = makeSquadPlayer(playerId, handle.turnId, slot, slotIndex, frame, "Connecting", "running");
     const worker: RunningSquadWorker = {
       slug, chatId: queueState.chatId, assistantMsgId: queueState.assistantMsgId, slotIndex, slot, player,
       lastEventSeq: 0, observedStatus: handle.status, readingBatch: false, lastLiveSyncAt: Date.now(), summaryText: "",
@@ -1946,7 +1986,7 @@ function launchSquadWorkerForFrame(
     return { player, worker };
   } catch (err) {
     appendChatMessage(slug, "system", `${slot.label} (${frame.title}) failed to start: ${String(err)}`, undefined, queueState.chatId);
-    return { player: makeSquadPlayer(playerId, "", slot, frame, "Failed", "error") };
+    return { player: makeSquadPlayer(playerId, "", slot, slotIndex, frame, "Failed", "error") };
   }
 }
 
@@ -1990,7 +2030,7 @@ function dispatchSquadWorkers(
     const launched = launchSquadWorkerForFrame(slug, queueState, slot, idx, frame, 40 * idx);
     players.push(launched.player);
     if (launched.worker) workers.push(launched.worker);
-    else queueState.completedRecaps.push({ label: launched.player.label, frameTitle: launched.player.frameTitle, status: "error" });
+    else queueState.completedRecaps.push({ label: launched.player.label, slotIndex: launched.player.slotIndex, frameTitle: launched.player.frameTitle, status: "error" });
   }
 
   runningSquadByProject.set(slug, workers);
@@ -2010,10 +2050,17 @@ function applySquadWorkerEvent(worker: RunningSquadWorker, ev: AcpTurnEvent): bo
     const activity = classifyCanvasActivity(label, ev.meta ?? undefined, ev.toolKind ?? undefined);
     updateSquadPlayerState(slug, player.id, { phase: activity.phase, action: activity.action });
     if (activity.phase === "writing" || activity.phase === "reviewing") {
-      primeAgentTargetsFromText(slug, player.frameId, `${ev.meta ?? ""} ${ev.toolName ?? ""} ${ev.message}`, {
-        agentLabel: player.label,
-        agentColor: player.color,
-      });
+      primeAgentTargetsFromText(
+        slug,
+        player.frameId,
+        `${ev.meta ?? ""} ${ev.toolName ?? ""} ${ev.message} ${(ev.detail ?? "").slice(0, 4000)}`,
+        {
+          agentId: player.id,
+          agentLabel: player.label,
+          agentColor: player.color,
+          agentHarness: player.harness,
+        },
+      );
     }
     return isMutationEvent(ev);
   }
@@ -2050,6 +2097,7 @@ function stealNextSquadFrame(
     }
     queueState.completedRecaps.push({
       label: launched.player.label,
+      slotIndex: launched.player.slotIndex,
       frameTitle: launched.player.frameTitle,
       status: "error",
     });
@@ -2071,11 +2119,19 @@ function finalizeSquadRun(slug: string, worker: RunningSquadWorker, queueState: 
   const recaps =
     queueState && queueState.completedRecaps.length > 0
       ? queueState.completedRecaps
-      : allPlayers.map((p) => ({ label: p.label, frameTitle: p.frameTitle, status: p.status }));
+      : allPlayers.map((p) => ({ label: p.label, slotIndex: p.slotIndex, frameTitle: p.frameTitle, status: p.status }));
   const overallStatus = resolveOverallSquadStatus(recaps);
-  const recapLines = recaps.map(
-    (p) => `- **${p.label}**: **${p.frameTitle}** (${p.status === "done" ? "done" : p.status})`,
-  );
+  const slotsByLabel = new Map<string, Set<number>>();
+  for (const r of recaps) {
+    const set = slotsByLabel.get(r.label) ?? new Set<number>();
+    set.add(r.slotIndex);
+    slotsByLabel.set(r.label, set);
+  }
+  const recapLines = recaps.map((p) => {
+    const hasDuplicateModel = (slotsByLabel.get(p.label)?.size ?? 0) > 1;
+    const tag = hasDuplicateModel ? `${p.label} (P${p.slotIndex + 1})` : p.label;
+    return `- **${tag}**: **${p.frameTitle}** (${p.status === "done" ? "done" : p.status})`;
+  });
 
   batch(() => {
     updateSessionMessage(slug, worker.chatId, worker.assistantMsgId, (m) => ({
@@ -2085,6 +2141,8 @@ function finalizeSquadRun(slug: string, worker: RunningSquadWorker, queueState: 
         : `**Squad completed (${recaps.length} screens across ${allPlayers.length} players):**\n${recapLines.join("\n")}`,
       turnStatus: overallStatus === "completed" ? "done" : overallStatus,
     }));
+    if (overallStatus === "completed") finishAllAgentWorkForProject(slug);
+    else clearAllAgentTargetsForProject(slug);
     setTurnView(slug, overallStatus, []);
     invalidateProjectCaches(slug);
     persistChatHistory(slug, true);
@@ -2100,7 +2158,12 @@ function finishSquadWorker(worker: RunningSquadWorker, status: TerminalTurnStatu
   syncProjectRevision(slug);
 
   const queueState = pendingSquadQueueByProject.get(slug);
-  queueState?.completedRecaps.push({ label: player.label, frameTitle: player.frameTitle, status: outcome.status });
+  queueState?.completedRecaps.push({
+    label: player.label,
+    slotIndex: player.slotIndex,
+    frameTitle: player.frameTitle,
+    status: outcome.status,
+  });
 
   const remaining = (runningSquadByProject.get(slug) ?? []).filter((w) => w !== worker);
   if (status !== "cancelled" && queueState && queueState.queue.length > 0) {
@@ -2385,9 +2448,14 @@ function dispatchAcpTurn(
     const initialFrameIds = extractMentionedFrameIds(displayPrompt, projectBySlug(slug)?.project.frames ?? []);
     const activeId = activeFrameId();
     if (initialFrameIds.length === 0 && activeId) initialFrameIds.push(activeId);
+    const initialAttribution: TargetAttribution = {
+      agentId: "primary-agent",
+      agentLabel: resolveCompactAgentLabel(agent.harness, agent.label || agent.modelId),
+      agentHarness: agent.harness,
+    };
     for (const id of initialFrameIds) {
       snapshotAgentBeforeLayers(slug, id, layersForFrame(slug, id));
-      primeAgentTargetsFromText(slug, id, displayPrompt, undefined, true);
+      primeAgentTargetsFromText(slug, id, displayPrompt, initialAttribution, true);
     }
     setTurnView(slug, handle.status, initialFrameIds);
     syncHistoryFlags(slug);
@@ -2407,20 +2475,33 @@ function resolveToolStepMeta(ev: AcpTurnEvent, rawLabel: string): string | undef
   return !ev.toolId && ev.message && ev.message !== rawLabel ? ev.message.slice(0, 80) : undefined;
 }
 
-function primeToolTargets(slug: string, rawLabel: string, meta: string | undefined, ev: AcpTurnEvent, toolText: string): void {
+function primeToolTargets(
+  turn: RunningTurn,
+  rawLabel: string,
+  meta: string | undefined,
+  ev: AcpTurnEvent,
+  toolText: string,
+): void {
+  const { slug, agent } = turn;
   const touchedFrame = matchFrameInText(projectBySlug(slug)?.project.frames ?? [], toolText);
   if (touchedFrame) focusWorkingFrame(slug, touchedFrame.id);
   const toolActivity = classifyCanvasActivity(rawLabel, meta, ev.toolKind ?? undefined);
   if (toolActivity.phase !== "writing" && toolActivity.phase !== "reviewing") return;
   const targetFrameId = touchedFrame?.id ?? activeWorkingFrameIds(slug)[0];
-  if (targetFrameId) primeAgentTargetsFromText(slug, targetFrameId, toolText);
+  if (targetFrameId) {
+    primeAgentTargetsFromText(slug, targetFrameId, toolText, {
+      agentId: "primary-agent",
+      agentLabel: resolveCompactAgentLabel(agent.harness, agent.label || agent.modelId),
+      agentHarness: agent.harness,
+    });
+  }
 }
 
 function handleTurnToolEvent(turn: RunningTurn, ev: AcpTurnEvent): void {
   completeRunningThoughtAndPhaseSteps(turn);
   const rawLabel = (ev.toolName ?? ev.message ?? "Step").trim() || "Step";
   const meta = resolveToolStepMeta(ev, rawLabel);
-  primeToolTargets(turn.slug, rawLabel, meta, ev, `${ev.meta ?? ""} ${ev.toolName ?? ""} ${ev.message}`);
+  primeToolTargets(turn, rawLabel, meta, ev, `${ev.meta ?? ""} ${ev.toolName ?? ""} ${ev.message} ${(ev.detail ?? "").slice(0, 4000)}`);
   const detail = ev.detail?.trim() || undefined;
   upsertActivityStep(turn, {
     id: ev.toolId || `step-${ev.seq}`, label: rawLabel,
@@ -2644,7 +2725,8 @@ function finalizeTurn(turn: RunningTurn, status: TerminalTurnStatus): void {
       delete next[slug];
       return next;
     });
-    for (const id of activeWorkingFrameIds(slug)) finishAgentFrameWork(slug, id);
+    if (status === "completed") finishAllAgentWorkForProject(slug);
+    else clearAllAgentTargetsForProject(slug);
     setTurnView(slug, status, []);
     persistChatHistory(slug, true);
     invalidateProjectCaches(slug);
@@ -2744,6 +2826,7 @@ export function respondAcpPermission(slug: string, permissionId: string, decisio
 }
 
 export function cancelActiveTurn(slug: string): void {
+  clearAllAgentTargetsForProject(slug);
   const turn = runningTurns.get(slug);
   if (turn) {
     try {

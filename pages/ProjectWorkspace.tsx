@@ -31,9 +31,9 @@ import { createWorkspaceExportDialog, WorkspaceExportDialog } from "../component
 import { WorkspaceInspectorPane, type WorkspaceCommentFilter } from "../components/WorkspaceInspectorPane";
 import { nav } from "../nav";
 import {
-  activeAcpHarness, activeAgentCanvasActivity, activeCommentId, activeFrameId as currentFrameId,
+  activeAcpHarness, activeAgentCanvasActivity, activeAgentModelLabel, activeCommentId, activeFrameId as currentFrameId,
   activeInspectorTab, activePageId as currentPageId, activeReferencePreview, activeWorkingFrameIds,
-  addCanvasPage, addComment, addFrame, agentHarnessLabel, beginLayerSelection, canRedo, canUndo,
+  addCanvasPage, addComment, addFrame, beginLayerSelection, canRedo, canUndo,
   canvasReferenceDropPath, canvasSelectionRevision, closeCompareModal, closeRaceBoard,
   closeReferencePreview, closeSettingsDialog, commentsForProject, copiedFramePresentations,
   copyFramesToClipboard, createMultiDropPlacer, currentCanvasTool as selectedTool, currentPickedElement, currentToast,
@@ -43,14 +43,14 @@ import {
   isChatDrawerOpen, isCommandPaletteOpen, isCompareModalOpen, isDeviceChromeEnabled,
   isDomInlineEditing, isInlineEditing, isLeftSidebarOpen, isRaceBoardOpen, isRaceRunning,
   isReferenceImageFile, isResolvingLayerSelection, isRightInspectorOpen, isSettingsOpen,
-  isSpaceHeld, leftSidebarWidth, liveAgentTargetsForFrame, loadChatHistory, moveFramesByDelta, openReferencePreview,
+  isSpaceHeld, leftSidebarWidth, loadChatHistory, moveFramesByDelta, openReferencePreview,
   openSettingsDialog, pasteFramesFromClipboard, pendingCommentPin, pickedElements, projectBySlug,
   queueComposerInsert, racesForProject, redoProject, referenceAssetUrl, referencesForPage,
   refreshRacesForProject, removeCanvasReference, renameCanvasPage, rightInspectorWidth,
   selectedFrameIds as currentFrameIds, setActiveCommentId, setActiveFrameId, setActivePageId,
   setCanvasTool, setDomInlineEditing, setPendingCommentPin, setPickedElement, setUiInputFocused,
   showToast, squadPlayerForFrame, syncProjectRevision, syncZoomFromScroll, toggleChatDrawer, toggleDeviceChrome,
-  toggleRaceBoard, toggleRightInspector, undoProject, updateCanvasReference, updateFrame,
+  toggleRaceBoard, toggleRightInspector, undoProject, updateCanvasReference, updateFrame, visibleCursorTargetsForFrame,
 } from "../store";
 import { canvasClipboard } from "../store/clipboard";
 import { refreshSnapshotsForProject } from "../store/index";
@@ -552,7 +552,8 @@ export function ProjectWorkspace(props: { slug: string }) {
     if (ids.length === 0 && !active) return EMPTY_SET;
     const set = new Set<string>(ids); if (active) set.add(active); return set;
   });
-  const activeAgentLabel = computed(() => agentHarnessLabel(activeAcpHarness()));
+  const activeAgentLabel = computed(() => activeAgentModelLabel());
+  const activeAgentHarness = computed(() => activeAcpHarness());
   const agentCanvasActivity = computed(() => activeAgentCanvasActivity(props.slug));
   const workingFrameIdSet = computed<ReadonlySet<string>>(() => {
     if (!isTurnBusy()) return EMPTY_SET;
@@ -709,21 +710,30 @@ export function ProjectWorkspace(props: { slug: string }) {
   const activeSingleCursorFrameId = computed<string | null>(() => {
     const frames = pageFrames();
     const working = workingFrameIdSet();
-    let bestId: string | null = null;
-    let bestTs = -1;
+    let bestWorkingId: string | null = null;
+    let bestWorkingTs = -1;
     for (const f of frames) {
-      if (squadPlayerForFrame(props.slug, f.id)) continue;
-      const targets = liveAgentTargetsForFrame(props.slug, f.id);
-      if (targets.length === 0) continue;
+      if (!working.has(f.id) || squadPlayerForFrame(props.slug, f.id)) continue;
+      const targets = visibleCursorTargetsForFrame(props.slug, f.id, true);
       let latest = 0;
       for (const t of targets) if (t.updatedAt > latest) latest = t.updatedAt;
-      if (latest > bestTs) { bestTs = latest; bestId = f.id; }
+      if (latest > bestWorkingTs || (bestWorkingId === null && latest === 0)) {
+        bestWorkingTs = latest;
+        bestWorkingId = f.id;
+      }
     }
-    if (bestId) return bestId;
+    if (bestWorkingId) return bestWorkingId;
+    let bestUpdatedId: string | null = null;
+    let bestUpdatedTs = -1;
     for (const f of frames) {
-      if (working.has(f.id) && !squadPlayerForFrame(props.slug, f.id)) bestId = f.id;
+      if (squadPlayerForFrame(props.slug, f.id)) continue;
+      const updated = visibleCursorTargetsForFrame(props.slug, f.id, false);
+      if (updated.length === 0) continue;
+      let latest = 0;
+      for (const t of updated) if (t.updatedAt > latest) latest = t.updatedAt;
+      if (latest > bestUpdatedTs) { bestUpdatedTs = latest; bestUpdatedId = f.id; }
     }
-    return bestId;
+    return bestUpdatedId;
   });
 
   const isRefKept = (ref: CanvasReference, includeResize: boolean) => {
@@ -1111,6 +1121,14 @@ export function ProjectWorkspace(props: { slug: string }) {
                   active={() => foreground() && currentCanvasTool() !== "play"}
                   frames={pageFrames}
                   raceLayouts={stage.visibleCanvasRaceLayouts}
+                  totalRaceCount={() => canvasRaceLayouts().length}
+                  references={renderablePageReferences}
+                  referenceBounds={referenceBounds}
+                  draggedRefIdSet={() => {
+                    const v = pointer.visual();
+                    if (v.kind !== "ref-drag") return EMPTY_SET;
+                    return selectedRefIds().length > 1 && selectedRefIdSet().has(v.refId) ? selectedRefIdSet() : new Set([v.refId]);
+                  }}
                   selectedFrameIdSet={selectedFrameIdSet}
                   workingFrameIdSet={workingFrameIdSet}
                   draggedFrameIdSet={pointer.draggedFrameIdSet}
@@ -1139,6 +1157,7 @@ export function ProjectWorkspace(props: { slug: string }) {
                       isWorking={() => workingFrameIdSet().has(frame().id)}
                       allowSingleCursor={() => activeSingleCursorFrameId() === frame().id}
                       activeAgentLabel={activeAgentLabel}
+                      activeAgentHarness={activeAgentHarness}
                       agentActivity={agentCanvasActivity} framesById={framesById} comments={() => pinnedCommentsByFrameId().get(frame().id) ?? []}
                       webViewRefs={webViewRefs} liveElementDeletes={liveElementDeletes} frameWebViewConfig={frameWebViewConfig}
                       onSendLayerPick={sendLayerPick} onDeleteElement={deleteCanvasElement} onDeleteFrame={deleteCanvasSelection} onContextMenu={showFrameMenu}
@@ -1147,7 +1166,7 @@ export function ProjectWorkspace(props: { slug: string }) {
                   )}
                 </Each>
                 <If when={showGhostBuildingFrame()}>
-                  <GhostBuildingArtboard left={camera.docToWorldX(0)} top={camera.docToWorldY(0)} width={GHOST_W} height={GHOST_H} label={activeAgentLabel()} phase={agentCanvasActivity()?.phase} action={agentCanvasActivity()?.action} invZoomAnim={camera.invZoomAnim} />
+                  <GhostBuildingArtboard left={camera.docToWorldX(0)} top={camera.docToWorldY(0)} width={GHOST_W} height={GHOST_H} label={activeAgentLabel()} harness={activeAgentHarness()} phase={agentCanvasActivity()?.phase} action={agentCanvasActivity()?.action} invZoomAnim={camera.invZoomAnim} />
                 </If>
                 <CommentPinList pins={canvasPagePinnedComments()} camera={camera} activePageId={activePageId()} />
                 <FrameMeasureGuideLayer guides={pointer.frameMeasureGuides} camera={camera} />

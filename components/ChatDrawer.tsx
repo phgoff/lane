@@ -2,7 +2,9 @@ import {
   Canvas, cleanup, Clipboard, colorScheme, computed, effect, type InputRef, keymap, List, type ListRef,
   platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type ViewProps,
 } from "nsh";
-import { Button, Input, Switch, TextView, type TextViewClasses } from "nsh/base";
+import {
+  Button, Input, Switch, TextView, type MarkdownExtension, type MarkdownOptions, type TextViewClasses,
+} from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import type { PermissionDecision } from "../bridge/acp";
 import { nativeCommandKeyHeld, nativePickOpenFiles } from "../bridge/core";
@@ -23,7 +25,7 @@ import {
   type ContextMeterLevel, type SelectionContextChip, type SessionContextSnapshot,
 } from "../store";
 import type { AgentActivityStep, ChatMessage, McpSearchCard, SkillSummary } from "../types";
-import { type IconTone, skillTooltip, toolTooltip, UiButton, UiCard, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
+import { HarnessIcon, type IconTone, skillTooltip, toolTooltip, UiButton, UiCard, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
 import { assertNever, formatSelectorLabel } from "../ui/activity-classifier";
 import { glassStyle } from "../ui/glass";
 import { SUBTLE_SCROLLBAR_THEME } from "../ui/scrollbar";
@@ -57,12 +59,23 @@ type SkillTrigger = NonNullable<ReturnType<typeof parseComposerSkillTrigger>>;
 type ActiveAutocomplete =
   | { kind: "skill"; query: string; trigger: SkillTrigger; totalCount: number; items: SkillSummary[] }
   | { kind: "mention"; query: string; trigger: ComposerMentionTrigger; totalCount: number; items: ChatMentionItem[] };
-interface UserMessagePill { kind: "element" | "frame" | "skill"; label: string; raw: string; }
+interface UserMessagePill { kind: "element" | "frame"; label: string; raw: string; }
+
+const USER_MESSAGE_SKILL_EXTENSIONS: MarkdownExtension[] = [
+  { name: "skill", pattern: "(?:\\$|/skill:)[A-Za-z][A-Za-z0-9._-]*" },
+];
+const USER_MESSAGE_MARKDOWN_OPTIONS: MarkdownOptions = { math: false };
 
 function chatMessageClasses() {
   const emphasis = `font-[${token("weight-emphasis")}]`;
   const regular = `font-[${token("weight-regular")}]`;
-  const user: TextViewClasses = { root: `${chatControl} ${regular} text-foreground`, paragraph: `${chatControl} my-0`, strong: emphasis, code: `${chatCaption} font-mono bg-muted` };
+  const user: TextViewClasses = {
+    root: `${chatControl} ${regular} text-foreground`,
+    paragraph: `${chatControl} my-0`,
+    strong: emphasis,
+    code: `${chatCaption} font-mono bg-muted`,
+    custom: `${chatControl} ${emphasis} text-accent`,
+  };
   const assistant: TextViewClasses = {
     root: `flex-1 gap-1.5 ${chatControl} ${regular} text-foreground`, paragraph: `${chatControl} my-0`,
     heading: `${chatControl} ${emphasis} mt-1.5 mb-0 text-foreground`, heading1: `${chatBody} ${emphasis}`, heading2: `${chatBody} ${emphasis}`,
@@ -75,12 +88,13 @@ function chatMessageClasses() {
   return { user, assistant, system };
 }
 
-function parseUserMessagePills(content: string, slug: string): { pills: UserMessagePill[]; text: string } {
+export function parseUserMessagePills(content: string, slug: string): { pills: UserMessagePill[]; text: string } {
   const pills: UserMessagePill[] = [];
+  const leadingSkills: string[] = [];
   let rest = content;
   while (rest.length > 0) {
     const skill = /^(?:\$|\/skill:)([A-Za-z][A-Za-z0-9._-]*)(?:\s+([\s\S]*))?$/.exec(rest);
-    if (skill) { const tag = `$${skill[1].trim()}`; pills.push({ kind: "skill", label: tag, raw: tag }); rest = (skill[2] ?? "").trimStart(); continue; }
+    if (skill) { leadingSkills.push(`$${skill[1].trim()}`); rest = (skill[2] ?? "").trimStart(); continue; }
     const elem = /^@element:([^\s]+(?:\s*>\s*[^\s]+)*)(?:\s+([\s\S]*))?$/.exec(rest);
     if (elem) { const raw = elem[1].trim(); pills.push({ kind: "element", label: formatSelectorLabel(raw), raw }); rest = (elem[2] ?? "").trimStart(); continue; }
     const frame = /^@frame:([^\s]+)(?:\s+([\s\S]*))?$/.exec(rest);
@@ -93,7 +107,9 @@ function parseUserMessagePills(content: string, slug: string): { pills: UserMess
     }
     break;
   }
-  return { pills, text: rest };
+  const prefix = leadingSkills.join(" ");
+  const text = prefix && rest ? `${prefix} ${rest}` : (prefix || rest);
+  return { pills, text };
 }
 
 function collectPageMentions(slug: string): ChatMentionItem[] {
@@ -222,6 +238,8 @@ function ChatPendingQueue(props: { slug: string }) {
 
 function ChatSquadRoster(props: { slug: string }) {
   const players = () => activeSquadPlayers(props.slug);
+  const hasDuplicateLabel = (label: string, slotIndex: number) =>
+    players().some((other) => other.label === label && other.slotIndex !== slotIndex);
   return (
     <If when={players().length > 0}>
       <View testID="chat-squad-roster" class="border border-hairline bg-card/90 px-2.5 py-2 gap-1.5 rounded-xl corner-squircle">
@@ -233,7 +251,15 @@ function ChatSquadRoster(props: { slug: string }) {
           {(player) => (
             <View class="flex-row items-center gap-2 min-w-0">
               <View class="size-2 shrink-0 rounded-full" style={{ backgroundColor: player().color }} />
-              <Text class={`shrink-0 text-foreground ${chatCaption} font-[${token("weight-emphasis")}]`}>{player().label}</Text>
+              <View class="shrink-0">
+                <HarnessIcon harness={harnessIconId(player().harness)} size={12} />
+              </View>
+              <View class="shrink-0 flex-row items-center gap-1">
+                <Text class={`shrink-0 text-foreground ${chatCaption} font-[${token("weight-emphasis")}]`}>{player().label}</Text>
+                <If when={hasDuplicateLabel(player().label, player().slotIndex)}>
+                  <Text class={`shrink-0 text-muted-foreground/75 ${chatCaption}`}>{`P${player().slotIndex + 1}`}</Text>
+                </If>
+              </View>
               <Text class={`flex-1 min-w-0 text-muted-foreground ${chatCaption} line-clamp-1`}>{player().frameTitle}</Text>
               <Text class={`shrink-0 ${chatCaption}`} classList={{ "text-live": player().status === "done", "text-destructive": player().status === "error", "text-muted-foreground": player().status === "running" || player().status === "cancelled" }}>
                 {player().status === "done" ? "Done" : player().action}
@@ -262,9 +288,7 @@ function summarizeContextGroup(contexts: readonly SelectionContextChip[]): { kin
 
 function ChatContextStrip(props: {
   contexts: SelectionContextChip[];
-  skills: SkillSummary[];
   files: ChatAttachedFile[];
-  onRemoveSkill: (name: string) => void;
   onRemoveFile: (path: string) => void;
 }) {
   const groupOpen = signal(false);
@@ -278,7 +302,7 @@ function ChatContextStrip(props: {
   };
 
   return (
-    <If when={props.contexts.length > 0 || props.skills.length > 0 || props.files.length > 0}>
+    <If when={props.contexts.length > 0 || props.files.length > 0}>
       <View testID="chat-context-strip" class="min-w-0 flex-row flex-wrap items-center gap-1.5 px-1">
         <If
           when={grouped()}
@@ -357,20 +381,6 @@ function ChatContextStrip(props: {
             </Button>
           </View>
         </If>
-        <Each of={props.skills} key={(skill) => skill.name.toLowerCase()}>
-          {(skill) => (
-            <View
-              testID={`chat-skill-chip-${skill().name}`}
-              tooltip={skillTooltip(skill().name, skill().description || skill().path, "top")}
-              class="min-w-0 shrink max-w-full flex-row items-center gap-1 bg-accent/12 border border-accent/25 pl-2 pr-1 py-0.5 rounded-md corner-squircle"
-            >
-              <Text testID="chat-skill-chip-label" class={`min-w-0 shrink text-accent ${chatCaption} line-clamp-1`}>{`$${skill().name}`}</Text>
-              <Button testID={`chat-skill-chip-remove-${skill().name}`} accessibilityLabel={`Remove skill ${skill().name}`} onPress={() => props.onRemoveSkill(skill().name)} class="size-4 shrink-0 items-center justify-center hover:bg-muted rounded-sm corner-squircle">
-                <UiIcon name="X" size={10} tone="accent" />
-              </Button>
-            </View>
-          )}
-        </Each>
         <Each of={props.files} key={(file) => file.id}>
           {(file, idx) => (
             <View
@@ -767,9 +777,9 @@ function ChatMessageRow(props: {
                   else={
                     <Each of={userParsed().pills} key={(pill) => `${pill.kind}:${pill.raw}`}>
                       {(pill) => (
-                        <View tooltip={toolTooltip(pill().raw)} class="max-w-full flex-row items-center gap-1.5 rounded-md border px-2 py-0.5" classList={{ "border-accent/25 bg-accent/10": pill().kind === "skill", "border-hairline bg-card": pill().kind !== "skill" }}>
-                          <If when={pill().kind !== "skill"}><UiIcon name={pill().kind === "frame" ? "Frame" : "Layers"} size={11} tone="icon-muted" /></If>
-                          <Text class={`min-w-0 shrink ${chatCaption} line-clamp-1`} classList={{ "text-accent": pill().kind === "skill", "text-muted-foreground": pill().kind !== "skill" }}>{pill().label}</Text>
+                        <View tooltip={toolTooltip(pill().raw)} class="max-w-full flex-row items-center gap-1.5 rounded-md border border-hairline bg-card px-2 py-0.5">
+                          <UiIcon name={pill().kind === "frame" ? "Frame" : "Layers"} size={11} tone="icon-muted" />
+                          <Text class={`min-w-0 shrink text-muted-foreground ${chatCaption} line-clamp-1`}>{pill().label}</Text>
                         </View>
                       )}
                     </Each>
@@ -787,9 +797,9 @@ function ChatMessageRow(props: {
                   </Button>
                   <Each of={nonElementPills()} key={(pill) => `${pill.kind}:${pill.raw}`}>
                     {(pill) => (
-                      <View tooltip={toolTooltip(pill().raw)} class="max-w-full flex-row items-center gap-1.5 rounded-md border px-2 py-0.5" classList={{ "border-accent/25 bg-accent/10": pill().kind === "skill", "border-hairline bg-card": pill().kind !== "skill" }}>
-                        <If when={pill().kind !== "skill"}><UiIcon name="Frame" size={11} tone="icon-muted" /></If>
-                        <Text class={`min-w-0 shrink ${chatCaption} line-clamp-1`} classList={{ "text-accent": pill().kind === "skill", "text-muted-foreground": pill().kind !== "skill" }}>{pill().label}</Text>
+                      <View tooltip={toolTooltip(pill().raw)} class="max-w-full flex-row items-center gap-1.5 rounded-md border border-hairline bg-card px-2 py-0.5">
+                        <UiIcon name="Frame" size={11} tone="icon-muted" />
+                        <Text class={`min-w-0 shrink text-muted-foreground ${chatCaption} line-clamp-1`}>{pill().label}</Text>
                       </View>
                     )}
                   </Each>
@@ -807,7 +817,15 @@ function ChatMessageRow(props: {
                 </If>
               </View>
             </If>
-            <If when={Boolean(userParsed().text.trim())}><TextView markdown={userParsed().text} selectable classes={props.classes.user} /></If>
+            <If when={Boolean(userParsed().text.trim())}>
+              <TextView
+                markdown={userParsed().text}
+                markdownOptions={USER_MESSAGE_MARKDOWN_OPTIONS}
+                extensions={USER_MESSAGE_SKILL_EXTENSIONS}
+                selectable
+                classes={props.classes.user}
+              />
+            </If>
           </View>
           <View class="flex-row items-center gap-1 pr-0.5 transition-opacity duration-150" classList={{ "opacity-100": hovered(), "opacity-0": !hovered() }} style={{ pointerEvents: hovered() ? "auto" : "none" }}>
             <UiIconButton icon="Copy" size={11.5} accessibilityLabel="Copy message" tooltip="Copy message" onPress={() => copyText(props.msg.content)} class="size-5" />
@@ -1246,25 +1264,50 @@ export function ChatDrawer(props: {
                 >
                   <ChatContextStrip
                     contexts={selectionContexts()}
-                    skills={attachedSkills()}
                     files={attachedFiles()}
-                    onRemoveSkill={(name) => attachedSkills.update((prev) => prev.filter((item) => item.name.toLowerCase() !== name.toLowerCase()))}
                     onRemoveFile={(path) => attachedFiles.update((prev) => prev.filter((item) => item.path !== path))}
                   />
 
-                  <Input
-                    ref={(node) => { composerInput = node; }} value={chatDraft()}
-                    onChange={({ value }) => { if (dismissedAutocompleteDraft() !== null && value !== dismissedAutocompleteDraft()) dismissedAutocompleteDraft.set(null); chatDraft.set(value); }}
-                    onSubmit={() => { if (!acceptAutocomplete()) submitChat(); }}
-                    onFocus={() => { composerFocused.set(true); unbindQueue ??= keymap.bind("mod+enter", () => submitChat("queue"), { when: "always", overFocused: true }); }}
-                    onBlur={clearQueueShortcut}
-                    onKeyDown={(e) => { if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers)); }}
-                    onKeyUp={(e) => { if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers)); }}
-                    multiline submitBehavior="submit"
-                    onContentSizeChange={({ size }) => composerHeight.set(Math.min(96, Math.max(32, Math.ceil(size.height) + 8)))}
-                    placeholder="Ask anything. @ frames, $ skills" accessibilityLabel="Ask the agent…"
-                    style={{ height: composerHeight() }} class={`w-full min-w-0 bg-transparent px-1.5 py-1 text-foreground ${chatBody}`}
-                  />
+                  <View class="w-full min-w-0 flex-row flex-wrap items-start gap-x-1.5 px-1.5">
+                    <Each of={attachedSkills()} key={(skill) => skill.name.toLowerCase()}>
+                      {(skill) => (
+                        <View
+                          testID={`chat-skill-chip-${skill().name}`}
+                          tooltip={skillTooltip(skill().name, skill().description || skill().path, "top")}
+                          class="shrink-0 py-[4.5px]"
+                        >
+                          <Button
+                            testID={`chat-skill-chip-remove-${skill().name}`}
+                            accessibilityLabel={`Remove skill ${skill().name}`}
+                            onPress={() => attachedSkills.update((prev) => prev.filter((item) => item.name.toLowerCase() !== skill().name.toLowerCase()))}
+                            class="shrink-0 hover:opacity-70 active:opacity-50"
+                          >
+                            <Text testID="chat-skill-chip-label" class={`text-accent ${chatBody} font-[${token("weight-emphasis")}] line-clamp-1`}>
+                              {`$${skill().name}`}
+                            </Text>
+                          </Button>
+                        </View>
+                      )}
+                    </Each>
+                    <Input
+                      ref={(node) => { composerInput = node; }} value={chatDraft()}
+                      onChange={({ value }) => { if (dismissedAutocompleteDraft() !== null && value !== dismissedAutocompleteDraft()) dismissedAutocompleteDraft.set(null); chatDraft.set(value); }}
+                      onSubmit={() => { if (!acceptAutocomplete()) submitChat(); }}
+                      onFocus={() => { composerFocused.set(true); unbindQueue ??= keymap.bind("mod+enter", () => submitChat("queue"), { when: "always", overFocused: true }); }}
+                      onBlur={clearQueueShortcut}
+                      onKeyDown={(e) => {
+                        if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers));
+                        if (e.key === "Backspace" && chatDraft().length === 0 && attachedSkills().length > 0) {
+                          attachedSkills.update((prev) => prev.slice(0, -1));
+                        }
+                      }}
+                      onKeyUp={(e) => { if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers)); }}
+                      multiline submitBehavior="submit"
+                      onContentSizeChange={({ size }) => composerHeight.set(Math.min(96, Math.max(32, Math.ceil(size.height) + 8)))}
+                      placeholder={attachedSkills().length > 0 ? "Ask anything…" : "Ask anything. @ frames, $ skills"} accessibilityLabel="Ask the agent…"
+                      style={{ height: composerHeight() }} class={`flex-1 min-w-[120px] bg-transparent py-1 text-foreground ${chatBody}`}
+                    />
+                  </View>
 
                   <ChatComposerToolbar
                     slug={props.slug} busy={isBusy()} canSend={canSend()} sendsToQueue={sendsToQueue()} attachingFile={attachingFiles()}

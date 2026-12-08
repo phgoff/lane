@@ -552,11 +552,26 @@ static NSString *const kDLMetalShaderSource = @""
 @public
     NSString *labelId;
     NSString *text;
+    NSString *badgeText;
+    NSString *secondaryText;
+    NSAttributedString *attributed;
+    NSString *contentKey;
     double x, y, w;
     double insetX;
     double yOffset;
+    double topPad;
+    double fadeStart;
+    double fadeSpan;
+    double trailingFadeStart;
+    double trailingReserve;
     CGFloat naturalWidth;
+    uint32_t textRgba;
+    uint32_t badgeRgba;
+    uint32_t secondaryRgba;
+    uint32_t dotRgba;
     BOOL accent;
+    BOOL primaryBold;
+    BOOL secondarySmall;
     BOOL forceOpaque;
 }
 @end
@@ -566,6 +581,9 @@ static NSString *const kDLMetalShaderSource = @""
 @interface DLTextLabelLayer : CATextLayer {
 @public
     uint32_t lastRgba;
+    uint32_t lastDotRgba;
+    NSString *lastContentKey;
+    CALayer *dotLayer;
 }
 @end
 @implementation DLTextLabelLayer
@@ -582,6 +600,7 @@ static NSDictionary<NSString *, id<CAAction>> *dlLabelNoAnimActions(void) {
             @"frame": nullAct,
             @"opacity": nullAct,
             @"hidden": nullAct,
+            @"backgroundColor": nullAct,
             @"foregroundColor": nullAct,
             @"contents": nullAct,
             @"contentsScale": nullAct,
@@ -599,6 +618,90 @@ static NSFont *dlFrameLabelFont(void) {
         font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular];
     });
     return font;
+}
+
+static NSFont *dlFrameLabelMediumFont(void) {
+    static NSFont *font = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
+    });
+    return font;
+}
+
+static NSFont *dlFrameLabelSmallFont(void) {
+    static NSFont *font = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular];
+    });
+    return font;
+}
+
+static NSFont *dlFrameLabelSmallMediumFont(void) {
+    static NSFont *font = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+    });
+    return font;
+}
+
+static NSColor *dlSrgbNSColor(uint32_t rgba) {
+    CGFloat r = (CGFloat)((rgba >> 24) & 0xFFu) / 255.0;
+    CGFloat g = (CGFloat)((rgba >> 16) & 0xFFu) / 255.0;
+    CGFloat b = (CGFloat)((rgba >> 8) & 0xFFu) / 255.0;
+    CGFloat a = (CGFloat)(rgba & 0xFFu) / 255.0;
+    return [NSColor colorWithSRGBRed:r green:g blue:b alpha:a];
+}
+
+static NSParagraphStyle *dlTruncatingParagraphStyle(void) {
+    static NSParagraphStyle *ps = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSMutableParagraphStyle *m = [[NSMutableParagraphStyle alloc] init];
+        m.lineBreakMode = NSLineBreakByTruncatingTail;
+        m.alignment = NSTextAlignmentLeft;
+        ps = [m copy];
+    });
+    return ps;
+}
+
+static NSAttributedString *dlBuildRichLabelAttributed(
+    NSString *primary,
+    BOOL primaryBold,
+    uint32_t primaryRgba,
+    NSString *badge,
+    uint32_t badgeRgba,
+    NSString *secondary,
+    BOOL secondarySmall,
+    uint32_t secondaryRgba
+) {
+    NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] init];
+    NSParagraphStyle *ps = dlTruncatingParagraphStyle();
+    NSDictionary *pAttrs = @{
+        NSFontAttributeName: primaryBold ? dlFrameLabelMediumFont() : dlFrameLabelFont(),
+        NSForegroundColorAttributeName: dlSrgbNSColor(primaryRgba),
+        NSParagraphStyleAttributeName: ps,
+    };
+    [attr appendAttributedString:[[NSAttributedString alloc] initWithString:primary attributes:pAttrs]];
+    if (badge.length > 0) {
+        NSDictionary *bAttrs = @{
+            NSFontAttributeName: dlFrameLabelSmallMediumFont(),
+            NSForegroundColorAttributeName: dlSrgbNSColor(badgeRgba),
+            NSParagraphStyleAttributeName: ps,
+        };
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"  %@", badge] attributes:bAttrs]];
+    }
+    if (secondary.length > 0) {
+        NSDictionary *sAttrs = @{
+            NSFontAttributeName: secondarySmall ? dlFrameLabelSmallFont() : dlFrameLabelFont(),
+            NSForegroundColorAttributeName: dlSrgbNSColor(secondaryRgba),
+            NSParagraphStyleAttributeName: ps,
+        };
+        [attr appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"  %@", secondary] attributes:sAttrs]];
+    }
+    return [attr copy];
 }
 
 static CGFloat dlMeasureLabelWidth(NSString *text) {
@@ -1849,7 +1952,8 @@ static CVReturn dlCvDisplayLinkCallback(
     BOOL flipped = _labelHostLayer.contentsAreFlipped;
     NSFont *font = dlFrameLabelFont();
     static const CGFloat kLabelH = 17.0;
-    static const NSUInteger kMaxVisibleLabels = 48;
+    static const CGFloat kDotSize = 6.0;
+    static const NSUInteger kMaxVisibleLabels = 96;
 
     uint32_t defRgba = _labelDefaultRgba ? _labelDefaultRgba : (_darkMode ? 0x9A9AA0FFu : 0x737378FFu);
     uint32_t accRgba = _labelAccentRgba ? _labelAccentRgba : _accentRgba;
@@ -1865,10 +1969,20 @@ static CVReturn dlCvDisplayLinkCallback(
         if (sx + sw < -24.0 || sx > vpW + 24.0 || sy < -4.0 || sy - lbl->yOffset > vpH + 24.0) {
             continue;
         }
+        double fadeStart = lbl->fadeStart > 0.0 ? lbl->fadeStart : 16.0;
+        double fadeSpan = lbl->fadeSpan > 0.0 ? lbl->fadeSpan : 18.0;
         float alpha = lbl->forceOpaque
             ? 1.0f
-            : (float)fmin(1.0, fmax(0.0, (sw - 16.0) / 18.0));
+            : (float)fmin(1.0, fmax(0.0, (sw - fadeStart) / fadeSpan));
         if (alpha <= 0.01f) continue;
+
+        double reserve = 0.0;
+        if (lbl->trailingFadeStart > 0.0 && lbl->trailingReserve > 0.0) {
+            double ramp = fmin(1.0, fmax(0.0, (sw - (lbl->trailingFadeStart - 16.0)) / 20.0));
+            reserve = lbl->trailingReserve * ramp;
+        }
+        double availW = floor(sw - lbl->insetX - reserve - 2.0);
+        if (availW < 10.0) continue;
 
         [usedIds addObject:lbl->labelId];
         DLTextLabelLayer *tl = _labelLayers[lbl->labelId];
@@ -1885,35 +1999,56 @@ static CVReturn dlCvDisplayLinkCallback(
             tl.allowsFontSubpixelQuantization = YES;
             tl.actions = dlLabelNoAnimActions();
             tl->lastRgba = 0;
+            tl->lastDotRgba = 0;
+            tl->lastContentKey = nil;
+            tl->dotLayer = nil;
             [_labelHostLayer addSublayer:tl];
             _labelLayers[lbl->labelId] = tl;
             needsDisplay = YES;
         }
 
-        if (![tl.string isKindOfClass:NSString.class] || ![(NSString *)tl.string isEqualToString:lbl->text]) {
-            tl.string = lbl->text;
-            needsDisplay = YES;
-        }
         if (fabs(tl.contentsScale - backingScale) > 0.01) {
             tl.contentsScale = backingScale;
             needsDisplay = YES;
         }
-        uint32_t wantRgba = lbl->accent ? accRgba : defRgba;
-        if (tl->lastRgba != wantRgba) {
-            tl.foregroundColor = lbl->accent ? accColor : defColor;
-            tl->lastRgba = wantRgba;
-            needsDisplay = YES;
+
+        if (lbl->attributed) {
+            if (!tl->lastContentKey || ![tl->lastContentKey isEqualToString:lbl->contentKey]) {
+                tl.string = lbl->attributed;
+                tl->lastContentKey = lbl->contentKey;
+                tl->lastRgba = 0;
+                needsDisplay = YES;
+            }
+        } else {
+            if (tl->lastContentKey != nil || ![tl.string isKindOfClass:NSString.class] || ![(NSString *)tl.string isEqualToString:lbl->text]) {
+                tl.string = lbl->text;
+                tl->lastContentKey = nil;
+                needsDisplay = YES;
+            }
+            uint32_t wantRgba = lbl->textRgba ? lbl->textRgba : (lbl->accent ? accRgba : defRgba);
+            if (tl->lastRgba != wantRgba) {
+                if (wantRgba == accRgba) {
+                    tl.foregroundColor = accColor;
+                } else if (wantRgba == defRgba) {
+                    tl.foregroundColor = defColor;
+                } else {
+                    CGColorRef custom = dlCreateSrgbCGColor(wantRgba);
+                    tl.foregroundColor = custom;
+                    CGColorRelease(custom);
+                }
+                tl->lastRgba = wantRgba;
+                needsDisplay = YES;
+            }
         }
 
-        double availW = fmax(12.0, floor(sw - lbl->insetX - 2.0));
         double targetW = (lbl->naturalWidth <= availW) ? (ceil(lbl->naturalWidth) + 2.0) : availW;
-        targetW = fmin(targetW, fmax(12.0, vpW));
+        targetW = fmin(targetW, fmax(10.0, vpW));
         if (fabs(tl.bounds.size.width - targetW) > 0.5 || fabs(tl.bounds.size.height - kLabelH) > 0.5) {
             tl.bounds = CGRectMake(0.0, 0.0, (CGFloat)targetW, kLabelH);
             needsDisplay = YES;
         }
 
-        double topY = sy - lbl->yOffset + 2.5;
+        double topY = sy - lbl->yOffset + lbl->topPad;
         CGFloat lx = (CGFloat)(round((sx + lbl->insetX) * backingScale) / backingScale);
         CGFloat ly = flipped
             ? (CGFloat)(round(topY * backingScale) / backingScale)
@@ -1925,11 +2060,44 @@ static CVReturn dlCvDisplayLinkCallback(
             [tl setNeedsDisplay];
             [tl displayIfNeeded];
         }
+
+        if (lbl->dotRgba != 0) {
+            if (!tl->dotLayer) {
+                CALayer *dot = [CALayer layer];
+                dot.anchorPoint = CGPointZero;
+                dot.bounds = CGRectMake(0.0, 0.0, kDotSize, kDotSize);
+                dot.cornerRadius = kDotSize * 0.5;
+                dot.actions = dlLabelNoAnimActions();
+                [_labelHostLayer addSublayer:dot];
+                tl->dotLayer = dot;
+            }
+            if (tl->lastDotRgba != lbl->dotRgba) {
+                CGColorRef dotCol = dlCreateSrgbCGColor(lbl->dotRgba);
+                tl->dotLayer.backgroundColor = dotCol;
+                CGColorRelease(dotCol);
+                tl->lastDotRgba = lbl->dotRgba;
+            }
+            if (fabs(tl->dotLayer.contentsScale - backingScale) > 0.01) {
+                tl->dotLayer.contentsScale = backingScale;
+            }
+            double dotTopY = topY + 5.5;
+            CGFloat dx = (CGFloat)(round((sx + 2.0) * backingScale) / backingScale);
+            CGFloat dy = flipped
+                ? (CGFloat)(round(dotTopY * backingScale) / backingScale)
+                : (CGFloat)(round((vpH - dotTopY - (double)kDotSize) * backingScale) / backingScale);
+            tl->dotLayer.position = CGPointMake(dx, dy);
+            tl->dotLayer.opacity = alpha;
+            tl->dotLayer.hidden = NO;
+        } else if (tl->dotLayer) {
+            tl->dotLayer.hidden = YES;
+        }
     }
 
     for (NSString *existingId in _labelLayers) {
         if (![usedIds containsObject:existingId]) {
-            _labelLayers[existingId].hidden = YES;
+            DLTextLabelLayer *tl = _labelLayers[existingId];
+            tl.hidden = YES;
+            if (tl->dotLayer) tl->dotLayer.hidden = YES;
         }
     }
 
@@ -2452,6 +2620,8 @@ static CVReturn dlCvDisplayLinkCallback(
             _labelAccentRgba = dlParseColorValue(root[@"labelAccentColor"], _accentRgba);
         }
         NSMutableArray<DLSceneLabelItem *> *parsedLabels = [NSMutableArray array];
+        uint32_t defLabelRgba = _labelDefaultRgba ? _labelDefaultRgba : (_darkMode ? 0x9A9AA0FFu : 0x737378FFu);
+        uint32_t accLabelRgba = _labelAccentRgba ? _labelAccentRgba : _accentRgba;
         if ([root[@"labels"] isKindOfClass:NSArray.class]) {
             for (id obj in (NSArray *)root[@"labels"]) {
                 if (![obj isKindOfClass:NSDictionary.class]) continue;
@@ -2463,14 +2633,50 @@ static CVReturn dlCvDisplayLinkCallback(
                 DLSceneLabelItem *li = [DLSceneLabelItem new];
                 li->labelId = [lid copy];
                 li->text = [txt copy];
+                li->badgeText = [ld[@"badgeText"] isKindOfClass:NSString.class] ? [ld[@"badgeText"] copy] : nil;
+                li->secondaryText = [ld[@"secondaryText"] isKindOfClass:NSString.class] ? [ld[@"secondaryText"] copy] : nil;
                 li->x = [ld[@"x"] doubleValue];
                 li->y = [ld[@"y"] doubleValue];
                 li->w = lw;
                 li->insetX = ld[@"insetX"] ? [ld[@"insetX"] doubleValue] : 2.0;
                 li->yOffset = ld[@"yOffset"] ? [ld[@"yOffset"] doubleValue] : 22.0;
+                li->topPad = ld[@"topPad"] ? [ld[@"topPad"] doubleValue] : 2.5;
+                li->fadeStart = ld[@"fadeStart"] ? [ld[@"fadeStart"] doubleValue] : 16.0;
+                li->fadeSpan = ld[@"fadeSpan"] ? [ld[@"fadeSpan"] doubleValue] : 18.0;
+                li->trailingFadeStart = ld[@"trailingFadeStart"] ? [ld[@"trailingFadeStart"] doubleValue] : 0.0;
+                li->trailingReserve = ld[@"trailingReserve"] ? [ld[@"trailingReserve"] doubleValue] : 0.0;
                 li->accent = [ld[@"accent"] boolValue];
+                li->primaryBold = [ld[@"primaryBold"] boolValue];
+                li->secondarySmall = [ld[@"secondarySmall"] boolValue];
                 li->forceOpaque = [ld[@"forceOpaque"] boolValue];
-                li->naturalWidth = dlMeasureLabelWidth(li->text);
+                li->textRgba = ld[@"textColor"] ? dlParseColorValue(ld[@"textColor"], 0) : 0;
+                li->badgeRgba = ld[@"badgeColor"] ? dlParseColorValue(ld[@"badgeColor"], accLabelRgba) : accLabelRgba;
+                li->secondaryRgba = ld[@"secondaryColor"] ? dlParseColorValue(ld[@"secondaryColor"], defLabelRgba) : defLabelRgba;
+                li->dotRgba = ld[@"dotColor"] ? dlParseColorValue(ld[@"dotColor"], 0) : 0;
+
+                BOOL needsRich = li->primaryBold || li->badgeText.length > 0 || li->secondaryText.length > 0;
+                if (needsRich) {
+                    uint32_t pRgba = li->textRgba ? li->textRgba : (li->accent ? accLabelRgba : defLabelRgba);
+                    li->attributed = dlBuildRichLabelAttributed(
+                        li->text,
+                        li->primaryBold,
+                        pRgba,
+                        li->badgeText,
+                        li->badgeRgba,
+                        li->secondaryText,
+                        li->secondarySmall,
+                        li->secondaryRgba
+                    );
+                    li->contentKey = [NSString stringWithFormat:@"%u|%d|%@|%u|%@|%d|%u|%@",
+                        pRgba, (int)li->primaryBold, li->text,
+                        li->badgeRgba, li->badgeText ?: @"",
+                        (int)li->secondarySmall, li->secondaryRgba, li->secondaryText ?: @""];
+                    li->naturalWidth = ceil([li->attributed size].width);
+                } else {
+                    li->attributed = nil;
+                    li->contentKey = nil;
+                    li->naturalWidth = dlMeasureLabelWidth(li->text);
+                }
                 [parsedLabels addObject:li];
             }
         }
@@ -2483,7 +2689,12 @@ static CVReturn dlCvDisplayLinkCallback(
             [CATransaction setDisableActions:YES];
             for (NSString *k in existingKeys) {
                 if (![liveLabelIds containsObject:k]) {
-                    [_labelLayers[k] removeFromSuperlayer];
+                    DLTextLabelLayer *tl = _labelLayers[k];
+                    if (tl->dotLayer) {
+                        [tl->dotLayer removeFromSuperlayer];
+                        tl->dotLayer = nil;
+                    }
+                    [tl removeFromSuperlayer];
                     [_labelLayers removeObjectForKey:k];
                 }
             }

@@ -1,4 +1,5 @@
 import { expect, test } from "nsh/test";
+import { parseUserMessagePills } from "../components/ChatDrawer";
 import {
   createAttachedFile,
   mergeAttachedFiles,
@@ -46,4 +47,23 @@ test("prepareChatSubmissionWithAttachments appends structured file hints and con
   expect(fileOnly.displayText).toBe("Attached ref.png");
   expect(fileOnly.prompt).toContain("<attached_files>");
   expect(fileOnly.prompt).toContain("- reference image: /tmp/ref.png");
+});
+
+test("parseUserMessagePills keeps skill mentions inline with message text while peeling frame/element pills", () => {
+  expect(parseUserMessagePills("$learn-taste can you read this skill?", "demo")).toEqual({
+    pills: [],
+    text: "$learn-taste can you read this skill?",
+  });
+  expect(parseUserMessagePills("/skill:learn-taste can you read this skill?", "demo")).toEqual({
+    pills: [],
+    text: "$learn-taste can you read this skill?",
+  });
+  expect(parseUserMessagePills("$learn-taste @frame:ios-home refine spacing", "demo")).toEqual({
+    pills: [{ kind: "frame", label: "ios-home", raw: "ios-home" }],
+    text: "$learn-taste refine spacing",
+  });
+  expect(parseUserMessagePills("@frame:ios-home $learn-taste refine spacing", "demo")).toEqual({
+    pills: [{ kind: "frame", label: "ios-home", raw: "ios-home" }],
+    text: "$learn-taste refine spacing",
+  });
 });

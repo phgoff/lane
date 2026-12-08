@@ -180,16 +180,18 @@ function ScreenTrackedHeader(props: {
     props.forceOpaque ? 1 : makeZoomOpacity(props.camera.zoomAnim, props.docW, props.fadeStart, props.fadeSpan),
   );
 
+  // Trailing actions are visible DOM views: keep rightAnchor purely GPU-transformed (never rebase on settle)
+  // so AppKit never calls `setFrame:` on a visible layer-transformed trailing toolbar.
   const rightAnchor = computed<{ wx: number; wy: number; ready: boolean; left: number; anchorY: number }>((prev) => {
     const ready = props.camera.initialCameraReady();
     const o = props.camera.worldOrigin();
     const wx = props.docX + props.docW - o.x, wy = props.docY - o.y;
-    const cam = props.rebaseOnSettle ? props.camera.viewportCamera() : untracked(() => props.camera.viewportCamera());
+    const cam = untracked(() => props.camera.viewportCamera());
     const nextLeft = Math.round(cam.panX + wx * cam.zoom);
     const nextAnchorY = Math.round(cam.panY + wy * cam.zoom);
     const moved = !prev || prev.ready !== ready || prev.wx !== wx || prev.wy !== wy;
-    const left = moved || props.rebaseOnSettle ? nextLeft : prev.left;
-    const anchorY = moved || props.rebaseOnSettle ? nextAnchorY : prev.anchorY;
+    const left = moved ? nextLeft : prev.left;
+    const anchorY = moved ? nextAnchorY : prev.anchorY;
     if (prev && prev.ready === ready && prev.wx === wx && prev.wy === wy && prev.left === left && prev.anchorY === anchorY) return prev;
     return { wx, wy, ready, left, anchorY };
   });
@@ -390,10 +392,12 @@ export function CanvasOverlayHeaders(props: {
       <Each of={props.visibleHeaderReferences()} key={(r) => r.id}>
         {(r) => {
           const b = () => props.referenceBounds(r());
+          const nativeRefTitle = () => Boolean(props.nativeFrameTitles?.()) && !isRefDragged(r());
           return (
             <ScreenTrackedHeader
               camera={props.camera} docX={b().x} docY={b().y} docW={b().width}
               yOffset={24} height={24} zIndex={10} fadeStart={28} fadeSpan={24} forceOpaque={isRefDragged(r())} interactiveMinW={34}
+              rebaseOnSettle={nativeRefTitle()}
               drag={isRefDragged(r()) ? dragAnim : undefined} cursor={refCursor(r())}
               testID={`canvas-ref-header-${r().id}`}
               class=""
@@ -411,7 +415,10 @@ export function CanvasOverlayHeaders(props: {
               onPressDown={(e) => props.pointer.startRefPressDown(r(), e.pagePosition, e.modifiers)}
             >
               {(leadingW) => (
-                <Text class={`min-w-0 shrink overflow-hidden text-muted-foreground ${CTRL} line-clamp-1`} style={{ maxWidth: leadingW() }}>
+                <Text
+                  class={`min-w-0 shrink overflow-hidden text-muted-foreground ${CTRL} line-clamp-1`}
+                  style={{ maxWidth: leadingW(), opacity: nativeRefTitle() ? 0.001 : 1 }}
+                >
                   {r().title}
                 </Text>
               )}
@@ -551,12 +558,14 @@ export function CanvasOverlayHeaders(props: {
           const doneCount = () => race().candidates.filter((c) => c.status === "completed" || c.status === "promoted").length;
           const totalCount = () => race().candidates.length;
           const anyRunning = () => race().status === "running" || race().candidates.some((c) => c.status === "running");
+          const nativeRaceTitle = () => Boolean(props.nativeFrameTitles?.()) && !dragged();
 
           return (
             <>
               <ScreenTrackedHeader
                 camera={props.camera} docX={rl().sectionX} docY={rl().sectionY} docW={rl().sectionW}
                 yOffset={30} height={24} fadeStart={36} fadeSpan={32} interactiveMinW={48}
+                rebaseOnSettle={nativeRaceTitle()}
                 drag={dragged() ? dragAnim : undefined} cursor={dragged() ? "grabbing" : "grab"}
                 testID={`canvas-race-row-${race().raceId}`} wrapTestId
                 class=""
@@ -633,7 +642,7 @@ export function CanvasOverlayHeaders(props: {
                   return (
                     <View
                       class="flex-row items-center gap-2 min-w-0 shrink overflow-hidden px-0.5"
-                      style={{ maxWidth: leadingW() }}
+                      style={{ maxWidth: leadingW(), opacity: nativeRaceTitle() ? 0.001 : 1 }}
                     >
                       <View class="min-w-0 shrink flex-row items-center gap-1.5 overflow-hidden">
                         <View
@@ -725,50 +734,55 @@ export function CanvasOverlayHeaders(props: {
                                 </Text>
                               </View>
                             </If>
-                            <Text
-                              class={`min-w-0 shrink overflow-hidden ${CTRL} line-clamp-1`}
-                              classList={{
-                                "text-accent": winner(),
-                                "text-destructive": failed() && !winner(),
-                                "text-foreground": !winner() && !failed(),
-                              }}
-                              style={{
-                                maxWidth: Math.max(0, leadingW() - 22),
-                                fontWeight: winner() ? token("weight-emphasis") : undefined,
-                              }}
-                            >
-                              {display().primary}
-                            </Text>
-                            <If when={showEffort()}>
-                              <Text class={`shrink-0 text-muted-foreground/65 ${CAP} line-clamp-1`}>
-                                {display().effort ?? ""}
-                              </Text>
-                            </If>
                             <If when={running()}>
                               <FrameWorkingIndicator active width={14} />
                             </If>
-                            <If when={showElapsed()}>
-                              <Text class={`shrink-0 text-muted-foreground ${CAP} tabular-nums`}>
-                                {elapsed() ?? ""}
-                              </Text>
-                            </If>
-                            <If when={showAudit()}>
+                            <View
+                              class="flex-row items-center gap-1.5 min-w-0 shrink overflow-hidden"
+                              style={{ opacity: nativeRaceTitle() ? 0.001 : 1 }}
+                            >
                               <Text
-                                class={`shrink-0 ${CAP} tabular-nums`}
+                                class={`min-w-0 shrink overflow-hidden ${CTRL} line-clamp-1`}
                                 classList={{
-                                  "text-live": audit().tone === "live",
-                                  "text-destructive": audit().tone === "destructive",
-                                  "text-muted-foreground": audit().tone === "muted",
+                                  "text-accent": winner(),
+                                  "text-destructive": failed() && !winner(),
+                                  "text-foreground": !winner() && !failed(),
+                                }}
+                                style={{
+                                  maxWidth: Math.max(0, leadingW() - 22),
+                                  fontWeight: winner() ? token("weight-emphasis") : undefined,
                                 }}
                               >
-                                {audit().text}
+                                {display().primary}
                               </Text>
-                            </If>
-                            <If when={winner()}>
-                              <Text class={`shrink-0 text-live ${CAP} font-[${token("weight-emphasis")}]`}>
-                                Active
-                              </Text>
-                            </If>
+                              <If when={showEffort()}>
+                                <Text class={`shrink-0 text-muted-foreground/65 ${CAP} line-clamp-1`}>
+                                  {display().effort ?? ""}
+                                </Text>
+                              </If>
+                              <If when={showElapsed()}>
+                                <Text class={`shrink-0 text-muted-foreground ${CAP} tabular-nums`}>
+                                  {elapsed() ?? ""}
+                                </Text>
+                              </If>
+                              <If when={showAudit()}>
+                                <Text
+                                  class={`shrink-0 ${CAP} tabular-nums`}
+                                  classList={{
+                                    "text-live": audit().tone === "live",
+                                    "text-destructive": audit().tone === "destructive",
+                                    "text-muted-foreground": audit().tone === "muted",
+                                  }}
+                                >
+                                  {audit().text}
+                                </Text>
+                              </If>
+                              <If when={winner()}>
+                                <Text class={`shrink-0 text-live ${CAP} font-[${token("weight-emphasis")}]`}>
+                                  Active
+                                </Text>
+                              </If>
+                            </View>
                           </View>
                         )}
                       </ScreenTrackedHeader>

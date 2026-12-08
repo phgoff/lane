@@ -6,18 +6,18 @@ export interface AgentElementRect { x: number; y: number; width: number; height:
 
 interface AgentElementTargetBase {
   id: string; selector: string; tag: string; label: string; rect: AgentElementRect;
-  agentId?: string; agentLabel?: string; agentColor?: string; updatedAt: number;
+  agentId?: string; agentLabel?: string; agentColor?: string; agentHarness?: string; updatedAt: number;
 }
 
 export type AgentElementTarget =
-  | (AgentElementTargetBase & { state: "building" })
+  | (AgentElementTargetBase & { state: "building"; expiresAt?: number })
   | (AgentElementTargetBase & { state: "updated"; expiresAt: number });
 
 export type SelectorClue =
   | { kind: "selector"; value: string } | { kind: "id"; value: string }
   | { kind: "class"; value: string } | { kind: "token"; value: string };
 
-interface TargetAttribution { agentId?: string; agentLabel?: string; agentColor?: string; }
+export interface TargetAttribution { agentId?: string; agentLabel?: string; agentColor?: string; agentHarness?: string; }
 interface ScoredCandidate { node: LayerNode; rect: AgentElementRect; score: number; }
 interface FrameTargetEntry {
   targets: Signal<AgentElementTarget[]>;
@@ -27,6 +27,7 @@ interface FrameTargetEntry {
 }
 
 const UPDATED_REVEAL_MS = 2600;
+const BUILDING_TARGET_TTL_MS = 20_000;
 const POST_TURN_DIFF_WINDOW_MS = 5000;
 const HEX_COLOR_RE = /^[0-9a-f]{3,8}$/i;
 const CLASS_NAME_RE = /^[a-zA-Z_-][a-zA-Z0-9_-]*$/;
@@ -53,16 +54,23 @@ function clearEntryTimer(entry: FrameTargetEntry): void {
   }
 }
 
+function targetExpiresAt(target: AgentElementTarget): number {
+  return target.state === "updated" ? target.expiresAt : (target.expiresAt ?? target.updatedAt + BUILDING_TARGET_TTL_MS);
+}
+
 function scheduleTargetExpiry(entry: FrameTargetEntry, targets: ReadonlyArray<AgentElementTarget>): void {
   clearEntryTimer(entry);
   let earliest = Infinity;
-  for (const t of targets) if (t.state === "updated" && t.expiresAt < earliest) earliest = t.expiresAt;
+  for (const t of targets) {
+    const exp = targetExpiresAt(t);
+    if (exp < earliest) earliest = exp;
+  }
   if (!Number.isFinite(earliest)) return;
   entry.expiryTimer = setTimeout(() => {
     entry.expiryTimer = undefined;
     const current = untracked(entry.targets);
     const now = Date.now();
-    const remaining = current.filter((item) => item.state === "building" || item.expiresAt > now);
+    const remaining = current.filter((item) => targetExpiresAt(item) > now);
     if (remaining.length !== current.length) entry.targets.set(remaining);
     if (remaining.length > 0) scheduleTargetExpiry(entry, remaining);
   }, Math.max(40, earliest - Date.now() + 20));
@@ -102,9 +110,14 @@ function selectNonOverlappingTargets(
       ...(opts.attribution?.agentId ? { agentId: opts.attribution.agentId } : {}),
       ...(opts.attribution?.agentLabel ? { agentLabel: opts.attribution.agentLabel } : {}),
       ...(opts.attribution?.agentColor ? { agentColor: opts.attribution.agentColor } : {}),
+      ...(opts.attribution?.agentHarness ? { agentHarness: opts.attribution.agentHarness } : {}),
       updatedAt: now,
     };
-    picked.push(opts.state === "updated" ? { ...base, state: "updated", expiresAt: now + UPDATED_REVEAL_MS } : { ...base, state: "building" });
+    picked.push(
+      opts.state === "updated"
+        ? { ...base, state: "updated", expiresAt: now + UPDATED_REVEAL_MS }
+        : { ...base, state: "building", expiresAt: now + BUILDING_TARGET_TTL_MS },
+    );
     if (picked.length >= opts.maxTargets) break;
   }
   return picked.sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
@@ -234,6 +247,17 @@ export function diffChangedLayerTargets(
 
 export const liveAgentTargetsForFrame = (slug: string, frameId: string): AgentElementTarget[] => getFrameEntry(slug, frameId).targets();
 
+export function visibleCursorTargetsForFrame(
+  slug: string,
+  frameId: string,
+  isWorking: boolean,
+): AgentElementTarget[] {
+  const targets = liveAgentTargetsForFrame(slug, frameId);
+  if (targets.length === 0) return targets;
+  const now = Date.now();
+  return targets.filter((item) => (isWorking || item.state === "updated") && targetExpiresAt(item) > now);
+}
+
 export function snapshotAgentBeforeLayers(slug: string, frameId: string, layers: ReadonlyArray<LayerNode>): void {
   const entry = getFrameEntry(slug, frameId);
   entry.beforeLayers = layers;
@@ -266,12 +290,23 @@ export function reconcileAgentLayerDiff(
 export function finishAgentFrameWork(slug: string, frameId: string): void {
   const entry = entriesByFrame.get(frameKey(slug, frameId));
   if (!entry) return;
-  entry.workUntil = Date.now() + POST_TURN_DIFF_WINDOW_MS;
-  const current = untracked(entry.targets);
+  finishEntry(entry);
+}
+
+function finishEntry(entry: FrameTargetEntry): void {
   const now = Date.now();
+  entry.workUntil = now + POST_TURN_DIFF_WINDOW_MS;
+  const current = untracked(entry.targets);
   const remaining = current.filter((item) => item.state === "updated" && item.expiresAt > now);
   if (remaining.length !== current.length) entry.targets.set(remaining);
   scheduleTargetExpiry(entry, remaining);
+}
+
+export function finishAllAgentWorkForProject(slug: string): void {
+  const prefix = `${slug}\0`;
+  for (const [key, entry] of entriesByFrame) {
+    if (key.startsWith(prefix)) finishEntry(entry);
+  }
 }
 
 export function clearAgentTargetsForFrame(slug: string, frameId: string): void {
@@ -281,4 +316,15 @@ export function clearAgentTargetsForFrame(slug: string, frameId: string): void {
   entry.beforeLayers = undefined;
   entry.workUntil = 0;
   if (untracked(entry.targets).length > 0) entry.targets.set([]);
+}
+
+export function clearAllAgentTargetsForProject(slug: string): void {
+  const prefix = `${slug}\0`;
+  for (const [key, entry] of entriesByFrame) {
+    if (!key.startsWith(prefix)) continue;
+    clearEntryTimer(entry);
+    entry.beforeLayers = undefined;
+    entry.workUntil = 0;
+    if (untracked(entry.targets).length > 0) entry.targets.set([]);
+  }
 }

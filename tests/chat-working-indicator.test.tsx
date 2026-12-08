@@ -8,15 +8,19 @@ import {
   isTransientCursorAction,
   nextWaypointIndex,
 } from "../components/AgentCanvasCursor";
-import { extractMentionedFrameIds, matchFrameInText } from "../store/agent";
+import { extractMentionedFrameIds, matchFrameInText, resolveCompactAgentLabel, resolveSquadSlotDisplayLabel } from "../store/agent";
 import {
   type AgentElementTarget,
   clearAgentTargetsForFrame,
+  clearAllAgentTargetsForProject,
   diffChangedLayerTargets,
   extractSelectorClues,
+  finishAllAgentWorkForProject,
   matchLayersForClues,
   reconcileAgentLayerDiff,
+  setAgentBuildingTargets,
   snapshotAgentBeforeLayers,
+  visibleCursorTargetsForFrame,
 } from "../store/agent-targets";
 import type { LayerNode } from "../types";
 import { CORE_MODULE_STUBS, DESKTOP_OPTS, STUB_TURN_EVENTS } from "./helpers";
@@ -74,6 +78,7 @@ test("working indicator appears above active frame while running and chat histor
   expect(runningApp.shows("role:button[Stop turn]")).toBe(true);
   expect(runningApp.shows("id:agent-canvas-cursor")).toBe(true);
   expect(runningApp.shows("id:agent-canvas-cursor-1")).toBe(false);
+  expect(runningApp.shows("id:agent-canvas-cursor-icon")).toBe(true);
   expect(runningApp.shows("id:frame-selection-ring-ios-home")).toBe(false);
   expect(runningApp.texts().some((t) => /Reusing warm/i.test(t))).toBe(false);
   expect(runningApp.shows("id:agent-canvas-cursor >> text:Thinking")).toBe(true);
@@ -256,4 +261,87 @@ test("working cursor filters session noise, deduplicates to one cursor per agent
   expect(Math.abs(midPos.x - midNeg.x)).toBeGreaterThan(10);
   expect(glideDurationMs(50)).toBeGreaterThanOrEqual(460);
   expect(glideDurationMs(2000)).toBeLessThanOrEqual(980);
+});
+
+test("cursor strips leaked building targets when idle, uses compact model names, and desynchronizes squad motion", () => {
+  const now = Date.now();
+  const buildTarget: AgentElementTarget = {
+    id: "build:card",
+    selector: "section#card",
+    tag: "section",
+    label: "section · card",
+    rect: { x: 24, y: 120, width: 320, height: 140 },
+    state: "building",
+    agentId: "primary-agent",
+    agentLabel: "4 Neon",
+    agentHarness: "antigravity",
+    updatedAt: now,
+  };
+  const updatedTarget: AgentElementTarget = {
+    id: "live:cta",
+    selector: "button.cta",
+    tag: "button",
+    label: "button · cta",
+    rect: { x: 24, y: 320, width: 180, height: 44 },
+    state: "updated",
+    expiresAt: now + 2500,
+    agentId: "primary-agent",
+    agentLabel: "4 Neon",
+    agentHarness: "antigravity",
+    updatedAt: now,
+  };
+
+  setAgentBuildingTargets("cursor-guard", "frame-a", [buildTarget]);
+  setAgentBuildingTargets("cursor-guard", "frame-b", [buildTarget, updatedTarget]);
+
+  // Non-working frames NEVER render stale building targets (only live post-edit updates).
+  expect(visibleCursorTargetsForFrame("cursor-guard", "frame-a", true).length).toBe(1);
+  expect(visibleCursorTargetsForFrame("cursor-guard", "frame-a", false)).toEqual([]);
+  expect(visibleCursorTargetsForFrame("cursor-guard", "frame-b", false).map((t) => t.id)).toEqual(["live:cta"]);
+
+  // Finishing all project work clears building targets across EVERY frame while keeping active reveals.
+  finishAllAgentWorkForProject("cursor-guard");
+  expect(visibleCursorTargetsForFrame("cursor-guard", "frame-a", true)).toEqual([]);
+  expect(visibleCursorTargetsForFrame("cursor-guard", "frame-b", true).map((t) => t.id)).toEqual(["live:cta"]);
+
+  // Hard project clear removes every remaining target immediately.
+  clearAllAgentTargetsForProject("cursor-guard");
+  expect(visibleCursorTargetsForFrame("cursor-guard", "frame-b", true)).toEqual([]);
+
+  // Compact model labels & Squad slot names show the model (never an account name + number).
+  expect(resolveCompactAgentLabel("antigravity", "Gemini 4 Neon")).toBe("4 Neon");
+  expect(resolveSquadSlotDisplayLabel("antigravity", "Gemini 4 Hydrogen")).toBe("4 Hydrogen");
+  expect(resolveSquadSlotDisplayLabel("antigravity", "Gemini 4 Neon")).toBe("4 Neon");
+
+  // Cursor tracks preserve harness metadata for icon rendering.
+  const tracks = groupCursorTracks([buildTarget], true, "4 Neon", undefined, "primary-agent", "antigravity");
+  expect(tracks.length).toBe(1);
+  expect(tracks[0]?.label).toBe("4 Neon");
+  expect(tracks[0]?.harness).toBe("antigravity");
+
+  // Two squad cursors on identical frame sizes get distinct patrol paths (never moving in lockstep).
+  const squadPtsA = buildCursorWaypoints([], 393, 852, 0, 0, "squad-1-frame-a:frame-a");
+  const squadPtsB = buildCursorWaypoints([], 393, 852, 0, 0, "squad-2-frame-b:frame-b");
+  expect(squadPtsA.length).toBe(4);
+  expect(squadPtsB.length).toBe(4);
+  const sigA = squadPtsA.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join("|");
+  const sigB = squadPtsB.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join("|");
+  expect(sigA).not.toBe(sigB);
+
+  // When a frame has real DOM layers, zero-target patrol visits distinct real landmarks on that frame.
+  const sampleLayers: LayerNode[] = [
+    { selector: "header.top", tag: "header", label: "Header", depth: 1, childCount: 2, rect: { x: 16, y: 40, width: 360, height: 56 } },
+    { selector: "section.card-a", tag: "section", label: "Card A", depth: 1, childCount: 3, rect: { x: 16, y: 140, width: 360, height: 120 } },
+    { selector: "section.card-b", tag: "section", label: "Card B", depth: 1, childCount: 3, rect: { x: 16, y: 310, width: 360, height: 120 } },
+    { selector: "button.primary", tag: "button", label: "Continue", depth: 2, childCount: 0, rect: { x: 24, y: 490, width: 345, height: 48 } },
+  ];
+  const landmarkPtsA = buildCursorWaypoints([], 393, 852, 0, 0, "squad-1-frame-a:frame-a", sampleLayers);
+  const landmarkPtsB = buildCursorWaypoints([], 393, 852, 0, 0, "squad-2-frame-b:frame-b", sampleLayers);
+  expect(landmarkPtsA.length).toBeGreaterThanOrEqual(2);
+  expect(landmarkPtsA.every((p) => p.targetIndex === -1)).toBe(true);
+  expect(
+    landmarkPtsA.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join("|"),
+  ).not.toBe(
+    landmarkPtsB.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join("|"),
+  );
 });

@@ -5,16 +5,18 @@ import {
 import { nativeRendererMode, nativeResolveCacheRoot } from "../bridge/core";
 import {
   copiedFramePresentations, currentPreviewRevision, framePreviewUrl, hasSelectedLayer,
-  isDeviceChromeEnabled,
+  isDeviceChromeEnabled, modelsForHarness,
 } from "../store";
 import {
   frameSnapshotKeyFor, resolveFrameSnapshotKeyFast, resolveRaceSnapshotKeyFast,
   snapshotEpochForProject, snapshotRevisionForPreview,
 } from "../store/snapshots";
-import type { DesignFrame } from "../types";
+import type { CanvasReference, DesignFrame } from "../types";
 import { chromeOffsets } from "../ui/device-catalog";
 import { FRAME_HEADER_HEIGHT } from "./canvas-frame-index";
+import type { RectBox } from "./canvas-pointer";
 import { RACE_CANDIDATE_GAP, type CanvasRaceLayout } from "./canvas-vector-stage";
+import { formatCandidateDisplay, formatElapsedMs, isRaceBlinded, shortRacePrompt } from "./race-format";
 import type { WorkspaceCamera } from "./workspace-camera";
 
 interface LaneMetalCanvasProps {
@@ -108,12 +110,166 @@ interface MetalSceneItem {
 interface MetalLabelItem {
   id: string;
   text: string;
+  badgeText?: string;
+  secondaryText?: string;
   x: number;
   y: number;
   w: number;
   insetX: number;
   yOffset: number;
+  topPad?: number;
+  fadeStart?: number;
+  fadeSpan?: number;
+  trailingFadeStart?: number;
+  trailingReserve?: number;
   accent: boolean;
+  primaryBold?: boolean;
+  secondarySmall?: boolean;
+  forceOpaque?: boolean;
+  textColor?: string;
+  badgeColor?: string;
+  secondaryColor?: string;
+  dotColor?: string;
+}
+
+interface LabelPalette {
+  fg: string;
+  muted: string;
+  accent: string;
+  live: string;
+  destructive: string;
+}
+
+function withHexAlpha(color: string, alpha: number): string {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(color.trim());
+  if (!m) return color;
+  const a = Math.round(Math.max(0, Math.min(1, alpha)) * 255).toString(16).padStart(2, "0");
+  return `#${m[1]}${a}`;
+}
+
+function raceSectionTag(rl: CanvasRaceLayout, totalRaceCount: number, anyRunning: boolean, doneCount: number): string {
+  if (anyRunning) return `Race ${rl.roundNumber} · ${doneCount}/${rl.race.candidates.length}`;
+  if (rl.rowIndex === 0 && totalRaceCount > 1) return `Race ${rl.roundNumber} · Latest`;
+  return `Race ${rl.roundNumber}`;
+}
+
+function raceSectionDotColor(status: string, anyRunning: boolean, palette: LabelPalette): string {
+  if (anyRunning) return palette.accent;
+  if (status === "promoted") return palette.live;
+  return palette.muted;
+}
+
+function raceCandidateTextColor(winner: boolean, failed: boolean, palette: LabelPalette): string {
+  if (winner) return palette.accent;
+  if (failed) return palette.destructive;
+  return palette.fg;
+}
+
+function appendRaceMetalLabels(
+  labels: MetalLabelItem[],
+  races: readonly CanvasRaceLayout[],
+  totalRaceCount: number,
+  draggedRace: string | null,
+  palette: LabelPalette,
+): void {
+  const softMuted = withHexAlpha(palette.muted, 0.68);
+  for (const rl of races) {
+    const race = rl.race;
+    if (race.raceId === draggedRace) continue;
+    const anyRunning = race.status === "running" || race.candidates.some((c) => c.status === "running");
+    const doneCount = race.candidates.filter((c) => c.status === "completed" || c.status === "promoted").length;
+    const tag = raceSectionTag(rl, totalRaceCount, anyRunning, doneCount);
+    const prompt = shortRacePrompt(race.prompt);
+    const blinded = isRaceBlinded(race);
+
+    labels.push({
+      id: `race-row:${race.raceId}`,
+      text: tag,
+      badgeText: blinded ? "Blind" : undefined,
+      secondaryText: prompt || undefined,
+      x: rl.sectionX,
+      y: rl.sectionY,
+      w: rl.sectionW,
+      insetX: 14,
+      yOffset: 30,
+      topPad: 3.5,
+      fadeStart: 36,
+      fadeSpan: 32,
+      trailingFadeStart: 150,
+      trailingReserve: 116,
+      accent: false,
+      primaryBold: true,
+      textColor: palette.fg,
+      badgeColor: palette.fg,
+      secondaryColor: palette.muted,
+      dotColor: raceSectionDotColor(race.status, anyRunning, palette),
+    });
+
+    race.candidates.forEach((cand, idx) => {
+      const cx = rl.startX + idx * (rl.candW + RACE_CANDIDATE_GAP);
+      const running = cand.status === "running";
+      const failed = cand.status === "failed";
+      const winner = race.status === "promoted" && race.winnerCandidateId === cand.candidateId;
+      const display = formatCandidateDisplay(race, cand, idx, modelsForHarness(cand.harness));
+      const elapsed = formatElapsedMs(cand.elapsedMs);
+      const metaParts = [!display.blinded ? display.effort : null, elapsed].filter(
+        (part): part is string => Boolean(part),
+      );
+
+      labels.push({
+        id: `race-cand:${race.raceId}:${cand.candidateId}`,
+        text: display.primary,
+        badgeText: winner ? "Active" : undefined,
+        secondaryText: metaParts.length > 0 ? metaParts.join("  ") : undefined,
+        x: cx,
+        y: rl.rowY,
+        w: rl.candW,
+        insetX: (display.blinded ? 24 : 20) + (running ? 20 : 0),
+        yOffset: 28,
+        topPad: 3.5,
+        fadeStart: 72,
+        fadeSpan: 28,
+        trailingFadeStart: 128,
+        trailingReserve: 58,
+        accent: winner,
+        primaryBold: winner,
+        secondarySmall: true,
+        forceOpaque: anyRunning,
+        textColor: raceCandidateTextColor(winner, failed, palette),
+        badgeColor: palette.live,
+        secondaryColor: softMuted,
+      });
+    });
+  }
+}
+
+function appendReferenceMetalLabels(
+  labels: MetalLabelItem[],
+  references: readonly CanvasReference[],
+  referenceBounds: (ref: CanvasReference) => RectBox,
+  draggedRefs: ReadonlySet<string>,
+  mutedColor: string,
+): void {
+  for (const r of references) {
+    if (draggedRefs.has(r.id)) continue;
+    const b = referenceBounds(r);
+    labels.push({
+      id: `ref:${r.id}`,
+      text: r.title,
+      x: b.x,
+      y: b.y,
+      w: b.width,
+      insetX: 2,
+      yOffset: 24,
+      topPad: 3.5,
+      fadeStart: 28,
+      fadeSpan: 24,
+      trailingFadeStart: 108,
+      trailingReserve: 96,
+      accent: false,
+      textColor: mutedColor,
+    });
+  }
 }
 
 function appendFrameMetalItems(
@@ -208,6 +364,62 @@ function appendRaceMetalItems(
   }
 }
 
+function appendPageFrameMetalEntries(
+  items: MetalSceneItem[],
+  labels: MetalLabelItem[],
+  opts: {
+    slug: string;
+    frames: readonly DesignFrame[];
+    selected: ReadonlySet<string>;
+    working: ReadonlySet<string>;
+    dragged: ReadonlySet<string>;
+    renamingId: string | null;
+    busy: boolean;
+    chrome: boolean;
+    theme: string;
+    bezelBg: string;
+    bezelBorder: string;
+    windowBg: string;
+    windowBorder: string;
+  },
+): void {
+  for (let i = 0; i < opts.frames.length; i += 1) {
+    const f = opts.frames[i];
+    if (opts.dragged.has(f.id)) continue;
+    const copy = copiedFramePresentations.get(f);
+    if (copy && !copy.presented()) continue;
+    const isSel = opts.selected.has(f.id);
+    const isWork = opts.working.has(f.id);
+    appendFrameMetalItems(
+      items,
+      opts.slug,
+      f,
+      i * 2,
+      opts.chrome,
+      opts.theme,
+      isSel,
+      isWork,
+      opts.bezelBg,
+      opts.bezelBorder,
+      opts.windowBg,
+      opts.windowBorder,
+    );
+    if (opts.renamingId !== f.id) {
+      const off = chromeOffsets(f, opts.chrome);
+      labels.push({
+        id: f.id,
+        text: f.title,
+        x: f.x,
+        y: f.y,
+        w: f.width + off.padLeft + off.padRight,
+        insetX: opts.busy ? 18 : 2,
+        yOffset: FRAME_HEADER_HEIGHT,
+        accent: isWork || (isSel && !hasSelectedLayer(f.id)),
+      });
+    }
+  }
+}
+
 export function NativeCanvasSurface(props: {
   slug: string;
   hostTestId: string;
@@ -215,6 +427,10 @@ export function NativeCanvasSurface(props: {
   active: () => boolean;
   frames: () => DesignFrame[];
   raceLayouts: () => CanvasRaceLayout[];
+  totalRaceCount?: () => number;
+  references?: () => CanvasReference[];
+  referenceBounds?: (ref: CanvasReference) => RectBox;
+  draggedRefIdSet?: () => ReadonlySet<string>;
   selectedFrameIdSet: () => ReadonlySet<string>;
   workingFrameIdSet: () => ReadonlySet<string>;
   draggedFrameIdSet: () => ReadonlySet<string>;
@@ -228,61 +444,45 @@ export function NativeCanvasSurface(props: {
   const sceneJson = computed(() => {
     const frames = props.frames();
     const races = props.raceLayouts();
-    const selected = props.selectedFrameIdSet();
-    const working = props.workingFrameIdSet();
-    const dragged = props.draggedFrameIdSet();
+    const refs = props.references?.() ?? [];
+    const draggedRefs = props.draggedRefIdSet?.() ?? new Set<string>();
     const draggedRace = props.draggedRaceId?.() ?? null;
-    const renamingId = props.renamingFrameId?.() ?? null;
-    const busy = Boolean(props.isTurnBusy?.());
     const chrome = isDeviceChromeEnabled();
     const theme = colorScheme();
     void snapshotEpochForProject(props.slug);
     void currentPreviewRevision();
-    const bezelBg = token("bezel");
-    const bezelBorder = token("bezel-border");
-    const windowBg = token("card");
-    const windowBorder = theme === "dark" ? token("border") : token("hairline");
     const labelColor = token("muted-foreground");
     const labelAccentColor = token("accent");
+    const labelPalette: LabelPalette = {
+      fg: token("foreground"),
+      muted: labelColor,
+      accent: labelAccentColor,
+      live: token("live"),
+      destructive: token("destructive"),
+    };
 
     const items: MetalSceneItem[] = [];
     const labels: MetalLabelItem[] = [];
-    for (let i = 0; i < frames.length; i += 1) {
-      const f = frames[i];
-      if (dragged.has(f.id)) continue;
-      const copy = copiedFramePresentations.get(f);
-      if (copy && !copy.presented()) continue;
-      const isSel = selected.has(f.id);
-      const isWork = working.has(f.id);
-      appendFrameMetalItems(
-        items,
-        props.slug,
-        f,
-        i * 2,
-        chrome,
-        theme,
-        isSel,
-        isWork,
-        bezelBg,
-        bezelBorder,
-        windowBg,
-        windowBorder,
-      );
-      if (renamingId !== f.id) {
-        const off = chromeOffsets(f, chrome);
-        labels.push({
-          id: f.id,
-          text: f.title,
-          x: f.x,
-          y: f.y,
-          w: f.width + off.padLeft + off.padRight,
-          insetX: busy ? 18 : 2,
-          yOffset: FRAME_HEADER_HEIGHT,
-          accent: isWork || (isSel && !hasSelectedLayer(f.id)),
-        });
-      }
-    }
+    appendPageFrameMetalEntries(items, labels, {
+      slug: props.slug,
+      frames,
+      selected: props.selectedFrameIdSet(),
+      working: props.workingFrameIdSet(),
+      dragged: props.draggedFrameIdSet(),
+      renamingId: props.renamingFrameId?.() ?? null,
+      busy: Boolean(props.isTurnBusy?.()),
+      chrome,
+      theme,
+      bezelBg: token("bezel"),
+      bezelBorder: token("bezel-border"),
+      windowBg: token("card"),
+      windowBorder: theme === "dark" ? token("border") : token("hairline"),
+    });
     appendRaceMetalItems(items, props.slug, races, theme, frames.length * 2 + 10, draggedRace);
+    appendRaceMetalLabels(labels, races, props.totalRaceCount?.() ?? races.length, draggedRace, labelPalette);
+    if (refs.length > 0 && props.referenceBounds) {
+      appendReferenceMetalLabels(labels, refs, props.referenceBounds, draggedRefs, labelColor);
+    }
     return JSON.stringify({
       slug: props.slug,
       cacheRoot,

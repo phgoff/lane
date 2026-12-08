@@ -6,8 +6,8 @@ import { nativePrepareCanvasFileDrops } from "../bridge/core";
 import {
   activeFrameId, canvasSelectionRevision, copiedFramePresentations, deletePickedElement, framePreviewUrl,
   handleWebViewBridgeMessage, harnessIconId, hasSelectedLayer, isDeviceChromeEnabled, isDomInlineEditing,
-  liveAgentTargetsForFrame, localFrameHtml, modelsForHarness, raceCandidatePreviewUrl, setActiveCommentId,
-  setActiveFrameId, setPendingCommentPin, squadPlayerForFrame,
+  layersForFrame, localFrameHtml, modelsForHarness, raceCandidatePreviewUrl, setActiveCommentId,
+  setActiveFrameId, setPendingCommentPin, squadPlayerForFrame, visibleCursorTargetsForFrame,
 } from "../store";
 import type { AgentCanvasPhase } from "../store/agent";
 import { frameThumbnailUrl, latestFrameThumbnailUrl, scheduleFrameSnapshotCapture, snapshotRevisionForPreview } from "../store/index";
@@ -146,7 +146,7 @@ function shouldRenderAgentCursor(
   isWorking: boolean,
   allowSingleCursor: boolean | undefined,
 ): boolean {
-  if (!isWorking && liveAgentTargetsForFrame(slug, frameId).length === 0) return false;
+  if (!isWorking && visibleCursorTargetsForFrame(slug, frameId, false).length === 0) return false;
   return Boolean(squadPlayerForFrame(slug, frameId)) || (allowSingleCursor ?? true);
 }
 
@@ -156,7 +156,8 @@ export function CanvasFrameArtboard(props: {
   currentTool: () => string; activePageId: () => string; activeFrameId: () => string | null;
   isTurnBusy: () => boolean; isSelected: () => boolean; isWorking: () => boolean;
   allowSingleCursor?: () => boolean;
-  activeAgentLabel: () => string; agentActivity: () => { phase?: AgentCanvasPhase; action?: string } | null;
+  activeAgentLabel: () => string; activeAgentHarness?: () => string;
+  agentActivity: () => { phase?: AgentCanvasPhase; action?: string } | null;
   framesById: () => Map<string, DesignFrame>; comments: () => ReadonlyArray<NumberedComment>;
   webViewRefs: Record<string, WebViewRef | undefined>; liveElementDeletes: Map<string, (selector: string) => void>;
   frameWebViewConfig: () => { allowScroll: boolean; pick: boolean; theme: string };
@@ -362,10 +363,14 @@ export function CanvasFrameArtboard(props: {
             <AgentCanvasCursor
               active={props.isWorking()} width={props.frame.width + offsets().padLeft + offsets().padRight}
               height={props.frame.height + offsets().padTop + offsets().padBottom} offsetX={offsets().padLeft} offsetY={offsets().padTop}
+              frameId={props.frame.id}
+              layers={layersForFrame(props.slug, props.frame.id)}
               agentKey={p()?.id ?? "primary-agent"}
-              label={p()?.label ?? props.activeAgentLabel()} color={p()?.color}
+              label={p()?.label ?? props.activeAgentLabel()}
+              harness={p()?.harness ?? props.activeAgentHarness?.()}
+              color={p()?.color}
               phase={p()?.phase ?? props.agentActivity()?.phase} action={p()?.action ?? props.agentActivity()?.action}
-              targets={liveAgentTargetsForFrame(props.slug, props.frame.id)} invZoomAnim={props.camera.invZoomAnim}
+              targets={visibleCursorTargetsForFrame(props.slug, props.frame.id, props.isWorking())} invZoomAnim={props.camera.invZoomAnim}
               borderRadius={isDeviceChromeEnabled() ? offsets().outerRadius : (props.frame.borderRadius ?? 2)}
             />
           );
