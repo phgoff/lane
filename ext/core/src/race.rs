@@ -115,6 +115,12 @@ pub struct RaceSession {
     pub target_frame_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_width: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_height: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_device: Option<String>,
     #[serde(default)]
     pub blind_mode: bool,
     #[serde(default)]
@@ -162,7 +168,7 @@ fn clone_or_copy_file(src: &Path, dst: &Path) -> Result<(), String> {
         .map_err(|e| format!("Failed copying {} -> {}: {e}", src.display(), dst.display()))
 }
 
-fn copy_dir_filtered_inner(src: &Path, dst: &Path, is_root: bool) -> Result<(), String> {
+fn copy_dir_filtered(src: &Path, dst: &Path) -> Result<(), String> {
     if !src.exists() {
         return Ok(());
     }
@@ -171,25 +177,18 @@ fn copy_dir_filtered_inner(src: &Path, dst: &Path, is_root: bool) -> Result<(), 
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if name_str == "_races"
-            || name_str.starts_with('.')
-            || (is_root && name_str == "references")
-        {
+        if name_str == "_races" || name_str.starts_with('.') {
             continue;
         }
         let from = entry.path();
         let to = dst.join(&name);
         if from.is_dir() {
-            copy_dir_filtered_inner(&from, &to, false)?;
+            copy_dir_filtered(&from, &to)?;
         } else if from.is_file() {
             clone_or_copy_file(&from, &to)?;
         }
     }
     Ok(())
-}
-
-fn copy_dir_filtered(src: &Path, dst: &Path) -> Result<(), String> {
-    copy_dir_filtered_inner(src, dst, true)
 }
 
 fn race_json<T: Serialize>(value: &T) -> Result<String, String> {
@@ -326,6 +325,91 @@ fn parse_target_screen(prompt: &str, proj_dir: &Path) -> (Option<String>, Option
     (None, None)
 }
 
+fn parse_target_viewport(prompt: &str) -> Option<(crate::schema::DesignDevice, String, i32, i32)> {
+    use crate::schema::DesignDevice;
+    for line in prompt.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("Target viewport:") else {
+            continue;
+        };
+        let spec = rest
+            .split_once('[')
+            .and_then(|(_, after)| after.split_once(']'))
+            .map(|(s, _)| s.trim())?;
+        let (dev_raw, prof_raw) = spec.split_once('/').unwrap_or((spec, ""));
+        let device = match dev_raw.trim().to_ascii_lowercase().as_str() {
+            "web" => DesignDevice::Web,
+            "desktop" => DesignDevice::Desktop,
+            "ios" => DesignDevice::Ios,
+            _ => continue,
+        };
+        let profile = if prof_raw.trim().is_empty() {
+            match device {
+                DesignDevice::Web => "web",
+                DesignDevice::Desktop => "mac-window",
+                DesignDevice::Ios => "iphone-15",
+            }
+            .to_string()
+        } else {
+            prof_raw.trim().to_string()
+        };
+        let dims = rest
+            .split_once('(')
+            .and_then(|(_, after)| after.split_once(')'))
+            .map(|(s, _)| s.trim())?;
+        let (w_str, h_str) = dims.split_once('x').or_else(|| dims.split_once('×'))?;
+        let width: i32 = w_str.trim().parse().ok()?;
+        let height: i32 = h_str.trim().parse().ok()?;
+        if (200..=4096).contains(&width) && (200..=8192).contains(&height) {
+            return Some((device, profile, width, height));
+        }
+    }
+    None
+}
+
+fn device_as_str(device: crate::schema::DesignDevice) -> &'static str {
+    match device {
+        crate::schema::DesignDevice::Ios => "ios",
+        crate::schema::DesignDevice::Web => "web",
+        crate::schema::DesignDevice::Desktop => "desktop",
+    }
+}
+
+fn apply_target_viewport_to_manifest(
+    cand_dir: &Path,
+    target_frame_id: Option<&str>,
+    target_file: Option<&str>,
+    device: crate::schema::DesignDevice,
+    profile: &str,
+    width: i32,
+    height: i32,
+) -> Result<(), String> {
+    let manifest_path = cand_dir.join("manifest.json");
+    let Ok(mut manifest) = crate::checkpoints::read_manifest_only(cand_dir) else {
+        return Ok(());
+    };
+    let target_idx = manifest
+        .frames
+        .iter()
+        .position(|f| target_frame_id.is_some_and(|id| f.id == id))
+        .or_else(|| {
+            manifest
+                .frames
+                .iter()
+                .position(|f| target_file.is_some_and(|file| f.file == file))
+        });
+    if let Some(frame) = target_idx.and_then(|idx| manifest.frames.get_mut(idx)) {
+        frame.device = device;
+        frame.profile = profile.to_string();
+        frame.width = width;
+        frame.height = height;
+        let body = serde_json::to_string_pretty(&manifest)
+            .map_err(|e| format!("Serialize candidate manifest: {e}"))?;
+        crate::atomic_write_file(&manifest_path, &format!("{body}\n"), "candidate manifest.json")?;
+    }
+    Ok(())
+}
+
 fn hash_dir_files(dir: &Path, hasher: &mut std::collections::hash_map::DefaultHasher) {
     use std::hash::Hash;
     let Ok(entries) = fs::read_dir(dir) else {
@@ -387,6 +471,7 @@ pub fn start_race_slots_in_dir(
         .map_err(|e| format!("Failed creating race workspace: {e}"))?;
 
     let (target_frame_id, target_file) = parse_target_screen(trimmed, proj_dir);
+    let target_viewport = parse_target_viewport(trimmed);
     let mut candidates = Vec::with_capacity(slots.len());
     for (idx, (slot, harness)) in slots.iter().zip(harnesses).enumerate() {
         let base_label = harness.label;
@@ -415,6 +500,17 @@ pub fn start_race_slots_in_dir(
         let cand_id = format!("cand-{}-{}", idx + 1, slot.harness);
         let cand_dir = race_dir.join(&cand_id);
         copy_dir_filtered(proj_dir, &cand_dir)?;
+        if let Some((device, ref profile, width, height)) = target_viewport {
+            apply_target_viewport_to_manifest(
+                &cand_dir,
+                target_frame_id.as_deref(),
+                target_file.as_deref(),
+                device,
+                profile,
+                width,
+                height,
+            )?;
+        }
 
         let report = audit_project_dir(&cand_dir, slug);
         candidates.push(RaceCandidate {
@@ -452,6 +548,9 @@ pub fn start_race_slots_in_dir(
         canvas_y: None,
         target_frame_id,
         target_file,
+        target_width: target_viewport.as_ref().map(|v| v.2),
+        target_height: target_viewport.as_ref().map(|v| v.3),
+        target_device: target_viewport.as_ref().map(|v| device_as_str(v.0).to_string()),
         blind_mode: false,
         blind_revealed: false,
         candidates,
@@ -1019,8 +1118,14 @@ pub fn export_race_card_in_dir(
             })
             .or_else(|| m.frames.iter().find(|f| f.hidden != Some(true)))
     });
-    let cand_w = target_frame.map_or(393, |f| f.width);
-    let cand_h = target_frame.map_or(852, |f| f.height);
+    let cand_w = session
+        .target_width
+        .or_else(|| target_frame.map(|f| f.width))
+        .unwrap_or(393);
+    let cand_h = session
+        .target_height
+        .or_else(|| target_frame.map(|f| f.height))
+        .unwrap_or(852);
     let cache_root = crate::paths::resolve_cache_root();
 
     let mut raw_thumbs: Vec<Option<Vec<u8>>> = Vec::with_capacity(session.candidates.len());
@@ -1636,7 +1741,7 @@ mod tests {
     }
 
     #[test]
-    fn race_clone_skips_references_and_promotion_diffs_identical_files() {
+    fn race_clone_includes_references_and_promotion_diffs_identical_files() {
         let dir = temp_proj("cow-diff");
         fs::create_dir_all(dir.join("references")).unwrap();
         fs::write(dir.join("references/moodboard.png"), b"large-ref-bytes").unwrap();
@@ -1652,12 +1757,11 @@ mod tests {
         .unwrap();
         let cand_dir = PathBuf::from(&session.candidates[0].workspace_dir);
         assert!(cand_dir.join("assets/unchanged.png").is_file());
-        assert!(!cand_dir.join("references").exists());
+        // Contenders must be able to read attached project references via APFS CoW clone.
+        assert!(cand_dir.join("references/moodboard.png").is_file());
 
-        // Mutate one frame and add a new file under references/; leave assets/unchanged.png untouched.
+        // Mutate one frame and add a new file under references/; leave assets/unchanged.png and moodboard.png untouched.
         fs::write(cand_dir.join("pages/home.html"), "<!doctype html><body>Updated</body>").unwrap();
-        fs::create_dir_all(cand_dir.join("references")).unwrap();
-        fs::write(cand_dir.join("references/moodboard.png"), b"large-ref-bytes").unwrap();
         fs::write(cand_dir.join("references/new-ref.png"), b"added-ref").unwrap();
 
         let mut changes = FileChanges::new();
@@ -1667,6 +1771,33 @@ mod tests {
         assert!(!changes.contains_key(Path::new("assets/unchanged.png")));
         assert!(!changes.contains_key(Path::new("manifest.json")));
         assert!(!changes.contains_key(Path::new("references/moodboard.png")));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn race_target_viewport_overrides_candidate_manifest_dimensions() {
+        let dir = temp_proj("web-viewport");
+        let prompt = "clone this web\n\nTarget screen: Home [f1] (pages/home.html).\n\nTarget viewport: Desktop Web [web/desktop-1440] (1440x900). Design for desktop web.";
+        let session = start_race_in_dir(
+            &dir,
+            "race-demo",
+            prompt,
+            &["opencode".into(), "claude".into()],
+        )
+        .unwrap();
+        assert_eq!(session.target_width, Some(1440));
+        assert_eq!(session.target_height, Some(900));
+        assert_eq!(session.target_device.as_deref(), Some("web"));
+
+        for cand in &session.candidates {
+            let cand_manifest = crate::checkpoints::read_manifest_only(Path::new(&cand.workspace_dir)).unwrap();
+            let frame = cand_manifest.frames.iter().find(|f| f.id == "f1").unwrap();
+            assert_eq!(frame.device, crate::schema::DesignDevice::Web);
+            assert_eq!(frame.profile, "desktop-1440");
+            assert_eq!(frame.width, 1440);
+            assert_eq!(frame.height, 900);
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -399,31 +399,44 @@ export function CanvasRaceSectionArtboards(props: {
                     </View>
                   }
                 >
-                  {(u) => (
-                    <>
-                      <WebView
-                        testID={`frame-webview-race-${props.layout.race.raceId}-${cand().candidateId}`}
-                        src={u() || undefined} allowNavigation={["127.0.0.1", "localhost"]} scrollable={false}
-                        onLoad={() => {
-                          loaded.set(u() ?? null); props.stage.unlock120Hz();
-                          if (props.layout.race.status !== "running" && cand().status !== "running") {
-                            scheduleRaceSnapshotCapture(props.slug, props.layout.race.raceId, cand().candidateId, props.layout.candFile, colorScheme(), props.layout.candW, props.layout.candH, rev());
-                          }
-                        }}
-                        onMessage={(e: { data?: string }) => {
-                          if (typeof e?.data === "string") props.camera.handleFrameInput(e.data, () => ({ x: props.camera.docToWorldX(cx()), y: props.camera.docToWorldY(props.layout.rowY) }));
-                        }}
-                        class="flex-1"
-                      />
-                      <View
-                        testID={`canvas-race-wheel-overlay-${cand().candidateId}`}
-                        class="absolute inset-0 cursor-default"
-                        onPress={() => props.stage.focusedRaceCandidateKey.set(key())}
-                        onWheel={props.camera.onViewportWheel}
-                        onPinch={props.camera.onViewportPinch}
-                      />
-                    </>
-                  )}
+                  {(u) => {
+                    let raceWebRef: WebViewRef | undefined;
+                    onCleanup(() => { raceWebRef = undefined; });
+                    effect(() => {
+                      const theme = colorScheme();
+                      if (loaded() === u()) {
+                        syncFrameWebViewConfig(raceWebRef, { allowScroll: false, pick: false, theme });
+                      }
+                    });
+                    return (
+                      <>
+                        <WebView
+                          testID={`frame-webview-race-${props.layout.race.raceId}-${cand().candidateId}`}
+                          ref={(r) => { raceWebRef = r; }}
+                          src={u() || undefined} allowNavigation={["127.0.0.1", "localhost"]} scrollable={false}
+                          onLoad={() => {
+                            const theme = colorScheme();
+                            syncFrameWebViewConfig(raceWebRef, { allowScroll: false, pick: false, theme });
+                            loaded.set(u() ?? null); props.stage.unlock120Hz();
+                            if (props.layout.race.status !== "running" && cand().status !== "running") {
+                              scheduleRaceSnapshotCapture(props.slug, props.layout.race.raceId, cand().candidateId, props.layout.candFile, theme, props.layout.candW, props.layout.candH, rev());
+                            }
+                          }}
+                          onMessage={(e: { data?: string }) => {
+                            if (typeof e?.data === "string") props.camera.handleFrameInput(e.data, () => ({ x: props.camera.docToWorldX(cx()), y: props.camera.docToWorldY(props.layout.rowY) }));
+                          }}
+                          class="flex-1"
+                        />
+                        <View
+                          testID={`canvas-race-wheel-overlay-${cand().candidateId}`}
+                          class="absolute inset-0 cursor-default"
+                          onPress={() => props.stage.focusedRaceCandidateKey.set(key())}
+                          onWheel={props.camera.onViewportWheel}
+                          onPinch={props.camera.onViewportPinch}
+                        />
+                      </>
+                    );
+                  }}
                 </If>
                 <If when={!metalCoversCand() || (Boolean(url()) && !candReady())}>
                   <CanvasFrameTiles

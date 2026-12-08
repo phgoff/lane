@@ -1122,6 +1122,8 @@
     document.documentElement.dataset.theme = m;
     document.documentElement.classList.toggle("dark", m === "dark");
     document.documentElement.classList.toggle("light", m === "light");
+    document.documentElement.classList.toggle("theme-dark", m === "dark");
+    document.documentElement.classList.toggle("theme-light", m === "light");
     document.documentElement.style.colorScheme = m;
     if (primarySelected()?.isConnected) requestAnimationFrame(() => window.__laneRefreshPicked?.());
   };

@@ -95,7 +95,7 @@ function selectVisibleHeaderFrames(
 ): DesignFrame[] {
   const z = cam.zoom;
   const large = frames.length > MAX_PASSIVE_HEADERS;
-  const minVisualW = large ? 48 : 36;
+  const minVisualW = large ? 48 : 16;
   const priority: DesignFrame[] = [];
   const passive: DesignFrame[] = [];
   const keepSelected = sel.size <= 12;
@@ -736,7 +736,7 @@ export function ProjectWorkspace(props: { slug: string }) {
     const refs = renderablePageReferences();
     if (refs.length === 0) return refs;
     const z = camera.viewportCamera().zoom;
-    return sameListRef(prev, refs.filter((r) => isRefKept(r, false) || r.width * z >= 28));
+    return sameListRef(prev, refs.filter((r) => isRefKept(r, false) || r.width * z >= 24));
   });
   const visibleHeaderFrames = computed<DesignFrame[]>((prev) => {
     const sourceFrames = useMetalCanvas() && pageFrames().length > METAL_EAGER_FRAME_LIMIT ? pageFrames() : renderablePageFrames();

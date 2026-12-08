@@ -1,4 +1,4 @@
-import { Text, token, View } from "nsh";
+import { type MouseEvent, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import type { RaceCandidate, RaceSession } from "../bridge/race";
 import { canPromoteRaceCandidate, playRaceCandidate, promoteRaceWinnerForProject } from "../store";
@@ -14,6 +14,8 @@ export function RaceCandidateActions(props: {
   index?: number;
   onCanvas?: boolean;
   compact?: boolean;
+  onHoverTooltip?: (text: string, e: MouseEvent, buttonSize: number) => void;
+  onLeaveTooltip?: () => void;
 }) {
   const isActive = () => props.race.winnerCandidateId === props.candidate.candidateId;
   const switching = () => props.race.status === "promoted";
@@ -25,6 +27,8 @@ export function RaceCandidateActions(props: {
     : `${switching() ? "Switch to" : "Promote"} ${labelForA11y()}`);
   const canPlay = () => props.candidate.status !== "running" && props.candidate.status !== "failed";
   const canPromote = () => canPromoteRaceCandidate(props.race, props.candidate);
+  const useCustomTooltip = () => Boolean(props.onHoverTooltip);
+  const promoteTip = () => (switching() ? "Switch workspace to this contender" : "Promote contender to canvas");
 
   // Canvas artboard headers stay frameless & quiet (zero puffy white pills); Race Board rows keep subtle keylines.
   const iconChrome = props.onCanvas
@@ -41,13 +45,18 @@ export function RaceCandidateActions(props: {
         size={11}
         variant="ghost"
         accessibilityLabel={`Play ${labelForA11y()} live`}
-        tooltip="Preview live"
+        tooltip={useCustomTooltip() ? undefined : "Preview live"}
         disabled={!canPlay()}
-        onPress={() => playRaceCandidate({
-          raceId: props.race.raceId,
-          candidateId: props.candidate.candidateId,
-          label: labelForA11y(),
-        })}
+        onMouseEnter={useCustomTooltip() ? (e) => props.onHoverTooltip?.("Preview live", e, 22) : undefined}
+        onMouseLeave={useCustomTooltip() ? () => props.onLeaveTooltip?.() : undefined}
+        onPress={() => {
+          props.onLeaveTooltip?.();
+          playRaceCandidate({
+            raceId: props.race.raceId,
+            candidateId: props.candidate.candidateId,
+            label: labelForA11y(),
+          });
+        }}
         class={iconChrome}
       />
       <If when={!isActive()}>
@@ -58,7 +67,10 @@ export function RaceCandidateActions(props: {
               testID="race-promote"
               accessibilityLabel={actionLabel()}
               disabled={!canPromote()}
-              onPress={() => promoteRaceWinnerForProject(props.slug, props.race.raceId, props.candidate.candidateId)}
+              onPress={() => {
+                props.onLeaveTooltip?.();
+                void promoteRaceWinnerForProject(props.slug, props.race.raceId, props.candidate.candidateId);
+              }}
               class={buttonChrome}
             >
               <UiIcon name="Check" size={11} tone="icon" />
@@ -74,9 +86,14 @@ export function RaceCandidateActions(props: {
             size={11}
             variant="ghost"
             accessibilityLabel={actionLabel()}
-            tooltip={switching() ? "Switch workspace to this contender" : "Promote contender to canvas"}
+            tooltip={useCustomTooltip() ? undefined : promoteTip()}
             disabled={!canPromote()}
-            onPress={() => promoteRaceWinnerForProject(props.slug, props.race.raceId, props.candidate.candidateId)}
+            onMouseEnter={useCustomTooltip() ? (e) => props.onHoverTooltip?.(promoteTip(), e, 22) : undefined}
+            onMouseLeave={useCustomTooltip() ? () => props.onLeaveTooltip?.() : undefined}
+            onPress={() => {
+              props.onLeaveTooltip?.();
+              void promoteRaceWinnerForProject(props.slug, props.race.raceId, props.candidate.candidateId);
+            }}
             class={iconChrome}
           />
         </If>

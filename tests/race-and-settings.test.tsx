@@ -35,6 +35,30 @@ test("race setup names its screen and reference and can close with Escape", asyn
   expect(app.accessibility("role:button[Race]")?.selected).toBe(false);
 });
 
+test("race setup auto-switches portrait iOS screen to Desktop Web 1440x900 for web prompts", async () => {
+  let startedPrompt = "";
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    modules: {
+      "lane/core": {
+        ...CORE_MODULE_STUBS,
+        "DesignCore.raceStartSlots": (_slug: string, prompt: string) => {
+          startedPrompt = prompt;
+          return { ...STUB_RACE_SESSION, prompt, targetWidth: 1440, targetHeight: 900, targetDevice: "web" };
+        },
+      },
+    },
+  });
+  await app.press("Starter iOS App");
+  await app.waitFor("iOS home");
+  await app.press("role:button[Race]");
+  await app.waitFor("id:race-viewport-select");
+  await app.type("label:What should the models change?", "clone this web");
+  await app.waitFor("id:race-viewport-select >> text:Auto · Desktop Web · 1440×900");
+  await app.press("role:button[Prepare race]");
+  await app.waitUntil(() => startedPrompt.includes("Target viewport: Desktop Web · 1440×900 [web/desktop-1440] (1440x900)"));
+});
+
 test("opens the command palette, promotes a race candidate, and restores the race on Undo", async () => {
   const starter = cloneStarterProject();
   const app = await open("../App.tsx", {

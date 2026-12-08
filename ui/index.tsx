@@ -1,5 +1,5 @@
 import { glassStyle } from "./glass";
-import { type JSX, signal, Text, token, View } from "nsh";
+import { type JSX, type MouseEvent, signal, Text, token, View } from "nsh";
 import { Button, Input, Popover, Select, Tooltip, type PopoverProps, type SelectProps } from "nsh/base";
 import { type IconName, type IconTone, UiIcon } from "./Icons";
 
@@ -196,6 +196,8 @@ export function UiIconButton(props: {
   size?: number;
   testID?: string;
   class?: string;
+  onMouseEnter?: (e: MouseEvent) => void;
+  onMouseLeave?: () => void;
 }) {
   const variant = () => props.variant ?? "ghost";
   const variantClass = () => {
@@ -224,6 +226,8 @@ export function UiIconButton(props: {
       testID={props.testID}
       disabled={props.disabled}
       onPress={props.onPress}
+      onMouseEnter={props.onMouseEnter}
+      onMouseLeave={props.onMouseLeave}
       accessibilityLabel={props.accessibilityLabel ?? props.tooltip ?? props.icon}
       tooltip={toolTooltip(props.tooltip)}
       class={`size-7 shrink-0 items-center justify-center transition-transform duration-150 active:scale-[0.97] disabled:opacity-40 ${variantClass()} ${props.class ?? ""} rounded-md corner-squircle`}

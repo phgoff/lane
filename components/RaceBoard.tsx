@@ -60,6 +60,43 @@ interface DraftRaceSlot {
 
 type RaceBoardTab = "runs" | "setup";
 
+type RaceViewportMode = "auto" | "match" | "web-1440" | "web-1280" | "tablet" | "ios";
+
+interface RaceViewportSpec {
+  id: Exclude<RaceViewportMode, "auto" | "match">;
+  label: string;
+  device: "web" | "desktop" | "ios";
+  profile: string;
+  width: number;
+  height: number;
+}
+
+const RACE_VIEWPORT_PRESETS: readonly RaceViewportSpec[] = [
+  { id: "web-1440", label: "Desktop Web · 1440×900", device: "web", profile: "desktop-1440", width: 1440, height: 900 },
+  { id: "web-1280", label: "Web · 1280×832", device: "web", profile: "web", width: 1280, height: 832 },
+  { id: "tablet", label: "Tablet · 820×1180", device: "ios", profile: "ipad-air", width: 820, height: 1180 },
+  { id: "ios", label: "iPhone · 393×852", device: "ios", profile: "iphone-15", width: 393, height: 852 },
+];
+
+const WEB_PROMPT_RE = /\b(web|website|webpage|web\s*app|desktop|landing\s*page|homepage|saas|dashboard|browser|1440|1280)\b/i;
+const MOBILE_PROMPT_RE = /\b(ios|iphone|android|mobile\s*app|phone\s*app)\b/i;
+
+function resolveAutoRaceViewport(
+  prompt: string,
+  screen: { width: number; height: number; device: string } | undefined,
+  ref: { width: number; height: number } | undefined,
+): RaceViewportSpec | null {
+  if (!screen) return null;
+  const isPortraitMobile = screen.device === "ios" && screen.height > screen.width * 1.25 && screen.width <= 520;
+  if (!isPortraitMobile) return null;
+  const asksWeb = WEB_PROMPT_RE.test(prompt) && !MOBILE_PROMPT_RE.test(prompt);
+  const landscapeRef = Boolean(ref && ref.width >= ref.height * 1.2 && ref.width >= 600);
+  if (asksWeb || landscapeRef) {
+    return RACE_VIEWPORT_PRESETS[0];
+  }
+  return null;
+}
+
 function initialRaceDraftSlots(): DraftRaceSlot[] {
   const available = pickerHarnesses();
   return [
@@ -110,6 +147,7 @@ export function RaceBoard(props: {
   const promptDraft = signal("Compare two layout options");
   const screenId = signal(activeFrameId());
   const referenceId = signal("");
+  const viewportMode = signal<RaceViewportMode>("auto");
   const blindModeDraft = signal(false);
 
   effect(() => {
@@ -132,6 +170,38 @@ export function RaceBoard(props: {
   const references = () =>
     referencesForProject(props.slug).filter((reference) => reference.src.trim());
   const reference = () => references().find((item) => item.id === referenceId());
+  const resolvedViewport = (): RaceViewportSpec | null => {
+    const mode = viewportMode();
+    if (mode === "match") return null;
+    if (mode === "auto") return resolveAutoRaceViewport(promptDraft(), targetScreen(), reference());
+    return RACE_VIEWPORT_PRESETS.find((preset) => preset.id === mode) ?? null;
+  };
+  const viewportTriggerLabel = () => {
+    const screen = targetScreen();
+    const override = resolvedViewport();
+    const mode = viewportMode();
+    if (mode === "auto") {
+      if (override) return `Auto · ${override.label}`;
+      return screen ? `Auto · ${screen.width}×${screen.height}` : "Auto";
+    }
+    if (mode === "match") {
+      return screen ? `Match screen · ${screen.width}×${screen.height}` : "Match screen";
+    }
+    return override?.label ?? "Auto";
+  };
+  const viewportItems = (): SelectItem[] => {
+    const screen = targetScreen();
+    const autoOverride = resolveAutoRaceViewport(promptDraft(), screen, reference());
+    let autoTitle = "Auto";
+    if (autoOverride) autoTitle = `Auto · ${autoOverride.label}`;
+    else if (screen) autoTitle = `Auto · Match ${screen.width}×${screen.height}`;
+    const matchTitle = screen ? `Match screen · ${screen.width}×${screen.height}` : "Match screen";
+    return [
+      { value: "auto", title: autoTitle },
+      { value: "match", title: matchTitle },
+      ...RACE_VIEWPORT_PRESETS.map((preset) => ({ value: preset.id, title: preset.label })),
+    ];
+  };
 
   let slotSeq = 3;
   const slots = signal<DraftRaceSlot[]>(initialRaceDraftSlots());
@@ -200,9 +270,14 @@ export function RaceBoard(props: {
     const screen = targetScreen();
     if (!screen) return null;
     const ref = reference();
+    const vp = resolvedViewport();
+    const vpLine = vp
+      ? `Target viewport: ${vp.label} [${vp.device}/${vp.profile}] (${vp.width}x${vp.height}). Design specifically for this ${vp.width}x${vp.height} ${vp.device === "ios" ? "mobile/tablet" : "desktop web"} viewport, not a different device form factor.`
+      : `Target viewport: ${screen.width}x${screen.height} [${screen.device}/${screen.profile}] (${screen.width}x${screen.height}).`;
     const context = [
       prompt,
       `Target screen: ${screen.title} [${screen.id}] (${screen.file}). Make changes to this screen. Keep other screens unchanged.`,
+      vpLine,
       ref
         ? `Reference: ${ref.title} [${ref.id}] (${ref.src}). Inspect this reference with your image tools before editing. If you cannot view it, report that limitation instead of claiming a visual match.`
         : "No visual reference selected. Use the existing screen and shared design system.",
@@ -240,7 +315,7 @@ export function RaceBoard(props: {
     const winH = windowSize().height || 840;
     const maxH = Math.max(320, winH - 120);
     if (activeTab() === "setup") {
-      const setupH = 408 + Math.max(0, slots().length - 2) * 34;
+      const setupH = 456 + Math.max(0, slots().length - 2) * 34;
       return Math.min(setupH, maxH);
     }
     return Math.min(540, maxH);
@@ -386,13 +461,13 @@ export function RaceBoard(props: {
                       Screen
                     </Text>
                     <UiSelect
-                      items={screens().map((frame) => ({ value: frame.id, title: frame.title }))}
+                      items={screens().map((frame) => ({ value: frame.id, title: `${frame.title} · ${frame.width}×${frame.height}` }))}
                       value={targetScreen()?.id ?? ""}
                       accessibilityLabel="Screen to change"
                       renderItem={(item) => (
                         <Text
                           testID={`race-screen-option-${item.value}`}
-                          class="text-foreground text-(--type-control-size)/(--type-control-leading)"
+                          class="text-foreground text-(--type-control-size)/(--type-control-leading) tabular-nums"
                         >
                           {item.title}
                         </Text>
@@ -405,8 +480,8 @@ export function RaceBoard(props: {
                           testID="race-screen-select"
                           class="h-7 w-full flex-row items-center justify-between gap-2 rounded-md border border-hairline bg-field px-2 hover:bg-muted focus-visible:border-ring"
                         >
-                          <Text class="flex-1 text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">
-                            {targetScreen()?.title ?? "No screen"}
+                          <Text class="flex-1 text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1 tabular-nums">
+                            {targetScreen() ? `${targetScreen()?.title} · ${targetScreen()?.width}×${targetScreen()?.height}` : "No screen"}
                           </Text>
                           <UiIcon name="ChevronDown" size={11} tone="icon-muted" />
                         </Button>
@@ -451,6 +526,44 @@ export function RaceBoard(props: {
                       itemClass="rounded-md px-2 py-1.5 text-foreground focus:bg-muted selected:bg-selection-row"
                     />
                   </View>
+                </View>
+
+                <View class="gap-1">
+                  <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">
+                    Viewport
+                  </Text>
+                  <UiSelect
+                    items={viewportItems()}
+                    value={viewportMode()}
+                    accessibilityLabel="Target viewport"
+                    renderItem={(item) => (
+                      <Text
+                        testID={`race-viewport-option-${item.value}`}
+                        class="text-foreground text-(--type-control-size)/(--type-control-leading) tabular-nums"
+                      >
+                        {item.title}
+                      </Text>
+                    )}
+                    onChange={(event) => {
+                      const v = event.value;
+                      if (v === "auto" || v === "match" || v === "web-1440" || v === "web-1280" || v === "tablet" || v === "ios") {
+                        viewportMode.set(v);
+                      }
+                    }}
+                    trigger={
+                      <Button
+                        testID="race-viewport-select"
+                        class="h-7 w-full flex-row items-center justify-between gap-2 rounded-md border border-hairline bg-field px-2 hover:bg-muted focus-visible:border-ring"
+                      >
+                        <Text class="flex-1 text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1 tabular-nums">
+                          {viewportTriggerLabel()}
+                        </Text>
+                        <UiIcon name="ChevronDown" size={11} tone="icon-muted" />
+                      </Button>
+                    }
+                    popupClass="w-64 rounded-lg border p-1 shadow-md"
+                    itemClass="rounded-md px-2 py-1.5 text-foreground focus:bg-muted selected:bg-selection-row"
+                  />
                 </View>
 
                 <View class="gap-1.5">

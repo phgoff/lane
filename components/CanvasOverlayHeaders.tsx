@@ -1,4 +1,7 @@
-import { colorScheme, computed, signal, Text, token, untracked, View, type AnimatedNode, type JSX, type Point } from "nsh";
+import {
+  cleanup as onCleanup, colorScheme, computed, effect, signal, Text, token, untracked, View,
+  type AnimatedNode, type JSX, type MouseEvent, type Point,
+} from "nsh";
 import { Button, Input } from "nsh/base";
 import {
   archiveRaceForProject, exportRaceCardForProject, harnessIconId, hasSelectedLayer, isDeviceChromeEnabled,
@@ -18,9 +21,86 @@ import type { FrameMeasureGuide, WorkspaceCamera } from "./workspace-camera";
 
 const CTRL = "text-(--type-control-size)/(--type-control-leading)";
 const CAP = "text-(--type-caption-size)/(--type-caption-leading)";
+const LEADING_GPU_BOX_W = 640;
 
-function clampLeadingMaxWidth(visualW: number, vpW: number, trailingReserve: number): number {
-  const cap = Math.max(48, Math.floor(vpW));
+interface CanvasTooltipState {
+  label: string;
+  keycap: string | null;
+  left: number;
+  top: number;
+}
+
+function parseTooltipParts(raw: string): { label: string; keycap: string | null } {
+  const trimmed = raw.trim();
+  const match = /^(.*?)\s*\(([^)]{1,18})\)$/.exec(trimmed);
+  if (match && trimmed.length <= 56) {
+    return { label: match[1], keycap: match[2] };
+  }
+  return { label: trimmed, keycap: null };
+}
+
+function createCanvasTooltipController(camera: WorkspaceCamera) {
+  const active = signal<CanvasTooltipState | null>(null);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const clearTimer = () => {
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+  };
+  const hide = () => {
+    clearTimer();
+    if (untracked(active) !== null) active.set(null);
+  };
+  onCleanup(clearTimer);
+  effect(() => {
+    if (camera.isGestureActive() || camera.isDragging()) hide();
+  });
+  const show = (text: string, e: MouseEvent, buttonSize = 20) => {
+    clearTimer();
+    if (camera.isGestureActive() || camera.isDragging()) return;
+    const vp = camera.viewportPoint(e.pagePosition);
+    const btnCenterX = vp.x - e.position.x + buttonSize * 0.5;
+    const btnTopY = vp.y - e.position.y;
+    const btnBottomY = btnTopY + buttonSize;
+    const parts = parseTooltipParts(text);
+    const vpSize = untracked(camera.viewportSize);
+    const estW = Math.min(260, Math.max(64, (parts.label.length + (parts.keycap ? parts.keycap.length + 3 : 0)) * 6.8 + 20));
+    const maxLeft = Math.max(8, vpSize.width - estW - 8);
+    const left = Math.round(Math.max(8, Math.min(maxLeft, btnCenterX - estW * 0.5)));
+    const top = Math.round(btnTopY >= 38 ? btnTopY - 30 : btnBottomY + 6);
+    timer = setTimeout(() => {
+      timer = null;
+      if (!camera.isGestureActive() && !camera.isDragging()) {
+        active.set({ label: parts.label, keycap: parts.keycap, left, top });
+      }
+    }, 280);
+  };
+  return { active, show, hide };
+}
+
+function CanvasHeaderTooltipView(props: { state: () => CanvasTooltipState | null }) {
+  return (
+    <If when={props.state()}>
+      {(tip) => (
+        <View
+          testID="canvas-header-tooltip"
+          class="absolute max-w-[260px] flex-row items-center gap-2 border border-border bg-tooltip px-2.5 py-1.5 rounded-lg corner-squircle shadow-[0_4px_14px_rgba(0,0,0,0.22)] pointer-events-none"
+          style={{ left: tip().left, top: tip().top, zIndex: 60 }}
+        >
+          <Text class="min-w-0 shrink text-(--type-caption-size)/(--type-caption-leading) text-tooltip-foreground line-clamp-1">
+            {tip().label}
+          </Text>
+          <If when={Boolean(tip().keycap)}>
+            <Text class="shrink-0 text-(--type-caption-size)/(--type-caption-leading) text-tooltip-muted line-clamp-1">
+              {tip().keycap ?? ""}
+            </Text>
+          </If>
+        </View>
+      )}
+    </If>
+  );
+}
+
+function clampLeadingMaxWidth(visualW: number, vpW: number, trailingReserve: number, boxCap: number): number {
+  const cap = Math.max(48, Math.min(boxCap, Math.floor(vpW)));
   const raw = Math.min(cap, Math.floor(visualW)) - trailingReserve;
   return Math.max(48, Math.floor(raw / 16) * 16);
 }
@@ -53,27 +133,30 @@ function ScreenTrackedBeam(props: {
 /**
  * Zero-flash 120Hz canvas overlay header.
  *
- * Position and opacity are driven strictly by native AnimatedNodes (never rebasing
- * `left`/`top` on camera settle), and optional `trailing` controls ride their own
- * GPU right-edge transform (`zoomAnim * docW - trailingW`) with zero Yoga relayout
- * or icon remounting while zooming.
+ * The outer GPU-transformed Views keep constant fixed Yoga bounds (`width`, `height`,
+ * `left`, `top`, `pointerEvents: "box-none"`) so zoom settles NEVER re-run their `style`
+ * effect or invoke AppKit `setFrame:` on a layer-transformed NSView. Optional trailing
+ * actions ride an independent right-edge GPU sibling anchored at `docX + docW`.
  */
 function ScreenTrackedHeader(props: {
-  camera: WorkspaceCamera; docX: number; docY: number; docW: number; yOffset: number;
+  camera: WorkspaceCamera; docX: number; docY: number; docW: number; yOffset: number; height: number;
   fadeStart: number; fadeSpan: number; forceOpaque?: boolean; interactiveMinW?: number;
   drag?: { dx: AnimatedNode; dy: AnimatedNode }; cursor?: "default" | "grab" | "grabbing";
-  testID?: string; accessibilityLabel?: string; class: string;
-  trailing?: JSX.Element; trailingFadeStart?: number; trailingReserve?: number;
+  testID?: string; wrapTestId?: boolean; accessibilityLabel?: string; class: string;
+  renderTrailing?: () => JSX.Element; trailingFadeStart?: number; trailingReserve?: number; trailingSlotW?: number;
+  leadingBoxW?: number; zIndex?: number;
   onPressDown?: (e: { pagePosition: Point; modifiers?: { platform?: boolean; shift?: boolean } }) => void;
   onPress?: () => void; onContextMenu?: (e: { pagePosition: Point }) => void;
   children: (leadingMaxW: () => number, settledW: () => number) => JSX.Element;
 }) {
-  const trailingW = signal(props.trailingReserve ?? 72);
+  const boxW = props.leadingBoxW ?? LEADING_GPU_BOX_W;
+  const trailingSlotW = props.trailingSlotW ?? (props.trailingReserve ?? 96);
+  const hasTrailing = Boolean(props.renderTrailing);
+
   const anchor = computed(() => {
     void props.camera.initialCameraReady();
     const o = props.camera.worldOrigin();
     const wx = props.docX - o.x, wy = props.docY - o.y;
-    // Read camera untracked so pan/zoom settle never rebases Yoga left/top or flashes headers.
     const cam = untracked(() => props.camera.viewportCamera());
     return {
       wx,
@@ -93,69 +176,117 @@ function ScreenTrackedHeader(props: {
   const opacity = computed<number | AnimatedNode>(() =>
     props.forceOpaque ? 1 : makeZoomOpacity(props.camera.zoomAnim, props.docW, props.fadeStart, props.fadeSpan),
   );
-  // Read settled zoom for non-animated truncation widths so mid-zoom never churns Yoga layout.
+
+  const rightAnchor = computed(() => {
+    void props.camera.initialCameraReady();
+    const o = props.camera.worldOrigin();
+    const wx = props.docX + props.docW - o.x, wy = props.docY - o.y;
+    const cam = untracked(() => props.camera.viewportCamera());
+    return {
+      wx,
+      wy,
+      left: Math.round(cam.panX + wx * cam.zoom),
+      anchorY: Math.round(cam.panY + wy * cam.zoom),
+    };
+  });
+  const rightTransform = computed(() => {
+    const p = rightAnchor();
+    const tx = props.camera.screenOffsetX(p.wx, p.left);
+    const ty = props.camera.screenOffsetY(p.wy, p.anchorY);
+    return props.drag
+      ? [{ translateX: tx.add(props.drag.dx) }, { translateY: ty.add(props.drag.dy) }]
+      : [{ translateX: tx }, { translateY: ty }];
+  });
+
   const settledW = computed(() => props.docW * props.camera.viewportCamera().zoom);
   const trailingMinW = props.trailingFadeStart ?? 120;
-  const trailingVisible = computed(() => Boolean(props.trailing) && (props.forceOpaque || settledW() >= trailingMinW));
+  const trailingVisible = computed(() => hasTrailing && (props.forceOpaque || settledW() >= trailingMinW));
   const leadingMaxW = computed(() => {
-    const reserve = trailingVisible() ? (trailingW() + 10) : 4;
-    return clampLeadingMaxWidth(settledW(), props.camera.viewportSize().width, reserve);
+    const reserve = trailingVisible() ? (props.trailingReserve ?? 72) : 4;
+    return clampLeadingMaxWidth(settledW(), props.camera.viewportSize().width, reserve, boxW);
   });
   const trailingOpacity = computed<number | AnimatedNode>(() =>
     makeZoomOpacity(props.camera.zoomAnim, props.docW, trailingMinW, 28),
   );
-  const trailingTransform = computed(() => [
-    { translateX: props.camera.zoomAnim.mul(props.docW).sub(trailingW()) },
-  ]);
   const pointerEvents = () => {
-    if (props.interactiveMinW === undefined) return undefined;
+    if (props.interactiveMinW === undefined) return "auto";
     return props.forceOpaque || settledW() >= props.interactiveMinW ? "auto" : "none";
   };
 
-  const hostWidth = computed(() =>
-    props.trailing ? Math.max(48, Math.min(Math.ceil(settledW()), Math.max(48, Math.floor(props.camera.viewportSize().width)))) : undefined,
-  );
-
-  return (
+  const leadingLayer = (
     <View
-      testID={props.testID}
-      accessibilityLabel={props.accessibilityLabel}
-      onContextMenu={props.onContextMenu}
-      onPressDown={props.onPressDown}
-      onPress={props.onPress}
-      class={props.class}
+      class="absolute"
       style={{
         left: anchor().left,
         top: anchor().anchorY - props.yOffset,
-        width: hostWidth(),
-        overflow: "visible",
+        width: boxW,
+        height: props.height,
+        zIndex: props.zIndex,
         opacity: opacity(),
-        pointerEvents: pointerEvents(),
-        cursor: props.cursor,
+        pointerEvents: "box-none",
         transform: transform(),
       }}
     >
-      <View class="h-full flex-row items-center overflow-hidden" style={{ maxWidth: leadingMaxW() }}>
+      <View
+        testID={props.wrapTestId ? undefined : props.testID}
+        accessibilityLabel={props.accessibilityLabel}
+        onContextMenu={props.onContextMenu}
+        onPressDown={props.onPressDown}
+        onPress={props.onPress}
+        class={`h-full self-start flex-row items-center overflow-hidden ${props.class}`}
+        style={{
+          maxWidth: leadingMaxW(),
+          pointerEvents: pointerEvents(),
+          cursor: props.cursor,
+        }}
+      >
         {props.children(leadingMaxW, settledW)}
       </View>
-      <If when={Boolean(props.trailing)}>
-        <View
-          onLayout={(e) => {
-            const next = Math.ceil(e.bounds.size.width);
-            if (next > 0 && Math.abs(next - trailingW()) >= 2) trailingW.set(next);
-          }}
-          class="absolute top-0 left-0 h-full flex-row items-center"
-          style={{
-            opacity: trailingOpacity(),
-            pointerEvents: trailingVisible() ? "auto" : "none",
-            cursor: "default",
-            transform: trailingTransform(),
-          }}
-        >
-          {props.trailing}
-        </View>
-      </If>
     </View>
+  );
+
+  if (!hasTrailing) return leadingLayer;
+
+  const trailingLayer = (
+    <View
+      class="absolute"
+      style={{
+        left: rightAnchor().left - trailingSlotW,
+        top: rightAnchor().anchorY - props.yOffset,
+        width: trailingSlotW,
+        height: props.height,
+        zIndex: props.zIndex,
+        opacity: trailingOpacity(),
+        pointerEvents: "box-none",
+        transform: rightTransform(),
+      }}
+    >
+      <View
+        class="w-full h-full flex-row items-center justify-end"
+        style={{
+          pointerEvents: trailingVisible() ? "box-none" : "none",
+          cursor: "default",
+        }}
+      >
+        {props.renderTrailing?.()}
+      </View>
+    </View>
+  );
+
+  if (props.wrapTestId) {
+    return (
+      <View testID={props.testID} class="absolute inset-0" style={{ pointerEvents: "box-none" }}>
+        {leadingLayer}
+        {trailingLayer}
+      </View>
+    );
+  }
+
+  return (
+    <>
+      {leadingLayer}
+      {trailingLayer}
+    </>
   );
 }
 
@@ -216,6 +347,7 @@ export function CanvasOverlayHeaders(props: {
   onPreviewReference: (ref: CanvasReference) => void; onClearPickedElement: () => void;
 }) {
   const dragAnim = { dx: props.pointer.dragScreenDx, dy: props.pointer.dragScreenDy };
+  const tooltip = createCanvasTooltipController(props.camera);
   const marqueeBox = () => { const v = props.pointer.visual(); return v.kind === "marquee" ? v.rect : null; };
   const isRefDragged = (r: CanvasReference) => {
     const v = props.pointer.visual();
@@ -256,20 +388,21 @@ export function CanvasOverlayHeaders(props: {
           return (
             <ScreenTrackedHeader
               camera={props.camera} docX={b().x} docY={b().y} docW={b().width}
-              yOffset={24} fadeStart={28} fadeSpan={24} forceOpaque={isRefDragged(r())} interactiveMinW={34}
+              yOffset={24} height={24} zIndex={10} fadeStart={28} fadeSpan={24} forceOpaque={isRefDragged(r())} interactiveMinW={34}
               drag={isRefDragged(r()) ? dragAnim : undefined} cursor={refCursor(r())}
               testID={`canvas-ref-header-${r().id}`}
-              class="h-6 absolute z-10"
+              class=""
               trailingFadeStart={108}
-              trailingReserve={84}
-              trailing={
+              trailingReserve={92}
+              trailingSlotW={96}
+              renderTrailing={() => (
                 <View class="flex-row items-center gap-0.5 shrink-0">
-                  <UiIconButton icon="Eye" size={11} accessibilityLabel={`Preview ${r().title}`} tooltip="Preview full size" onPress={() => props.onPreviewReference(r())} class="size-5" />
-                  <UiIconButton icon="SplitView" size={11} accessibilityLabel={`Compare ${r().title}`} tooltip="Compare" onPress={() => openCompareModal(r().id)} class="size-5" />
-                  <UiIconButton icon="Paperclip" size={11} accessibilityLabel={`Attach ${r().title} to chat`} tooltip="Attach to chat" onPress={() => queueComposerInsert(`@ref:${r().id} (${r().title}) `)} class="size-5" />
-                  <UiIconButton icon="Trash2" size={11} accessibilityLabel={`Remove ${r().title}`} tooltip="Remove reference" disabled={props.isTurnBusy()} onPress={() => removeCanvasReference(props.slug, r().id)} class="size-5" />
+                  <UiIconButton icon="Eye" size={11} accessibilityLabel={`Preview ${r().title}`} onMouseEnter={(e) => tooltip.show("Preview full size", e, 20)} onMouseLeave={tooltip.hide} onPress={() => { tooltip.hide(); props.onPreviewReference(r()); }} class="size-5" />
+                  <UiIconButton icon="SplitView" size={11} accessibilityLabel={`Compare ${r().title}`} onMouseEnter={(e) => tooltip.show("Compare", e, 20)} onMouseLeave={tooltip.hide} onPress={() => { tooltip.hide(); openCompareModal(r().id); }} class="size-5" />
+                  <UiIconButton icon="Paperclip" size={11} accessibilityLabel={`Attach ${r().title} to chat`} onMouseEnter={(e) => tooltip.show("Attach to chat", e, 20)} onMouseLeave={tooltip.hide} onPress={() => { tooltip.hide(); queueComposerInsert(`@ref:${r().id} (${r().title}) `); }} class="size-5" />
+                  <UiIconButton icon="Trash2" size={11} accessibilityLabel={`Remove ${r().title}`} onMouseEnter={(e) => tooltip.show("Remove reference", e, 20)} onMouseLeave={tooltip.hide} disabled={props.isTurnBusy()} onPress={() => { tooltip.hide(); removeCanvasReference(props.slug, r().id); }} class="size-5" />
                 </View>
-              }
+              )}
               onPressDown={(e) => props.pointer.startRefPressDown(r(), e.pagePosition, e.modifiers)}
             >
               {(leadingW) => (
@@ -341,10 +474,10 @@ export function CanvasOverlayHeaders(props: {
           return (
             <ScreenTrackedHeader
               camera={props.camera} docX={f().x} docY={f().y} docW={f().width + off().padLeft + off().padRight}
-              yOffset={FRAME_HEADER_HEIGHT} fadeStart={20} fadeSpan={20} forceOpaque={ren()} interactiveMinW={28}
+              yOffset={FRAME_HEADER_HEIGHT} height={FRAME_HEADER_HEIGHT} fadeStart={20} fadeSpan={20} forceOpaque={ren()} interactiveMinW={28}
               drag={drag() ? dragAnim : undefined} cursor={drag() ? "grabbing" : "default"}
               testID={`frame-header-${f().id}`} accessibilityLabel={`Frame ${f().title}`}
-              class="absolute h-5.5 px-0.5"
+              class="px-0.5"
               onContextMenu={(e) => props.onFrameContextMenu(f(), e.pagePosition)}
               onPressDown={(e) => props.pointer.startFrameHeaderPressDown(f(), e.pagePosition, e.modifiers)}
               onPress={() => {
@@ -391,9 +524,9 @@ export function CanvasOverlayHeaders(props: {
       <If when={props.showGhostBuildingFrame()}>
         <ScreenTrackedBeam camera={props.camera} active docX={0} docY={0} width={props.ghostWidth} height={props.ghostHeight} radius={2} testID="ghost-frame-working-beam" />
         <ScreenTrackedHeader
-          camera={props.camera} docX={0} docY={0} docW={props.ghostWidth} yOffset={FRAME_HEADER_HEIGHT}
+          camera={props.camera} docX={0} docY={0} docW={props.ghostWidth} yOffset={FRAME_HEADER_HEIGHT} height={FRAME_HEADER_HEIGHT}
           fadeStart={20} fadeSpan={20} testID="ghost-frame-header"
-          class="absolute h-5.5 px-0.5 pointer-events-none"
+          class="px-0.5 pointer-events-none"
         >
           {() => <Text class={`min-w-0 shrink text-accent ${CTRL} line-clamp-1`}>{`Building with ${props.activeAgentLabel()}…`}</Text>}
         </ScreenTrackedHeader>
@@ -418,13 +551,14 @@ export function CanvasOverlayHeaders(props: {
             <>
               <ScreenTrackedHeader
                 camera={props.camera} docX={rl().sectionX} docY={rl().sectionY} docW={rl().sectionW}
-                yOffset={30} fadeStart={36} fadeSpan={32} interactiveMinW={48}
+                yOffset={30} height={24} fadeStart={36} fadeSpan={32} interactiveMinW={48}
                 drag={dragged() ? dragAnim : undefined} cursor={dragged() ? "grabbing" : "grab"}
-                testID={`canvas-race-row-${race().raceId}`}
-                class="h-6 absolute"
+                testID={`canvas-race-row-${race().raceId}`} wrapTestId
+                class=""
                 trailingFadeStart={150}
-                trailingReserve={92}
-                trailing={
+                trailingReserve={116}
+                trailingSlotW={124}
+                renderTrailing={() => (
                   <View class="h-6 flex-row items-center gap-0.5 rounded-md border border-hairline bg-card/85 px-0.5">
                     <If
                       when={blinded()}
@@ -435,8 +569,9 @@ export function CanvasOverlayHeaders(props: {
                           size={11}
                           variant="ghost"
                           accessibilityLabel={`Enable blind mode for Race ${rl().roundNumber}`}
-                          tooltip="Hide model names (Blind arena)"
-                          onPress={() => setRaceBlindModeForProject(props.slug, race().raceId, true, false)}
+                          onMouseEnter={(e) => tooltip.show("Hide model names (Blind arena)", e, 20)}
+                          onMouseLeave={tooltip.hide}
+                          onPress={() => { tooltip.hide(); setRaceBlindModeForProject(props.slug, race().raceId, true, false); }}
                           class="size-5 rounded hover:bg-field"
                         />
                       }
@@ -444,7 +579,7 @@ export function CanvasOverlayHeaders(props: {
                       <Button
                         testID={`canvas-race-reveal-${race().raceId}`}
                         accessibilityLabel={`Reveal models for Race ${rl().roundNumber}`}
-                        onPress={() => setRaceBlindModeForProject(props.slug, race().raceId, true, true)}
+                        onPress={() => { tooltip.hide(); setRaceBlindModeForProject(props.slug, race().raceId, true, true); }}
                         class="h-5 flex-row items-center gap-1 rounded px-1.5 hover:bg-selection-row active:scale-[0.97]"
                       >
                         <UiIcon name="Eye" size={11} tone="icon" />
@@ -458,8 +593,9 @@ export function CanvasOverlayHeaders(props: {
                         size={11}
                         variant="ghost"
                         accessibilityLabel={`Export Race ${rl().roundNumber} card`}
-                        tooltip="Export shareable Race Card PNG"
-                        onPress={() => exportRaceCardForProject(props.slug, race().raceId, colorScheme())}
+                        onMouseEnter={(e) => tooltip.show("Export shareable Race Card PNG", e, 20)}
+                        onMouseLeave={tooltip.hide}
+                        onPress={() => { tooltip.hide(); void exportRaceCardForProject(props.slug, race().raceId, colorScheme()); }}
                         class="size-5 rounded hover:bg-field"
                       />
                     </If>
@@ -468,12 +604,13 @@ export function CanvasOverlayHeaders(props: {
                       size={11}
                       variant="ghost"
                       accessibilityLabel={`Hide Race ${rl().roundNumber} from canvas`}
-                      tooltip="Hide from canvas (Archive)"
-                      onPress={() => archiveRaceForProject(props.slug, race().raceId)}
+                      onMouseEnter={(e) => tooltip.show("Hide from canvas (Archive)", e, 20)}
+                      onMouseLeave={tooltip.hide}
+                      onPress={() => { tooltip.hide(); archiveRaceForProject(props.slug, race().raceId); }}
                       class="size-5 rounded hover:bg-field"
                     />
                   </View>
-                }
+                )}
                 onPressDown={(e) => props.pointer.startRacePressDown(race().raceId, e.pagePosition, rl().sectionX, rl().sectionY)}
               >
                 {(leadingW) => (
@@ -515,28 +652,34 @@ export function CanvasOverlayHeaders(props: {
                   const elapsed = () => formatElapsedMs(cand().elapsedMs);
                   const audit = () => formatCandidateAudit(cand().auditErrors, cand().auditWarnings);
                   const settledCandW = () => rl().candW * props.camera.viewportCamera().zoom;
-                  const showAudit = () => !running() && !failed() && cand().status !== "ready" && settledCandW() >= 240;
+                  const showElapsed = () => Boolean(elapsed()) && settledCandW() >= 210;
+                  const showAudit = () =>
+                    !running() && !failed() && cand().status !== "ready" &&
+                    (cand().auditErrors > 0 ? settledCandW() >= 260 : settledCandW() >= 340);
 
                   return (
                     <>
                       <ScreenTrackedBeam camera={props.camera} active={running() && !dragged()} docX={cx()} docY={rl().rowY} width={rl().candW} height={rl().candH} radius={6} testID={`race-working-beam-${cand().candidateId}`} />
                       <ScreenTrackedHeader
                         camera={props.camera} docX={cx()} docY={rl().rowY} docW={rl().candW}
-                        yOffset={28} fadeStart={72} fadeSpan={28} forceOpaque={anyRunning()} interactiveMinW={96}
-                        drag={dragged() ? dragAnim : undefined} testID={`canvas-race-header-${cand().candidateId}`}
-                        class="h-6 absolute"
+                        yOffset={28} height={24} fadeStart={72} fadeSpan={28} forceOpaque={anyRunning()} interactiveMinW={96}
+                        drag={dragged() ? dragAnim : undefined} testID={`canvas-race-header-${cand().candidateId}`} wrapTestId
+                        class=""
                         trailingFadeStart={128}
-                        trailingReserve={96}
-                        trailing={
+                        trailingReserve={54}
+                        trailingSlotW={58}
+                        renderTrailing={() => (
                           <RaceCandidateActions
                             slug={props.slug}
                             race={race()}
                             candidate={cand()}
                             index={idx()}
                             onCanvas
-                            compact={settledCandW() < 220}
+                            compact
+                            onHoverTooltip={tooltip.show}
+                            onLeaveTooltip={tooltip.hide}
                           />
-                        }
+                        )}
                       >
                         {(leadingW) => (
                           <View class="flex-row items-center gap-1.5 min-w-0 px-0.5" style={{ maxWidth: leadingW() }}>
@@ -568,7 +711,7 @@ export function CanvasOverlayHeaders(props: {
                             <If when={running()}>
                               <FrameWorkingIndicator active width={14} />
                             </If>
-                            <If when={Boolean(elapsed())}>
+                            <If when={showElapsed()}>
                               <Text class={`shrink-0 text-muted-foreground ${CAP} tabular-nums`}>
                                 {elapsed() ?? ""}
                               </Text>
@@ -601,6 +744,7 @@ export function CanvasOverlayHeaders(props: {
           );
         }}
       </Each>
+      <CanvasHeaderTooltipView state={tooltip.active} />
     </View>
   );
 }

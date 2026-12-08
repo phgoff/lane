@@ -97,6 +97,20 @@ export interface CanvasVectorStageDeps {
   clearHoverIfActive: () => void;
 }
 
+function resolveRaceCandidateSize(
+  race: RaceSession,
+  target: DesignFrame | null,
+  fallbackW: number,
+  fallbackH: number,
+): { candW: number; candH: number } {
+  const tw = typeof race.targetWidth === "number" && race.targetWidth > 0 ? race.targetWidth : undefined;
+  const th = typeof race.targetHeight === "number" && race.targetHeight > 0 ? race.targetHeight : undefined;
+  return {
+    candW: tw ?? target?.width ?? fallbackW,
+    candH: th ?? target?.height ?? fallbackH,
+  };
+}
+
 export function createCanvasRaceLayouts(slug: string, pageFrames: () => DesignFrame[]) {
   const anchor = computed((prev?: { startX: number; baseY: number; candW: number; candH: number; candFile: string }) => {
     const frames = pageFrames(), base = frames[0] ?? null;
@@ -115,8 +129,7 @@ export function createCanvasRaceLayouts(slug: string, pageFrames: () => DesignFr
         (race.targetFrameId ? frames.find((f) => f.id === race.targetFrameId) : undefined) ??
         (race.targetFile ? frames.find((f) => f.file === race.targetFile) : undefined) ??
         null;
-      const candW = target?.width ?? fallbackW;
-      const candH = target?.height ?? fallbackH;
+      const { candW, candH } = resolveRaceCandidateSize(race, target, fallbackW, fallbackH);
       const candFile = target?.file ?? race.targetFile ?? fallbackFile;
       const sectionH = candH + RACE_SECTION_PAD_TOP + RACE_SECTION_PAD_BOTTOM;
       const sectionGap = Math.max(220, Math.round(candH * 0.28));
