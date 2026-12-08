@@ -276,6 +276,7 @@ test("Settings keeps registry and storage drafts across sections and shows valid
   await app.press("id:settings-tab-agents");
   await app.waitFor("Built-in agents");
   await app.waitFor("Missing");
+  expect(app.texts()).not.toContain("Installed");
   await app.press("role:button[Add agent]");
   await app.press("role:button[Save settings]");
   await app.waitFor("id:settings-error");

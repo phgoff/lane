@@ -1,6 +1,7 @@
 import { glassStyle } from "../ui/glass";
 import { cleanup, Clipboard, effect, type JSX, keymap, Scroll, signal, Text, token, View, windowSize } from "nsh";
 import { Button, Dialog, Input, type SelectItem, Switch } from "nsh/base";
+import type { AcpHarnessInfo } from "../bridge/acp";
 import {
   nativeConfigFilePaths,
   nativeGetSettings,
@@ -292,6 +293,130 @@ function SettingsToggle(props: {
       trackClass="h-[18px] w-9 rounded-full bg-slider-track p-0.5 transition-colors checked:bg-accent"
       thumbClass="h-3.5 w-5 rounded-full bg-switch-thumb shadow-xs transition-transform checked:translate-x-3"
     />
+  );
+}
+
+function formatAgentCommand(raw: string): string {
+  return raw.trim().replace(/^\/(?:Users|home)\/[^/]+(\/|$)/, "~$1");
+}
+
+function BuiltInAgentRow(props: {
+  harness: AcpHarnessInfo;
+  index: number;
+  enabled: boolean;
+  hovered: boolean;
+  copied: boolean;
+  onHoverChange: (hovered: boolean) => void;
+  onCopy: () => void;
+  onToggle: (enabled: boolean) => void;
+}) {
+  const missing = () => !props.harness.available;
+  const displayCommand = () =>
+    missing() && props.harness.installHint ? props.harness.installHint : props.harness.command;
+  const copyTooltip = () => {
+    if (props.copied) return "Copied";
+    return missing() && props.harness.installHint ? "Copy install command" : "Copy command";
+  };
+  const showCopy = () => props.hovered || props.copied || (missing() && Boolean(props.harness.installHint));
+
+  return (
+    <View
+      class="h-10 flex-row items-center gap-2.5"
+      classList={{ "border-t border-hairline": props.index > 0 }}
+      onMouseEnter={() => props.onHoverChange(true)}
+      onMouseLeave={() => props.onHoverChange(false)}
+    >
+      <View class="shrink-0" classList={{ "opacity-50": missing() }}>
+        <HarnessIcon harness={props.harness.id} size={AGENT_ROW_ICON_SIZE} />
+      </View>
+      <Text
+        class="w-[132px] shrink-0 text-(--type-body-size)/(--type-body-leading) line-clamp-1"
+        classList={{ "text-foreground": !missing(), "text-muted-foreground": missing() }}
+      >
+        {props.harness.label}
+      </Text>
+      <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
+        <Text class="min-w-0 shrink font-mono text-[11.5px]/[16px] text-muted-foreground line-clamp-1">
+          {formatAgentCommand(displayCommand())}
+        </Text>
+        <If when={showCopy()}>
+          <Button
+            accessibilityLabel={`Copy ${props.harness.label} install command`}
+            tooltip={toolTooltip(copyTooltip())}
+            onPress={props.onCopy}
+            class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-muted active:scale-[0.96] transition-transform duration-150"
+          >
+            <UiIcon name={props.copied ? "Check" : "Copy"} size={12} tone={props.copied ? "live" : "icon-muted"} />
+          </Button>
+        </If>
+      </View>
+      <If when={missing()}>
+        <View class="shrink-0 rounded-md bg-field px-1.5 py-0.5">
+          <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
+            {props.harness.baseCliAvailable ? "Adapter missing" : "Missing"}
+          </Text>
+        </View>
+      </If>
+      <SettingsToggle
+        testID={`settings-agent-toggle-${props.harness.id}`}
+        label={`Enable ${props.harness.label}`}
+        value={props.enabled}
+        onChange={props.onToggle}
+      />
+    </View>
+  );
+}
+
+function CustomAgentRow(props: {
+  harness: CustomAcpHarness;
+  index: number;
+  editDisabled: boolean;
+  onToggle: (enabled: boolean) => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <View
+      testID={`settings-custom-agent-${props.harness.id}`}
+      class="h-10 flex-row items-center gap-2.5"
+      classList={{ "border-t border-hairline": props.index > 0 }}
+    >
+      <View class="shrink-0">
+        <HarnessIcon harness={props.harness.icon ?? props.harness.id} size={AGENT_ROW_ICON_SIZE} />
+      </View>
+      <Text class="w-[132px] shrink-0 text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1">
+        {props.harness.label}
+      </Text>
+      <Text class="flex-1 min-w-0 font-mono text-[11.5px]/[16px] text-muted-foreground line-clamp-1">
+        {formatAgentCommand(props.harness.command)}
+      </Text>
+      <View class="shrink-0 flex-row items-center gap-0.5">
+        <Button
+          accessibilityLabel={`Edit ${props.harness.label}`}
+          tooltip={toolTooltip("Edit")}
+          disabled={props.editDisabled}
+          onPress={props.onEdit}
+          class="size-6 items-center justify-center rounded-md hover:bg-field active:scale-[0.96] disabled:opacity-40 transition-transform duration-150"
+        >
+          <UiIcon name="Pencil" size={12.5} tone="icon-muted" />
+        </Button>
+        <Button
+          accessibilityLabel={`Delete ${props.harness.label}`}
+          tooltip={toolTooltip("Delete")}
+          onPress={props.onDelete}
+          class="size-6 items-center justify-center rounded-md hover:bg-destructive/10 active:scale-[0.96] transition-transform duration-150"
+        >
+          <UiIcon name="Trash2" size={12.5} tone="icon-muted" />
+        </Button>
+      </View>
+      <View class="h-3.5 w-px bg-hairline shrink-0" />
+      <SettingsToggle
+        testID={`settings-agent-toggle-${props.harness.id}`}
+        label={`Enable ${props.harness.label}`}
+        value={props.harness.enabled !== false}
+        onChange={props.onToggle}
+      />
+    </View>
   );
 }
 
@@ -867,55 +992,19 @@ export function SettingsDialog() {
                               onPress={() => refreshAgentHarnesses()}
                             />
                           </View>
-                          <View class="rounded-lg border border-hairline bg-card px-3">
+                          <View class="rounded-xl corner-squircle border border-hairline bg-card px-3.5">
                             <Each of={standard()} key={(harness) => harness.id}>
                               {(harness, index) => (
-                                <View
-                                  class="py-1.5"
-                                  classList={{ "border-t border-hairline": index() > 0 }}
-                                  onMouseEnter={() => hoveredHarnessId.set(harness().id)}
-                                  onMouseLeave={() => hoveredHarnessId.set(null)}
-                                >
-                                  <View class="h-7 flex-row items-center gap-2.5">
-                                    <HarnessIcon harness={harness().id} size={AGENT_ROW_ICON_SIZE} />
-                                    <Text class="w-1/4 shrink-0 text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1">{harness().label}</Text>
-                                    <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-                                      <Text class="min-w-0 shrink text-muted-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">
-                                        {!harness().available && harness().installHint ? harness().installHint : harness().command}
-                                      </Text>
-                                      <If when={hoveredHarnessId() === harness().id || copiedHintId() === harness().id}>
-                                        <Button
-                                          accessibilityLabel={`Copy ${harness().label} install command`}
-                                          tooltip={toolTooltip(
-                                            (() => {
-                                              if (copiedHintId() === harness().id) return "Copied";
-                                              return !harness().available && harness().installHint
-                                                ? "Copy install command"
-                                                : "Copy command";
-                                            })(),
-                                          )}
-                                          onPress={() => copyInstallHint(harness().id, harness().installHint ?? harness().command)}
-                                          class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-muted active:scale-[0.96]"
-                                        >
-                                          <UiIcon name={copiedHintId() === harness().id ? "Check" : "Copy"} size={12} tone={copiedHintId() === harness().id ? "live" : "icon"} />
-                                        </Button>
-                                      </If>
-                                    </View>
-                                    <StatusLabel
-                                      active={harness().available}
-                                      text={(() => {
-                                        if (harness().available) return "Installed";
-                                        return harness().baseCliAvailable ? "Adapter missing" : "Missing";
-                                      })()}
-                                    />
-                                    <SettingsToggle
-                                      testID={`settings-agent-toggle-${harness().id}`}
-                                      label={`Enable ${harness().label}`}
-                                      value={isBuiltInEnabled(harness().id)}
-                                      onChange={(enabled) => setBuiltInEnabled(harness().id, enabled)}
-                                    />
-                                  </View>
-                                </View>
+                                <BuiltInAgentRow
+                                  harness={harness()}
+                                  index={index()}
+                                  enabled={isBuiltInEnabled(harness().id)}
+                                  hovered={hoveredHarnessId() === harness().id}
+                                  copied={copiedHintId() === harness().id}
+                                  onHoverChange={(over) => hoveredHarnessId.set(over ? harness().id : null)}
+                                  onCopy={() => copyInstallHint(harness().id, harness().installHint ?? harness().command)}
+                                  onToggle={(enabled) => setBuiltInEnabled(harness().id, enabled)}
+                                />
                               )}
                             </Each>
                           </View>
@@ -990,45 +1079,37 @@ export function SettingsDialog() {
                           )}
                         </If>
                         <If when={!harnessEditor() && draft().customHarnesses.length === 0}>
-                          <Text class="text-muted-foreground text-(--type-body-size)/(--type-body-leading)">No custom agents added.</Text>
+                          <View class="rounded-xl corner-squircle border border-hairline bg-card px-3.5 py-2.5">
+                            <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">No custom agents added.</Text>
+                          </View>
                         </If>
-                        <Each of={draft().customHarnesses.filter((item) => item.id !== harnessEditor()?.id)} key={(harness) => harness.id}>
-                          {(harness) => (
-                            <View testID={`settings-custom-agent-${harness().id}`} class="flex-row items-center gap-2 rounded-lg border border-hairline bg-card px-3 py-2">
-                              <HarnessIcon harness={harness().icon ?? harness().id} size={AGENT_ROW_ICON_SIZE} />
-                              <View class="flex-1 min-w-0 gap-0.5">
-                                <Text class="text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1">{harness().label}</Text>
-                                <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">{harness().command}</Text>
-                              </View>
-                              <SettingsToggle
-                                testID={`settings-agent-toggle-${harness().id}`}
-                                label={`Enable ${harness().label}`}
-                                value={harness().enabled !== false}
-                                onChange={(enabled) => {
-                                  patchDraft({
-                                    customHarnesses: updateEntry(draft().customHarnesses, { ...harness(), enabled }),
-                                  });
-                                }}
-                              />
-                              <UiIconButton
-                                icon="Pencil"
-                                size={13}
-                                accessibilityLabel={`Edit ${harness().label}`}
-                                tooltip="Edit"
-                                disabled={Boolean(harnessEditor())}
-                                onPress={() => editHarness(harness())}
-                              />
-                              <UiIconButton icon="Trash2" accessibilityLabel={"Delete " + harness().label} onPress={() => {
-                                const id = harness().id;
-                                const settings = draft();
-                                patchDraft({
-                                  customHarnesses: settings.customHarnesses.filter((item) => item.id !== id),
-                                  ...(settings.defaultHarness === id ? { defaultHarness: "opencode", defaultModel: "" } : {}),
-                                });
-                              }} />
-                            </View>
-                          )}
-                        </Each>
+                        <If when={draft().customHarnesses.filter((item) => item.id !== harnessEditor()?.id).length > 0}>
+                          <View class="rounded-xl corner-squircle border border-hairline bg-card px-3.5">
+                            <Each of={draft().customHarnesses.filter((item) => item.id !== harnessEditor()?.id)} key={(harness) => harness.id}>
+                              {(harness, index) => (
+                                <CustomAgentRow
+                                  harness={harness()}
+                                  index={index()}
+                                  editDisabled={Boolean(harnessEditor())}
+                                  onToggle={(enabled) => {
+                                    patchDraft({
+                                      customHarnesses: updateEntry(draft().customHarnesses, { ...harness(), enabled }),
+                                    });
+                                  }}
+                                  onEdit={() => editHarness(harness())}
+                                  onDelete={() => {
+                                    const id = harness().id;
+                                    const settings = draft();
+                                    patchDraft({
+                                      customHarnesses: settings.customHarnesses.filter((item) => item.id !== id),
+                                      ...(settings.defaultHarness === id ? { defaultHarness: "opencode", defaultModel: "" } : {}),
+                                    });
+                                  }}
+                                />
+                              )}
+                            </Each>
+                          </View>
+                        </If>
                       </View>
                     </If>
 
