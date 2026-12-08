@@ -34,6 +34,7 @@ import { ThinkingOrb } from "../ui/ThinkingOrb";
 import { HARNESS_ICON_OPTIONS } from "../ui/Icons";
 
 const AGENT_ROW_ICON_SIZE = 18;
+const SETTINGS_CARD = "rounded-xl corner-squircle border border-hairline bg-card px-3.5";
 
 const TABS = [
   { id: "general", label: "General", icon: "Sliders" },
@@ -240,7 +241,7 @@ function SettingsSelect(props: SettingsSelectProps & { alignEnd?: boolean }) {
           <View
             class="flex-row items-center gap-1 rounded-md border px-2 py-1 hover:bg-muted"
             classList={{
-              "border-transparent": !!props.alignEnd,
+              "-mr-2 border-transparent": !!props.alignEnd,
               "border-hairline bg-field": !props.alignEnd,
             }}
           >
@@ -259,10 +260,18 @@ function SettingsSelect(props: SettingsSelectProps & { alignEnd?: boolean }) {
   );
 }
 
-function SettingsChoiceRow(props: SettingsSelectProps & { detail?: string; inline: boolean }) {
+function SettingsChoiceRow(props: SettingsSelectProps & { detail?: string; inline: boolean; divider?: boolean }) {
   return (
-    <View class="gap-2 border-b border-hairline py-3" classList={{ "flex-row items-center": props.inline }}>
-      <View class="min-w-0 gap-1" classList={{ "flex-1": props.inline }}>
+    <View
+      class="gap-2"
+      classList={{
+        "flex-row items-center": props.inline,
+        "border-t border-hairline": Boolean(props.divider),
+        "py-2.5": Boolean(props.detail) || !props.inline,
+        "min-h-10 py-1.5": !props.detail && props.inline,
+      }}
+    >
+      <View class="min-w-0 gap-0.5" classList={{ "flex-1": props.inline }}>
         <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">{props.label}</Text>
         <If when={props.detail}>
           <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">{props.detail}</Text>
@@ -273,6 +282,34 @@ function SettingsChoiceRow(props: SettingsSelectProps & { detail?: string; inlin
         style={{ width: props.inline ? 256 : undefined }}
       >
         <SettingsSelect {...props} alignEnd={props.inline} />
+      </View>
+    </View>
+  );
+}
+
+function SettingsInputRow(props: {
+  label: string;
+  inline: boolean;
+  divider?: boolean;
+  children: JSX.Element;
+}) {
+  return (
+    <View
+      class="gap-2"
+      classList={{
+        "flex-row items-center min-h-10 py-1.5": props.inline,
+        "py-2.5": !props.inline,
+        "border-t border-hairline": Boolean(props.divider),
+      }}
+    >
+      <Text
+        class="text-foreground text-(--type-body-size)/(--type-body-leading)"
+        classList={{ "w-[96px] shrink-0": props.inline }}
+      >
+        {props.label}
+      </Text>
+      <View class="min-w-0" classList={{ "flex-1": props.inline }}>
+        {props.children}
       </View>
     </View>
   );
@@ -420,14 +457,141 @@ function CustomAgentRow(props: {
   );
 }
 
-function StatusLabel(props: { text: string; active?: boolean }) {
+function McpServerRow(props: {
+  server: McpServerConfig;
+  index: number;
+  testing: boolean;
+  anyTesting: boolean;
+  editDisabled: boolean;
+  result?: { ok: boolean; text: string };
+  onToggle: (enabled: boolean) => void;
+  onTest: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const endpoint = () =>
+    props.server.transport === "stdio"
+      ? formatAgentCommand(props.server.command ?? "")
+      : (props.server.url ?? "");
+
   return (
-    <View class="shrink-0 flex-row items-center gap-1.5">
-      <View
-        class="size-1.5 rounded-full"
-        classList={{ "bg-live": props.active, "bg-muted-foreground": !props.active }}
-      />
-      <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">{props.text}</Text>
+    <View classList={{ "border-t border-hairline": props.index > 0 }}>
+      <View class="h-10 flex-row items-center gap-2.5">
+        <Text class="w-[132px] shrink-0 text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1">
+          {props.server.name}
+        </Text>
+        <Text class="flex-1 min-w-0 font-mono text-[11.5px]/[16px] text-muted-foreground line-clamp-1">
+          {endpoint()}
+        </Text>
+        <View class="shrink-0 flex-row items-center gap-0.5">
+          <Button
+            accessibilityLabel={props.testing ? `Testing ${props.server.name}` : `Test ${props.server.name}`}
+            tooltip={toolTooltip(props.testing ? "Testing…" : "Test")}
+            disabled={props.anyTesting}
+            onPress={props.onTest}
+            class="size-6 items-center justify-center rounded-md hover:bg-field active:scale-[0.96] disabled:opacity-40 transition-transform duration-150"
+          >
+            <If when={props.testing} else={<UiIcon name="Play" size={12} tone="icon-muted" />}>
+              <ThinkingOrb active state="working" size={13} />
+            </If>
+          </Button>
+          <Button
+            accessibilityLabel={`Edit ${props.server.name}`}
+            tooltip={toolTooltip("Edit")}
+            disabled={props.editDisabled}
+            onPress={props.onEdit}
+            class="size-6 items-center justify-center rounded-md hover:bg-field active:scale-[0.96] disabled:opacity-40 transition-transform duration-150"
+          >
+            <UiIcon name="Pencil" size={12.5} tone="icon-muted" />
+          </Button>
+          <Button
+            accessibilityLabel={`Delete ${props.server.name}`}
+            tooltip={toolTooltip("Delete")}
+            onPress={props.onDelete}
+            class="size-6 items-center justify-center rounded-md hover:bg-destructive/10 active:scale-[0.96] transition-transform duration-150"
+          >
+            <UiIcon name="Trash2" size={12.5} tone="icon-muted" />
+          </Button>
+        </View>
+        <View class="h-3.5 w-px bg-hairline shrink-0" />
+        <SettingsToggle
+          label={"Enable " + props.server.name}
+          value={props.server.enabled}
+          onChange={props.onToggle}
+        />
+      </View>
+      <If when={props.result}>
+        {(res) => (
+          <Text
+            class={`pb-2.5 -mt-0.5 ${res().ok ? "text-muted-foreground" : "text-destructive"} text-(--type-control-size)/(--type-control-leading)`}
+          >
+            {res().text}
+          </Text>
+        )}
+      </If>
+    </View>
+  );
+}
+
+function AiProviderCard(props: {
+  title: string;
+  removeLabel: string;
+  keyLabel: string;
+  keyPlaceholder: string;
+  keyValue: string;
+  revealed: boolean;
+  onToggleReveal: () => void;
+  onKeyChange: (value: string) => void;
+  modelLabel: string;
+  modelPlaceholder: string;
+  modelValue: string;
+  onModelChange: (value: string) => void;
+  onRemove: () => void;
+}) {
+  const needsKey = () => !props.keyValue.trim();
+
+  return (
+    <View class={SETTINGS_CARD}>
+      <View class="h-10 flex-row items-center justify-between gap-2">
+        <View class="flex-row items-center gap-2 min-w-0">
+          <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}] line-clamp-1`}>
+            {props.title}
+          </Text>
+          <If when={needsKey()}>
+            <View class="shrink-0 rounded-md bg-field px-1.5 py-0.5">
+              <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">Key needed</Text>
+            </View>
+          </If>
+        </View>
+        <Button
+          accessibilityLabel={props.removeLabel}
+          tooltip={toolTooltip("Remove")}
+          onPress={props.onRemove}
+          class="size-6 items-center justify-center rounded-md hover:bg-destructive/10 active:scale-[0.96] transition-transform duration-150"
+        >
+          <UiIcon name="Trash2" size={12.5} tone="icon-muted" />
+        </Button>
+      </View>
+      <View class="flex-row gap-3 border-t border-hairline py-3">
+        <SettingsField label="API key" class="flex-1 min-w-0">
+          <SecretInput
+            accessibilityLabel={props.keyLabel}
+            placeholder={props.keyPlaceholder}
+            value={props.keyValue}
+            revealed={props.revealed}
+            onToggleReveal={props.onToggleReveal}
+            onChange={props.onKeyChange}
+          />
+        </SettingsField>
+        <SettingsField label="Model" class="flex-1 min-w-0">
+          <UiInput
+            accessibilityLabel={props.modelLabel}
+            placeholder={props.modelPlaceholder}
+            value={props.modelValue}
+            onChange={props.onModelChange}
+          />
+        </SettingsField>
+      </View>
     </View>
   );
 }
@@ -907,74 +1071,84 @@ export function SettingsDialog() {
                     </Text>
 
                     <If when={tab() === "general"}>
-                      <View>
-                        <SettingsChoiceRow
-                          inline={inlineChoices()}
-                          label="Default agent"
-                          value={draft().defaultHarness}
-                          items={agents()}
-                          onChange={(defaultHarness) =>
-                            patchDraft({
-                              defaultHarness,
-                              defaultModel: "",
-                              lastChatHarness: "",
-                              lastChatModel: "",
-                              lastChatReasoningEffort: "",
-                            })
-                          }
-                        />
-                        <SettingsChoiceRow
-                          inline={inlineChoices()}
-                          label="Default model"
-                          detail="Leave on Agent default to let the selected agent choose its model."
-                          value={draft().defaultModel}
-                          items={modelItems()}
-                          onChange={(defaultModel) =>
-                            patchDraft({
-                              defaultModel,
-                              lastChatHarness: "",
-                              lastChatModel: "",
-                            })
-                          }
-                        />
-                        <SettingsChoiceRow
-                          inline={inlineChoices()}
-                          label="Reasoning effort"
-                          value={draft().defaultReasoningEffort}
-                          items={REASONING_EFFORTS.map((effort) => ({ value: effort.id, title: effort.label }))}
-                          onChange={(defaultReasoningEffort) =>
-                            patchDraft({
-                              defaultReasoningEffort,
-                              lastChatReasoningEffort: "",
-                            })
-                          }
-                        />
-                        <SettingsChoiceRow
-                          inline={inlineChoices()}
-                          label="Follow-up messages"
-                          detail="Choose what happens when you send a message during a turn."
-                          value={draft().followUpMode ?? "steer"}
-                          items={[
-                            { value: "steer", title: "Steer · Guide the active agent" },
-                            { value: "queue", title: "Queue · Wait for the current turn" },
-                          ]}
-                          onChange={(mode) => patchDraft({ followUpMode: mode === "queue" ? "queue" : "steer" })}
-                        />
-                        <View class="flex-row items-center justify-between gap-2 border-b border-hairline py-3">
-                          <Text class="flex-1 text-foreground text-(--type-body-size)/(--type-body-leading)">Auto-approve file writes</Text>
-                          <SettingsToggle label="Auto-approve file writes" value={draft().autoApprove} onChange={(autoApprove) => patchDraft({ autoApprove })} />
-                        </View>
-                        <View class="flex-row items-center justify-between gap-2 py-3">
-                          <View class="flex-1 min-w-0 gap-0.5">
-                            <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">Auto-compact long threads</Text>
-                            <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">Summarize older turns before reaching the model context limit.</Text>
-                          </View>
-                          <SettingsToggle
-                            testID="settings-auto-compact-toggle"
-                            label="Auto-compact long threads"
-                            value={draft().autoCompact !== false}
-                            onChange={(autoCompact) => patchDraft({ autoCompact })}
+                      <View class="gap-2">
+                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Defaults</Text>
+                        <View class={SETTINGS_CARD}>
+                          <SettingsChoiceRow
+                            inline={inlineChoices()}
+                            label="Default agent"
+                            value={draft().defaultHarness}
+                            items={agents()}
+                            onChange={(defaultHarness) =>
+                              patchDraft({
+                                defaultHarness,
+                                defaultModel: "",
+                                lastChatHarness: "",
+                                lastChatModel: "",
+                                lastChatReasoningEffort: "",
+                              })
+                            }
                           />
+                          <SettingsChoiceRow
+                            divider
+                            inline={inlineChoices()}
+                            label="Default model"
+                            detail="Leave on Agent default to let the selected agent choose its model."
+                            value={draft().defaultModel}
+                            items={modelItems()}
+                            onChange={(defaultModel) =>
+                              patchDraft({
+                                defaultModel,
+                                lastChatHarness: "",
+                                lastChatModel: "",
+                              })
+                            }
+                          />
+                          <SettingsChoiceRow
+                            divider
+                            inline={inlineChoices()}
+                            label="Reasoning effort"
+                            value={draft().defaultReasoningEffort}
+                            items={REASONING_EFFORTS.map((effort) => ({ value: effort.id, title: effort.label }))}
+                            onChange={(defaultReasoningEffort) =>
+                              patchDraft({
+                                defaultReasoningEffort,
+                                lastChatReasoningEffort: "",
+                              })
+                            }
+                          />
+                        </View>
+                      </View>
+                      <View class="gap-2">
+                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Behavior</Text>
+                        <View class={SETTINGS_CARD}>
+                          <SettingsChoiceRow
+                            inline={inlineChoices()}
+                            label="Follow-up messages"
+                            detail="Choose what happens when you send a message during a turn."
+                            value={draft().followUpMode ?? "steer"}
+                            items={[
+                              { value: "steer", title: "Steer · Guide the active agent" },
+                              { value: "queue", title: "Queue · Wait for the current turn" },
+                            ]}
+                            onChange={(mode) => patchDraft({ followUpMode: mode === "queue" ? "queue" : "steer" })}
+                          />
+                          <View class="h-10 flex-row items-center justify-between gap-2 border-t border-hairline">
+                            <Text class="flex-1 text-foreground text-(--type-body-size)/(--type-body-leading)">Auto-approve file writes</Text>
+                            <SettingsToggle label="Auto-approve file writes" value={draft().autoApprove} onChange={(autoApprove) => patchDraft({ autoApprove })} />
+                          </View>
+                          <View class="min-h-10 flex-row items-center justify-between gap-2 border-t border-hairline py-2.5">
+                            <View class="flex-1 min-w-0 gap-0.5">
+                              <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">Auto-compact long threads</Text>
+                              <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">Summarize older turns before reaching the model context limit.</Text>
+                            </View>
+                            <SettingsToggle
+                              testID="settings-auto-compact-toggle"
+                              label="Auto-compact long threads"
+                              value={draft().autoCompact !== false}
+                              onChange={(autoCompact) => patchDraft({ autoCompact })}
+                            />
+                          </View>
                         </View>
                       </View>
                     </If>
@@ -992,7 +1166,7 @@ export function SettingsDialog() {
                               onPress={() => refreshAgentHarnesses()}
                             />
                           </View>
-                          <View class="rounded-xl corner-squircle border border-hairline bg-card px-3.5">
+                          <View class={SETTINGS_CARD}>
                             <Each of={standard()} key={(harness) => harness.id}>
                               {(harness, index) => (
                                 <BuiltInAgentRow
@@ -1018,7 +1192,7 @@ export function SettingsDialog() {
                         </View>
                         <If when={harnessEditor()}>
                           {(editor) => (
-                            <View class="gap-3 rounded-lg border border-hairline bg-card p-3">
+                            <View class={`gap-3 py-3 ${SETTINGS_CARD}`}>
                               <View class="flex-row gap-3">
                                 <SettingsField label="Agent name" class="flex-1 min-w-0">
                                   <UiInput accessibilityLabel="Agent name" value={editor().label} onChange={(label) => patchHarness({ label })} />
@@ -1079,12 +1253,12 @@ export function SettingsDialog() {
                           )}
                         </If>
                         <If when={!harnessEditor() && draft().customHarnesses.length === 0}>
-                          <View class="rounded-xl corner-squircle border border-hairline bg-card px-3.5 py-2.5">
+                          <View class={`py-2.5 ${SETTINGS_CARD}`}>
                             <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">No custom agents added.</Text>
                           </View>
                         </If>
                         <If when={draft().customHarnesses.filter((item) => item.id !== harnessEditor()?.id).length > 0}>
-                          <View class="rounded-xl corner-squircle border border-hairline bg-card px-3.5">
+                          <View class={SETTINGS_CARD}>
                             <Each of={draft().customHarnesses.filter((item) => item.id !== harnessEditor()?.id)} key={(harness) => harness.id}>
                               {(harness, index) => (
                                 <CustomAgentRow
@@ -1144,74 +1318,80 @@ export function SettingsDialog() {
                           );
 
                         return (
-                          <View
-                            testID="builtin-mcp-card"
-                            class="gap-2.5 rounded-lg border border-hairline bg-card px-3 py-2.5"
-                          >
-                            <View class="flex-row items-center gap-2">
-                              <View class="flex-1 min-w-0 gap-1">
-                                <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Built-in Lane MCP</Text>
-                                <Text class="text-muted-foreground font-mono text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
+                          <View class="gap-2">
+                            <View class="flex-row items-center justify-between gap-2">
+                              <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Built-in Lane MCP</Text>
+                              <If when={!builtinMcpUrl()}>
+                                <View class="shrink-0 rounded-md bg-field px-1.5 py-0.5">
+                                  <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">Offline</Text>
+                                </View>
+                              </If>
+                            </View>
+                            <View
+                              testID="builtin-mcp-card"
+                              class={SETTINGS_CARD}
+                            >
+                              <View class="gap-1 py-2.5">
+                                <Text class="text-foreground font-mono text-[11.5px]/[16px] line-clamp-1">
                                   {mcpEndpoint()}
                                 </Text>
                                 <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
                                   get_context · apply_changes · get_design_spec · get_design_tokens · get_design_screenshot
                                 </Text>
                               </View>
-                              <StatusLabel active={Boolean(builtinMcpUrl())} text={builtinMcpUrl() ? "Running" : "Offline"} />
-                            </View>
-                            <View class="flex-row flex-wrap items-center gap-1.5 border-t border-hairline pt-2">
-                              <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) pr-1">
-                                Connect IDE:
-                              </Text>
-                              <UiButton
-                                testID="copy-mcp-claude"
-                                label={copiedTarget() === "claude" ? "Copied" : "Claude Code"}
-                                icon={copiedTarget() === "claude" ? "Check" : "Copy"}
-                                size="sm"
-                                variant="secondary"
-                                onPress={() =>
-                                  copyMcpSnippet(
-                                    "claude",
-                                    "Claude Code",
-                                    `claude mcp add --transport http lane ${mcpEndpoint()}`,
-                                  )
-                                }
-                              />
-                              <UiButton
-                                testID="copy-mcp-codex"
-                                label={copiedTarget() === "codex" ? "Copied" : "Codex"}
-                                icon={copiedTarget() === "codex" ? "Check" : "Copy"}
-                                size="sm"
-                                variant="secondary"
-                                onPress={() =>
-                                  copyMcpSnippet(
-                                    "codex",
-                                    "Codex",
-                                    `codex mcp add lane --url ${mcpEndpoint()}`,
-                                  )
-                                }
-                              />
-                              <UiButton
-                                testID="copy-mcp-json"
-                                label={copiedTarget() === "json" ? "Copied" : "MCP JSON"}
-                                icon={copiedTarget() === "json" ? "Check" : "Copy"}
-                                size="sm"
-                                variant="secondary"
-                                onPress={() =>
-                                  copyMcpSnippet("json", "MCP JSON", mcpJsonSnippet())
-                                }
-                              />
-                              <UiButton
-                                testID="copy-mcp-url"
-                                label={copiedTarget() === "url" ? "Copied" : "URL"}
-                                icon={copiedTarget() === "url" ? "Check" : "Copy"}
-                                size="sm"
-                                variant="ghost"
-                                onPress={() =>
-                                  copyMcpSnippet("url", "MCP URL", mcpEndpoint())
-                                }
-                              />
+                              <View class="flex-row flex-wrap items-center gap-1.5 border-t border-hairline py-2.5">
+                                <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) pr-1">
+                                  Connect IDE
+                                </Text>
+                                <UiButton
+                                  testID="copy-mcp-claude"
+                                  label={copiedTarget() === "claude" ? "Copied" : "Claude Code"}
+                                  icon={copiedTarget() === "claude" ? "Check" : "Copy"}
+                                  size="sm"
+                                  variant="secondary"
+                                  onPress={() =>
+                                    copyMcpSnippet(
+                                      "claude",
+                                      "Claude Code",
+                                      `claude mcp add --transport http lane ${mcpEndpoint()}`,
+                                    )
+                                  }
+                                />
+                                <UiButton
+                                  testID="copy-mcp-codex"
+                                  label={copiedTarget() === "codex" ? "Copied" : "Codex"}
+                                  icon={copiedTarget() === "codex" ? "Check" : "Copy"}
+                                  size="sm"
+                                  variant="secondary"
+                                  onPress={() =>
+                                    copyMcpSnippet(
+                                      "codex",
+                                      "Codex",
+                                      `codex mcp add lane --url ${mcpEndpoint()}`,
+                                    )
+                                  }
+                                />
+                                <UiButton
+                                  testID="copy-mcp-json"
+                                  label={copiedTarget() === "json" ? "Copied" : "MCP JSON"}
+                                  icon={copiedTarget() === "json" ? "Check" : "Copy"}
+                                  size="sm"
+                                  variant="secondary"
+                                  onPress={() =>
+                                    copyMcpSnippet("json", "MCP JSON", mcpJsonSnippet())
+                                  }
+                                />
+                                <UiButton
+                                  testID="copy-mcp-url"
+                                  label={copiedTarget() === "url" ? "Copied" : "URL"}
+                                  icon={copiedTarget() === "url" ? "Check" : "Copy"}
+                                  size="sm"
+                                  variant="secondary"
+                                  onPress={() =>
+                                    copyMcpSnippet("url", "MCP URL", mcpEndpoint())
+                                  }
+                                />
+                              </View>
                             </View>
                           </View>
                         );
@@ -1223,7 +1403,7 @@ export function SettingsDialog() {
                         </View>
                         <If when={serverEditor()}>
                           {(editor) => (
-                            <View class="gap-3 rounded-lg border border-hairline bg-card p-3">
+                            <View class={`gap-3 py-3 ${SETTINGS_CARD}`}>
                               <SettingsField label="Server name">
                                 <UiInput accessibilityLabel="Server name" value={editor().name} onChange={(name) => patchServer({ name })} />
                               </SettingsField>
@@ -1270,283 +1450,236 @@ export function SettingsDialog() {
                           )}
                         </If>
                         <If when={!serverEditor() && draft().mcpServers.length === 0}>
-                          <Text class="text-muted-foreground text-(--type-body-size)/(--type-body-leading)">No external servers added.</Text>
+                          <View class={`py-2.5 ${SETTINGS_CARD}`}>
+                            <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">No external servers added.</Text>
+                          </View>
                         </If>
-                        <Each of={draft().mcpServers.filter((item) => item.id !== serverEditor()?.id)} key={(server) => server.id}>
-                          {(server) => (
-                            <View class="rounded-lg border border-hairline bg-card px-3">
-                              <View class="flex-row items-center justify-between gap-3 py-2.5">
-                                <Text class="flex-1 min-w-0 text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1">{server().name}</Text>
-                                <SettingsToggle label={"Enable " + server().name} value={server().enabled} onChange={(enabled) => {
-                                  patchDraft({ mcpServers: updateEntry(draft().mcpServers, { ...server(), enabled }) });
-                                }} />
-                              </View>
-                              <View class="gap-1.5 border-t border-hairline py-2">
-                                <View class="flex-row items-center gap-2">
-                                  <Text class="flex-1 min-w-0 text-muted-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">{server().transport === "stdio" ? server().command : server().url}</Text>
-                                  <Button
-                                    accessibilityLabel={testing() === server().id ? `Testing ${server().name}` : `Test ${server().name}`}
-                                    tooltip={toolTooltip(testing() === server().id ? "Testing…" : "Test")}
-                                    disabled={testing() !== null}
-                                    onPress={() => void testServer(server)}
-                                    class="size-7 shrink-0 items-center justify-center bg-transparent hover:bg-field active:scale-[0.97] active:bg-selection-row disabled:opacity-40 rounded-md corner-squircle"
-                                  >
-                                    <If
-                                      when={testing() === server().id}
-                                      else={<UiIcon name="Play" size={13} tone="icon" />}
-                                    >
-                                      <ThinkingOrb active state="working" size={14} />
-                                    </If>
-                                  </Button>
-                                  <UiIconButton
-                                    icon="Pencil"
-                                    size={13}
-                                    accessibilityLabel={`Edit ${server().name}`}
-                                    tooltip="Edit"
-                                    disabled={Boolean(serverEditor())}
-                                    onPress={() => editServer(server())}
-                                  />
-                                  <UiIconButton icon="Trash2" accessibilityLabel={"Delete " + server().name} onPress={() => {
+                        <If when={draft().mcpServers.filter((item) => item.id !== serverEditor()?.id).length > 0}>
+                          <View class={SETTINGS_CARD}>
+                            <Each of={draft().mcpServers.filter((item) => item.id !== serverEditor()?.id)} key={(server) => server.id}>
+                              {(server, index) => (
+                                <McpServerRow
+                                  server={server()}
+                                  index={index()}
+                                  testing={testing() === server().id}
+                                  anyTesting={testing() !== null}
+                                  editDisabled={Boolean(serverEditor())}
+                                  result={serverResults()[server().id]}
+                                  onToggle={(enabled) => {
+                                    patchDraft({ mcpServers: updateEntry(draft().mcpServers, { ...server(), enabled }) });
+                                  }}
+                                  onTest={() => void testServer(server)}
+                                  onEdit={() => editServer(server())}
+                                  onDelete={() => {
                                     const id = server().id;
                                     patchDraft({ mcpServers: draft().mcpServers.filter((item) => item.id !== id) });
-                                  }} />
-                                </View>
-                                {serverResult(server().id)}
-                              </View>
-                            </View>
-                          )}
-                        </Each>
+                                  }}
+                                />
+                              )}
+                            </Each>
+                          </View>
+                        </If>
                       </View>
                     </If>
 
                     <If when={tab() === "ai-assets"}>
-                      <SettingsChoiceRow
-                        inline={inlineChoices()}
-                        label="Image generation"
-                        detail="Lane builds prompts locally from your project tokens. Add an xAI, fal.ai, or Gemini key to generate or edit images directly."
-                        value={draft().aiAssetProvider || "none"}
-                        items={AI_ASSET_PROVIDERS}
-                        onChange={(aiAssetProvider) => {
-                          if (aiAssetProvider === "xai") addedXai.set(true);
-                          if (aiAssetProvider === "fal") addedFal.set(true);
-                          if (aiAssetProvider === "gemini") addedGemini.set(true);
-                          patchDraft({ aiAssetProvider });
-                        }}
-                      />
-
-                      <If when={!anyAiCardShown()}>
-                        <View class="rounded-lg border border-hairline bg-card px-3">
-                          <View class="flex-row items-center justify-between gap-3 py-2.5">
-                            <Text class="flex-1 min-w-0 text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
-                              Add an xAI Grok Imagine, fal.ai, or Gemini key to generate and edit images directly. Keys stay on this Mac.
-                            </Text>
-                            <StatusLabel active={false} text="Prompt only" />
-                          </View>
-                          <View class="flex-row flex-wrap items-center gap-2 border-t border-hairline py-2.5">
-                            <AddProviderButton
-                              testID="ai-assets-add-xai"
-                              provider="xAI"
-                              onPress={() => addAiProvider("xai")}
-                            />
-                            <AddProviderButton
-                              testID="ai-assets-add-fal"
-                              provider="fal.ai"
-                              onPress={() => addAiProvider("fal")}
-                            />
-                            <AddProviderButton
-                              testID="ai-assets-add-gemini"
-                              provider="Gemini"
-                              onPress={() => addAiProvider("gemini")}
-                            />
-                          </View>
+                      <View class="gap-2">
+                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Generation</Text>
+                        <View class={SETTINGS_CARD}>
+                          <SettingsChoiceRow
+                            inline={inlineChoices()}
+                            label="Image generation"
+                            detail="Generate or edit canvas images directly, or stay in prompt-only mode."
+                            value={draft().aiAssetProvider || "none"}
+                            items={AI_ASSET_PROVIDERS}
+                            onChange={(aiAssetProvider) => {
+                              if (aiAssetProvider === "xai") addedXai.set(true);
+                              if (aiAssetProvider === "fal") addedFal.set(true);
+                              if (aiAssetProvider === "gemini") addedGemini.set(true);
+                              patchDraft({ aiAssetProvider });
+                            }}
+                          />
                         </View>
-                      </If>
+                      </View>
 
-                      <If when={showXaiCard()}>
-                        <View class="rounded-lg border border-hairline bg-card px-3">
-                          <View class="flex-row items-center justify-between gap-2 py-2">
-                            <View class="flex-row items-center gap-2.5">
-                              <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}] line-clamp-1`}>xAI Grok Imagine</Text>
-                              <StatusLabel
-                                active={Boolean(xaiKeyVal().trim())}
-                                text={xaiKeyVal().trim() ? "Key saved" : "Key needed"}
+                      <View class="gap-2">
+                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Providers</Text>
+                        <If when={!anyAiCardShown()}>
+                          <View class={SETTINGS_CARD}>
+                            <View class="py-2.5">
+                              <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
+                                No provider configured. API keys are stored locally on this Mac.
+                              </Text>
+                            </View>
+                            <View class="flex-row flex-wrap items-center gap-2 border-t border-hairline py-2.5">
+                              <AddProviderButton
+                                testID="ai-assets-add-xai"
+                                provider="xAI"
+                                onPress={() => addAiProvider("xai")}
+                              />
+                              <AddProviderButton
+                                testID="ai-assets-add-fal"
+                                provider="fal.ai"
+                                onPress={() => addAiProvider("fal")}
+                              />
+                              <AddProviderButton
+                                testID="ai-assets-add-gemini"
+                                provider="Gemini"
+                                onPress={() => addAiProvider("gemini")}
                               />
                             </View>
-                            <UiIconButton
-                              icon="Trash2"
-                              accessibilityLabel="Remove xAI"
-                              tooltip="Remove"
-                              onPress={() => removeAiProvider("xai")}
-                            />
                           </View>
-                          <View class="gap-3 border-t border-hairline py-3">
-                            <SettingsField label="API key">
-                              <SecretInput
-                                accessibilityLabel="xAI API key"
-                                placeholder="xai-..."
-                                value={xaiKeyVal()}
-                                revealed={revealXaiKey()}
-                                onToggleReveal={() => revealXaiKey.update((v) => !v)}
-                                onChange={(xaiApiKey) => patchDraft({ xaiApiKey })}
-                              />
-                            </SettingsField>
-                            <SettingsField label="Model">
-                              <UiInput
-                                accessibilityLabel="xAI model"
-                                placeholder="grok-imagine-image-2.0"
-                                value={xaiModelVal()}
-                                onChange={(xaiModel) => patchDraft({ xaiModel })}
-                              />
-                            </SettingsField>
-                          </View>
-                        </View>
-                      </If>
+                        </If>
 
-                      <If when={showFalCard()}>
-                        <View class="rounded-lg border border-hairline bg-card px-3">
-                          <View class="flex-row items-center justify-between gap-2 py-2">
-                            <View class="flex-row items-center gap-2.5">
-                              <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}] line-clamp-1`}>fal.ai</Text>
-                              <StatusLabel
-                                active={Boolean(draft().falApiKey.trim())}
-                                text={draft().falApiKey.trim() ? "Key saved" : "Key needed"}
-                              />
-                            </View>
-                            <UiIconButton
-                              icon="Trash2"
-                              accessibilityLabel="Remove fal.ai"
-                              tooltip="Remove"
-                              onPress={() => removeAiProvider("fal")}
-                            />
-                          </View>
-                          <View class="gap-3 border-t border-hairline py-3">
-                            <SettingsField label="API key">
-                              <SecretInput
-                                accessibilityLabel="fal.ai API key"
-                                placeholder="fal_... or key_id:key_secret"
-                                value={draft().falApiKey}
-                                revealed={revealFalKey()}
-                                onToggleReveal={() => revealFalKey.update((v) => !v)}
-                                onChange={(falApiKey) => patchDraft({ falApiKey })}
-                              />
-                            </SettingsField>
-                            <SettingsField label="Model">
-                              <UiInput
-                                accessibilityLabel="fal.ai model"
-                                placeholder="fal-ai/nano-banana-2"
-                                value={draft().falModel}
-                                onChange={(falModel) => patchDraft({ falModel })}
-                              />
-                            </SettingsField>
-                          </View>
-                        </View>
-                      </If>
+                        <If when={showXaiCard()}>
+                          <AiProviderCard
+                            title="xAI Grok Imagine"
+                            removeLabel="Remove xAI"
+                            keyLabel="xAI API key"
+                            keyPlaceholder="xai-..."
+                            keyValue={xaiKeyVal()}
+                            revealed={revealXaiKey()}
+                            onToggleReveal={() => revealXaiKey.update((v) => !v)}
+                            onKeyChange={(xaiApiKey) => patchDraft({ xaiApiKey })}
+                            modelLabel="xAI model"
+                            modelPlaceholder="grok-imagine-image-2.0"
+                            modelValue={xaiModelVal()}
+                            onModelChange={(xaiModel) => patchDraft({ xaiModel })}
+                            onRemove={() => removeAiProvider("xai")}
+                          />
+                        </If>
 
-                      <If when={showGeminiCard()}>
-                        <View class="rounded-lg border border-hairline bg-card px-3">
-                          <View class="flex-row items-center justify-between gap-2 py-2">
-                            <View class="flex-row items-center gap-2.5">
-                              <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}] line-clamp-1`}>Gemini</Text>
-                              <StatusLabel
-                                active={Boolean(draft().geminiApiKey.trim())}
-                                text={draft().geminiApiKey.trim() ? "Key saved" : "Key needed"}
-                              />
-                            </View>
-                            <UiIconButton
-                              icon="Trash2"
-                              accessibilityLabel="Remove Gemini"
-                              tooltip="Remove"
-                              onPress={() => removeAiProvider("gemini")}
-                            />
-                          </View>
-                          <View class="gap-3 border-t border-hairline py-3">
-                            <SettingsField label="API key">
-                              <SecretInput
-                                accessibilityLabel="Gemini API key"
-                                placeholder="AIza..."
-                                value={draft().geminiApiKey}
-                                revealed={revealGeminiKey()}
-                                onToggleReveal={() => revealGeminiKey.update((v) => !v)}
-                                onChange={(geminiApiKey) => patchDraft({ geminiApiKey })}
-                              />
-                            </SettingsField>
-                            <SettingsField label="Model">
-                              <UiInput
-                                accessibilityLabel="Gemini model"
-                                placeholder="gemini-3.1-flash-image"
-                                value={draft().geminiModel}
-                                onChange={(geminiModel) => patchDraft({ geminiModel })}
-                              />
-                            </SettingsField>
-                          </View>
-                        </View>
-                      </If>
+                        <If when={showFalCard()}>
+                          <AiProviderCard
+                            title="fal.ai"
+                            removeLabel="Remove fal.ai"
+                            keyLabel="fal.ai API key"
+                            keyPlaceholder="fal_... or key_id:key_secret"
+                            keyValue={draft().falApiKey}
+                            revealed={revealFalKey()}
+                            onToggleReveal={() => revealFalKey.update((v) => !v)}
+                            onKeyChange={(falApiKey) => patchDraft({ falApiKey })}
+                            modelLabel="fal.ai model"
+                            modelPlaceholder="fal-ai/nano-banana-2"
+                            modelValue={draft().falModel}
+                            onModelChange={(falModel) => patchDraft({ falModel })}
+                            onRemove={() => removeAiProvider("fal")}
+                          />
+                        </If>
 
-                      <If when={anyAiCardShown() && someAiCardHidden()}>
-                        <View class="flex-row flex-wrap items-center gap-2">
-                          <If when={!showXaiCard()}>
-                            <AddProviderButton
-                              testID="ai-assets-add-xai"
-                              provider="xAI"
-                              onPress={() => addAiProvider("xai")}
-                            />
-                          </If>
-                          <If when={!showFalCard()}>
-                            <AddProviderButton
-                              testID="ai-assets-add-fal"
-                              provider="fal.ai"
-                              onPress={() => addAiProvider("fal")}
-                            />
-                          </If>
-                          <If when={!showGeminiCard()}>
-                            <AddProviderButton
-                              testID="ai-assets-add-gemini"
-                              provider="Gemini"
-                              onPress={() => addAiProvider("gemini")}
-                            />
-                          </If>
-                        </View>
-                      </If>
+                        <If when={showGeminiCard()}>
+                          <AiProviderCard
+                            title="Gemini"
+                            removeLabel="Remove Gemini"
+                            keyLabel="Gemini API key"
+                            keyPlaceholder="AIza..."
+                            keyValue={draft().geminiApiKey}
+                            revealed={revealGeminiKey()}
+                            onToggleReveal={() => revealGeminiKey.update((v) => !v)}
+                            onKeyChange={(geminiApiKey) => patchDraft({ geminiApiKey })}
+                            modelLabel="Gemini model"
+                            modelPlaceholder="gemini-3.1-flash-image"
+                            modelValue={draft().geminiModel}
+                            onModelChange={(geminiModel) => patchDraft({ geminiModel })}
+                            onRemove={() => removeAiProvider("gemini")}
+                          />
+                        </If>
+
+                        <If when={anyAiCardShown() && someAiCardHidden()}>
+                          <View class="flex-row flex-wrap items-center gap-2 pt-0.5">
+                            <If when={!showXaiCard()}>
+                              <AddProviderButton
+                                testID="ai-assets-add-xai"
+                                provider="xAI"
+                                onPress={() => addAiProvider("xai")}
+                              />
+                            </If>
+                            <If when={!showFalCard()}>
+                              <AddProviderButton
+                                testID="ai-assets-add-fal"
+                                provider="fal.ai"
+                                onPress={() => addAiProvider("fal")}
+                              />
+                            </If>
+                            <If when={!showGeminiCard()}>
+                              <AddProviderButton
+                                testID="ai-assets-add-gemini"
+                                provider="Gemini"
+                                onPress={() => addAiProvider("gemini")}
+                              />
+                            </If>
+                          </View>
+                        </If>
+                      </View>
                     </If>
 
                     <If when={tab() === "storage"}>
-                      <SettingsField label="Projects root">
-                        <UiInput accessibilityLabel="Projects root" value={draft().projectsRoot} placeholder={currentDesignRoot()} onChange={(projectsRoot) => patchDraft({ projectsRoot })} />
-                      </SettingsField>
-                      <SettingsField label="Assets root">
-                        <UiInput accessibilityLabel="Assets root" value={draft().assetsRoot} placeholder={nativeResolveAssetRoot()} onChange={(assetsRoot) => patchDraft({ assetsRoot })} />
-                      </SettingsField>
-                      <SettingsField label="Cache root">
-                        <UiInput accessibilityLabel="Cache root" value={draft().cacheRoot} placeholder={nativeResolveCacheRoot()} onChange={(cacheRoot) => patchDraft({ cacheRoot })} />
-                      </SettingsField>
-                      <View class="rounded-lg border border-hairline bg-card px-3">
-                        <View class="flex-row items-center justify-between gap-3 py-2">
-                          <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Local frame server</Text>
-                          <UiIconButton icon="RefreshCw" size={13.5} tooltip="Restart" accessibilityLabel="Restart local frame server" onPress={() => restartFrameServer()} />
-                        </View>
-                        <View class="flex-row items-center justify-between gap-2 border-t border-hairline py-2.5">
-                          <Text class="flex-1 min-w-0 text-muted-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">{currentFrameServerOrigin() ?? "Stopped"}</Text>
-                          <StatusLabel active={Boolean(currentFrameServerOrigin())} text={currentFrameServerOrigin() ? "Running" : "Offline"} />
+                      <View class="gap-2">
+                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Directories</Text>
+                        <View class={SETTINGS_CARD}>
+                          <SettingsInputRow label="Projects root" inline={inlineChoices()}>
+                            <UiInput accessibilityLabel="Projects root" value={draft().projectsRoot} placeholder={currentDesignRoot()} onChange={(projectsRoot) => patchDraft({ projectsRoot })} />
+                          </SettingsInputRow>
+                          <SettingsInputRow label="Assets root" inline={inlineChoices()} divider>
+                            <UiInput accessibilityLabel="Assets root" value={draft().assetsRoot} placeholder={nativeResolveAssetRoot()} onChange={(assetsRoot) => patchDraft({ assetsRoot })} />
+                          </SettingsInputRow>
+                          <SettingsInputRow label="Cache root" inline={inlineChoices()} divider>
+                            <UiInput accessibilityLabel="Cache root" value={draft().cacheRoot} placeholder={nativeResolveCacheRoot()} onChange={(cacheRoot) => patchDraft({ cacheRoot })} />
+                          </SettingsInputRow>
                         </View>
                       </View>
-                      <View class="gap-1 border-t border-hairline pt-3">
+                      <View class="gap-2">
+                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Local frame server</Text>
+                        <View class={SETTINGS_CARD}>
+                          <View class="h-10 flex-row items-center gap-2">
+                            <Text class="w-[96px] shrink-0 text-foreground text-(--type-body-size)/(--type-body-leading)">Endpoint</Text>
+                            <Text class="flex-1 min-w-0 font-mono text-[11.5px]/[16px] text-muted-foreground line-clamp-1">
+                              {currentFrameServerOrigin() ?? "Stopped"}
+                            </Text>
+                            <If when={!currentFrameServerOrigin()}>
+                              <View class="shrink-0 rounded-md bg-field px-1.5 py-0.5">
+                                <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">Offline</Text>
+                              </View>
+                            </If>
+                            <Button
+                              accessibilityLabel="Restart local frame server"
+                              tooltip={toolTooltip("Restart")}
+                              onPress={() => restartFrameServer()}
+                              class="size-6 shrink-0 items-center justify-center rounded-md hover:bg-field active:scale-[0.96] transition-transform duration-150"
+                            >
+                              <UiIcon name="RefreshCw" size={12.5} tone="icon-muted" />
+                            </Button>
+                          </View>
+                        </View>
+                      </View>
+                      <View class="gap-2">
                         <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Config files</Text>
-                        <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">{configFiles.settings}</Text>
-                        <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">{configFiles.secrets}</Text>
+                        <View class={SETTINGS_CARD}>
+                          <View class="h-10 flex-row items-center gap-2">
+                            <Text class="w-[96px] shrink-0 text-foreground text-(--type-body-size)/(--type-body-leading)">Settings</Text>
+                            <Text class="flex-1 min-w-0 font-mono text-[11.5px]/[16px] text-muted-foreground line-clamp-1">{formatAgentCommand(configFiles.settings)}</Text>
+                          </View>
+                          <View class="h-10 flex-row items-center gap-2 border-t border-hairline">
+                            <Text class="w-[96px] shrink-0 text-foreground text-(--type-body-size)/(--type-body-leading)">Secrets</Text>
+                            <Text class="flex-1 min-w-0 font-mono text-[11.5px]/[16px] text-muted-foreground line-clamp-1">{formatAgentCommand(configFiles.secrets)}</Text>
+                          </View>
+                        </View>
                       </View>
                     </If>
 
                     <If when={tab() === "shortcuts"}>
                       <Each of={SHORTCUTS} key={(group) => group.title}>
                         {(group) => (
-                          <View class="gap-1.5">
+                          <View class="gap-2">
                             <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>{group().title}</Text>
-                            <View class="rounded-lg border border-hairline bg-card px-3">
+                            <View class={SETTINGS_CARD}>
                               <Each of={group().rows} key={(row) => row.label}>
                                 {(row, index) => (
-                                  <View class="flex-row items-center gap-3 py-2" classList={{ "border-t border-hairline": index() > 0 }}>
-                                    <Text class="flex-1 min-w-0 text-foreground text-(--type-body-size)/(--type-body-leading)">{row().label}</Text>
-                                    <Text class="shrink-0 text-muted-foreground text-(--type-control-size)/(--type-control-leading) tabular-nums">{row().keys}</Text>
+                                  <View class="h-9 flex-row items-center justify-between gap-3" classList={{ "border-t border-hairline": index() > 0 }}>
+                                    <Text class="flex-1 min-w-0 text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1">{row().label}</Text>
+                                    <View class="shrink-0 rounded bg-field border border-hairline px-1.5 py-0.5">
+                                      <Text class="font-mono text-[11px]/[15px] text-muted-foreground tabular-nums">{row().keys}</Text>
+                                    </View>
                                   </View>
                                 )}
                               </Each>
