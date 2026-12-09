@@ -161,6 +161,9 @@ pub struct DesignProject {
     /// Whether this project is archived from the main Recent projects list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// Optional local repository path linked for token pull and code export.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_repo: Option<String>,
     /// Canvas pages (always at least one).
     #[serde(default = "default_pages", deserialize_with = "read_pages")]
     pub pages: Vec<DesignCanvasPage>,

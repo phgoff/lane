@@ -21,8 +21,10 @@ import {
   type ExportPreviewOutcome,
   type TokenExportFormat,
 } from "../store/io";
+import { openExportedInBrowser } from "../store/workspace-extras";
 import type { DesignFrame } from "../types";
 import { basenamePath, dirnamePath, UiButton, UiIcon, UiIconButton, type IconName } from "../ui";
+import { RepoSyncBar } from "./RepoSyncBar";
 
 const CTRL = "text-(--type-control-size)/(--type-control-leading)";
 const CAPTION = "text-(--type-caption-size)/(--type-caption-leading)";
@@ -850,6 +852,23 @@ export function WorkspaceExportDialog(props: {
     if (ok) props.dialog.close();
   };
 
+  const submitHtmlAndOpen = () => {
+    const dest = props.dialog.destination().trim();
+    const ids = orderedCheckedIds();
+    const start = startFrameId();
+    if (!dest || !start || ids.length === 0) return;
+    const res = exportFramesToHtml(props.slug, ids, start, dest);
+    if (res.ok) {
+      openExportedInBrowser(res.path);
+      props.dialog.close();
+    }
+  };
+
+  const showRepoSync = () => {
+    const fmt = props.dialog.format();
+    return fmt === "html" || fmt === "react-tailwind" || fmt === "swiftui" || fmt === "tokens";
+  };
+
   const chooseFolder = () => {
     const cur = props.dialog.destination().trim();
     const trailingSep = /[\\/]$/.test(cur);
@@ -939,6 +958,17 @@ export function WorkspaceExportDialog(props: {
             onSubmit={submit}
             onChoose={chooseFolder}
           />
+
+          <If when={showRepoSync()}>
+            <RepoSyncBar
+              slug={props.slug}
+              linkedRepo={projectBySlug(props.slug)?.project.linkedRepo}
+              frameIds={orderedCheckedIds()}
+              format={props.dialog.format() === "tokens" ? "auto" : props.dialog.format()}
+              theme={props.dialog.themeMode()}
+              onSynced={props.dialog.close}
+            />
+          </If>
         </View>
 
         <View class="flex-row items-center justify-between gap-2 border-t border-hairline bg-sidebar px-4 py-3">
@@ -951,6 +981,16 @@ export function WorkspaceExportDialog(props: {
           </Text>
           <View class="shrink-0 flex-row items-center gap-2">
             <UiButton label="Cancel" size="sm" variant="ghost" onPress={props.dialog.close} />
+            <If when={props.dialog.format() === "html" && canSubmit()}>
+              <UiButton
+                testID="export-open-browser"
+                icon="Globe"
+                label="Open in browser"
+                size="sm"
+                variant="secondary"
+                onPress={submitHtmlAndOpen}
+              />
+            </If>
             <If when={Boolean(previewCodeText())}>
               <UiButton
                 testID="export-copy-code"

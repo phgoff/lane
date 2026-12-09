@@ -109,15 +109,63 @@ document.addEventListener("click", event => {
     }
   }
 }, true);
+window.addEventListener("message", event => {
+  if (event.source !== parent || !event.data || typeof event.data.laneTheme !== "string") return;
+  const theme = event.data.laneTheme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", theme);
+  document.documentElement.classList.toggle("dark", theme === "dark");
+  if (document.body) {
+    document.body.setAttribute("data-theme", theme);
+    document.body.classList.toggle("dark", theme === "dark");
+  }
+});
 "#;
 const PROTOTYPE_NAVIGATION: &str = r#"
 const stage = document.querySelector(".lane-stage");
 const scrim = document.querySelector(".lane-scrim");
 const frames = Array.from(document.querySelectorAll("iframe"));
+const reviewBar = document.querySelector(".lane-review-bar");
+const reviewSelect = document.querySelector("[data-review-select]");
+const themeBtn = document.querySelector("[data-review-theme]");
+const toggleBtn = document.querySelector("[data-review-toggle]");
 const historyStack = [];
 const EASING = "cubic-bezier(0.32, 0.72, 0, 1)";
 let active = -1;
+let startIndex = 0;
 let transitionTimer = 0;
+let reviewTheme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+
+function syncFrameTheme(frame) {
+  try {
+    const doc = frame.contentDocument;
+    if (doc) {
+      doc.documentElement.setAttribute("data-theme", reviewTheme);
+      doc.documentElement.classList.toggle("dark", reviewTheme === "dark");
+      if (doc.body) {
+        doc.body.setAttribute("data-theme", reviewTheme);
+        doc.body.classList.toggle("dark", reviewTheme === "dark");
+      }
+    }
+  } catch {}
+  if (frame.contentWindow) frame.contentWindow.postMessage({ laneTheme: reviewTheme }, "*");
+}
+
+function applyTheme(next) {
+  reviewTheme = next === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", reviewTheme);
+  document.documentElement.style.colorScheme = reviewTheme;
+  if (themeBtn) themeBtn.textContent = reviewTheme === "dark" ? "Light" : "Dark";
+  frames.forEach(syncFrameTheme);
+}
+
+function toggleReviewBar() {
+  if (!reviewBar) return;
+  const collapsed = reviewBar.classList.toggle("is-collapsed");
+  if (toggleBtn) {
+    toggleBtn.textContent = collapsed ? "Review" : "Hide";
+    toggleBtn.setAttribute("aria-expanded", String(!collapsed));
+  }
+}
 
 function prefersReducedMotion() {
   return Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
@@ -156,6 +204,7 @@ function settle(index) {
     scrim.style.transition = "";
     scrim.style.opacity = "0";
   }
+  if (reviewSelect && active >= 0) reviewSelect.value = String(active);
   fit();
 }
 
@@ -190,6 +239,7 @@ function show(index, transition, fromHistory) {
   const next = frames[index];
   const duration = kind === "fade" ? 260 : 360;
   active = index;
+  if (reviewSelect) reviewSelect.value = String(index);
   fit();
 
   frames.forEach((frame, i) => {
@@ -269,6 +319,26 @@ addEventListener("message", event => {
   if (event.source === frames[active].contentWindow) show(event.data?.laneDestination, event.data?.laneTransition);
 });
 addEventListener("resize", fit);
+frames.forEach(frame => frame.addEventListener("load", () => syncFrameTheme(frame)));
+document.querySelector("[data-review-prev]")?.addEventListener("click", () => {
+  if (frames.length > 1) show((active - 1 + frames.length) % frames.length, "pop");
+});
+document.querySelector("[data-review-next]")?.addEventListener("click", () => {
+  if (frames.length > 1) show((active + 1) % frames.length, "push");
+});
+reviewSelect?.addEventListener("change", () => show(Number(reviewSelect.value), "fade"));
+themeBtn?.addEventListener("click", () => applyTheme(reviewTheme === "dark" ? "light" : "dark"));
+document.querySelector("[data-review-reset]")?.addEventListener("click", () => {
+  historyStack.length = 0;
+  show(startIndex, "fade", true);
+});
+toggleBtn?.addEventListener("click", toggleReviewBar);
+addEventListener("keydown", event => {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  const tag = event.target instanceof Element ? event.target.tagName : "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  if (event.key.toLowerCase() === "r") toggleReviewBar();
+});
 "#;
 
 fn normalize_transition(raw: Option<&str>, fallback: &'static str) -> &'static str {
@@ -878,6 +948,18 @@ pub fn build_prototype(
             crate::escape_html(&frame.title), frame.width, frame.height, crate::escape_html(&html),
             if index == start { "" } else { " hidden" }))
     }).collect::<Result<Vec<_>, String>>()?.join("\n");
+    let options = frames
+        .iter()
+        .enumerate()
+        .map(|(index, frame)| {
+            format!(
+                "<option value=\"{index}\"{}>{}</option>",
+                if index == start { " selected" } else { "" },
+                crate::escape_html(&frame.title)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
     let title = crate::escape_html(&project.name);
     let html = format!(
         r#"<!doctype html>
@@ -888,11 +970,17 @@ pub fn build_prototype(
 <meta http-equiv="Content-Security-Policy" content="{OFFLINE_POLICY}">
 <title>{title}</title>
 <style>
-html, body {{ margin: 0; width: 100%; height: 100%; overflow: hidden; color-scheme: light dark; display: flex; align-items: center; justify-content: center; background: Canvas; }}
+html, body {{ margin: 0; width: 100%; height: 100%; overflow: hidden; color-scheme: light dark; display: flex; align-items: center; justify-content: center; background: Canvas; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }}
 .lane-stage {{ position: relative; overflow: hidden; transform-origin: center center; }}
 iframe {{ position: absolute; inset: 0; display: block; border: 0; width: 100%; height: 100%; transform-origin: center center; will-change: transform, opacity; }}
 iframe[hidden] {{ display: none; }}
 .lane-scrim {{ position: absolute; inset: 0; pointer-events: none; background: rgba(0, 0, 0, 0.28); opacity: 0; z-index: 2; will-change: opacity; }}
+.lane-review-bar {{ position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 999px; background: rgba(24, 24, 27, 0.84); color: #f4f4f5; border: 1px solid rgba(255, 255, 255, 0.14); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22); font-size: 12px; }}
+.lane-review-controls {{ display: flex; align-items: center; gap: 6px; }}
+.lane-review-bar.is-collapsed .lane-review-controls {{ display: none; }}
+.lane-review-bar button, .lane-review-bar select {{ appearance: none; border: 1px solid rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.08); color: inherit; font: inherit; line-height: 1; padding: 5px 9px; border-radius: 999px; cursor: pointer; }}
+.lane-review-bar select {{ max-width: 180px; padding-right: 12px; }}
+.lane-review-bar button:hover, .lane-review-bar select:hover {{ background: rgba(255, 255, 255, 0.16); }}
 @media (prefers-reduced-motion: reduce) {{
   iframe, .lane-scrim {{ transition: none !important; animation: none !important; }}
 }}
@@ -903,8 +991,20 @@ iframe[hidden] {{ display: none; }}
 {body}
 <div class="lane-scrim" aria-hidden="true"></div>
 </div>
+<nav class="lane-review-bar" aria-label="Prototype review controls">
+<div class="lane-review-controls">
+<button type="button" data-review-prev aria-label="Previous frame">Prev</button>
+<select data-review-select aria-label="Frame">{options}</select>
+<button type="button" data-review-next aria-label="Next frame">Next</button>
+<button type="button" data-review-theme aria-label="Toggle color theme">Dark</button>
+<button type="button" data-review-reset aria-label="Reset prototype">Reset</button>
+</div>
+<button type="button" data-review-toggle aria-expanded="true" title="Toggle review bar (R)">Hide</button>
+</nav>
 <script>
 {PROTOTYPE_NAVIGATION}
+startIndex = {start};
+applyTheme(reviewTheme);
 show({start});
 </script>
 </body>
@@ -1059,6 +1159,44 @@ mod tests {
         assert!(out.html.contains("@media (prefers-reduced-motion: reduce)"));
         assert!(out.html.contains("prefersReducedMotion"));
         assert!(out.html.contains("historyStack"));
+    }
+
+    #[test]
+    fn prototype_embeds_collapsible_offline_review_bar_and_theme_sync() {
+        let dir = fixture();
+        let project: DesignProject = serde_json::from_value(serde_json::json!({
+            "name": "Reviewable Flow",
+            "frames": [
+                {"id":"intro","title":"Welcome Screen","file":"pages/intro.html","x":0,"y":0,"width":393,"height":852},
+                {"id":"details","title":"Order Details","file":"pages/details.html","x":500,"y":0,"width":393,"height":852}
+            ]
+        }))
+        .unwrap();
+        let out = build_prototype(dir.path(), &project, &project.frames, "intro").unwrap();
+        assert!(out.html.contains(OFFLINE_POLICY));
+        assert!(out.html.contains("class=\"lane-review-bar\""));
+        assert!(out.html.contains("data-review-prev"));
+        assert!(out.html.contains("data-review-next"));
+        assert!(out.html.contains("data-review-select"));
+        assert!(out.html.contains("data-review-theme"));
+        assert!(out.html.contains("data-review-reset"));
+        assert!(out.html.contains("data-review-toggle"));
+        assert!(out.html.contains("<option value=\"0\" selected>Welcome Screen</option>"));
+        assert!(out.html.contains("<option value=\"1\">Order Details</option>"));
+        assert!(out.html.contains("event.key.toLowerCase() === \"r\""));
+        assert!(out.html.contains("laneTheme"));
+
+        let wrapper = kuchiki::parse_html().one(out.html.as_str());
+        let first_srcdoc = wrapper
+            .select_first("iframe")
+            .unwrap()
+            .attributes
+            .borrow()
+            .get("srcdoc")
+            .unwrap()
+            .to_owned();
+        assert!(first_srcdoc.contains("event.data.laneTheme"));
+        assert!(first_srcdoc.contains("setAttribute(\"data-theme\", theme)"));
     }
 
     #[test]

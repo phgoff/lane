@@ -27,6 +27,7 @@ import {
   type CanvasActionEntry, type CanvasActionHost,
 } from "./canvas-actions";
 import { ColorTokenPopover } from "./ColorTokenPopover";
+import { ComponentLibrarySection } from "./ComponentLibrarySection";
 import { ElementInspector, FONT_FAMILY_PRESETS, primaryFontLabel, rgbToHex } from "./ElementInspector";
 import { FramePresetMenu } from "./FramePresetMenu";
 import { SidebarResizeHandle } from "./SidebarResizeHandle";
@@ -656,6 +657,12 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                     );
                   }}
                 </Each>
+
+                <ComponentLibrarySection
+                  slug={props.slug}
+                  activeFrameFile={props.canvas.selectedFrame()?.file ?? null}
+                  disabled={props.agentWorking || Boolean(props.canvas.selectedFrame()?.locked)}
+                />
               </View>
             </Scroll>
 
@@ -734,7 +741,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                   >
                     {(el) => (
                       <ElementInspector
-                        slug={props.slug} element={el()} selectedCount={pickedElements().length}
+                        slug={props.slug} frameFile={frame().file} element={el()} selectedCount={pickedElements().length}
                         disabled={props.agentWorking || Boolean(frame().locked)} agentWorking={props.agentWorking}
                         onClear={props.actions.clearPickedElement} onDelete={props.actions.deleteSelectedElement}
                         onCopy={props.actions.copySelectedElement}

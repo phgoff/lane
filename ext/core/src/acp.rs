@@ -1571,7 +1571,7 @@ pub fn ensure_project_workspace(dir: &Path, slug: &str) -> Result<(), String> {
         let project = DesignProject {
             name: title.clone(),
             summary: Some("Workspace bootstrapped for Lane agent.".to_string()),
-            rounds: None, updated: Some(format!("{}", now_ms() as u64)), archived: None,
+            rounds: None, updated: Some(format!("{}", now_ms() as u64)), archived: None, linked_repo: None,
             pages: vec![
                 crate::schema::DesignCanvasPage { id: "page-1".into(), title: "Page 1".into() },
                 crate::schema::DesignCanvasPage { id: "system".into(), title: "System".into() },

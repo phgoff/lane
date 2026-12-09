@@ -163,3 +163,89 @@ test("Import Studio fetches Figma frames by URL and imports pasted SVG markup", 
   await app.waitUntil(() => markupImported.length === 1);
   expect(markupImported[0]?.content).toContain("<svg");
 });
+
+test("Export Studio links a local repo, pulls tokens, syncs frames, and opens HTML in browser", async () => {
+  const openedPaths: string[] = [];
+  const linkedPaths: Array<string | null> = [];
+  const exportedRepos: Array<{ frameIds: string[]; format: string }> = [];
+
+  const starterWithRepo = {
+    slug: "starter-ios-app",
+    projectDir: "/tmp/lane-test/projects/starter-ios-app",
+    project: {
+      ...CORE_MODULE_STUBS["DesignCore.listProjects"][0].project,
+      linkedRepo: "/tmp/my-web-app",
+    },
+  };
+
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    modules: {
+      "lane/core": {
+        ...CORE_MODULE_STUBS,
+        "DesignCore.listProjects": [starterWithRepo],
+        "DesignCore.openInBrowser": (path: string) => {
+          openedPaths.push(path);
+          return true;
+        },
+        "DesignCore.repoLink": (_slug: string, repoPath: string | null) => {
+          linkedPaths.push(repoPath);
+          return { ...starterWithRepo.project, linkedRepo: repoPath };
+        },
+        "DesignCore.repoExportFrames": (_slug: string, frameIds: string[], format: string) => {
+          exportedRepos.push({ frameIds, format });
+          return { writtenPaths: ["/tmp/my-web-app/src/components/IosHome.tsx"], tokensImported: 0, warnings: [] };
+        },
+      },
+    },
+  });
+
+  await app.press("Starter iOS App");
+  await app.press("id:frame-header-ios-home");
+  await app.press("id:export-html-toolbar");
+  await app.waitFor("id:repo-sync-bar");
+  expect(app.shows("id:repo-pull-tokens-btn")).toBe(true);
+  expect(app.shows("id:repo-export-btn")).toBe(true);
+  expect(app.shows("id:export-open-browser")).toBe(true);
+
+  await app.press("id:export-open-browser");
+  await app.waitUntil(() => openedPaths.length === 1);
+  expect(openedPaths[0]).toContain(".html");
+
+  await app.press("id:export-html-toolbar");
+  await app.waitFor("id:repo-sync-bar");
+  await app.press("id:export-format-react-tailwind");
+  await app.press("id:repo-export-btn");
+  await app.waitUntil(() => exportedRepos.length === 1);
+  expect(exportedRepos[0]?.format).toBe("react-tailwind");
+  expect(exportedRepos[0]?.frameIds).toEqual(["ios-home"]);
+  expect(linkedPaths.length).toBe(0);
+});
+
+test("Component Library lists saved components and inserts into the active frame", async () => {
+  const inserted: Array<{ relFile: string; componentId: string }> = [];
+
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    modules: {
+      "lane/core": {
+        ...CORE_MODULE_STUBS,
+        "DesignCore.componentsList": [
+          { id: "primary-button", name: "Primary button", file: "_components/primary-button.html", bytes: 72 },
+        ],
+        "DesignCore.componentsInsert": (_slug: string, relFile: string, componentId: string) => {
+          inserted.push({ relFile, componentId });
+          return "rev-inserted-1";
+        },
+      },
+    },
+  });
+
+  await app.press("Starter iOS App");
+  await app.press("id:frame-header-ios-home");
+  await app.waitFor("id:component-library-section");
+  await app.waitFor("id:component-row-primary-button");
+  await app.press("id:component-insert-primary-button");
+  await app.waitUntil(() => inserted.length === 1);
+  expect(inserted[0]).toEqual({ relFile: "pages/ios-home.html", componentId: "primary-button" });
+});

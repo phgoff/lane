@@ -12,6 +12,7 @@ mod canvas_host;
 mod canvas_scene;
 mod checkpoints;
 mod comments;
+mod components_lib;
 mod db;
 mod dtcg;
 mod export_ops;
@@ -26,6 +27,7 @@ mod paths;
 mod playbooks;
 mod race;
 mod references;
+mod repo_sync;
 mod schema;
 mod skills;
 mod snapshots;
@@ -39,6 +41,7 @@ use acp::{
 use audit::AuditReport;
 use checkpoints::{replace_files, text_change, CheckpointStore, FileChanges, ProjectSnapshot, DESIGN_MD};
 use comments::PersistedComment;
+use components_lib::ReusableComponentSummary;
 use export_ops::{ExportPreviewResult, MultiExportResult};
 use figma::{DesignImportResult, FigmaPreviewResult};
 use html_export::HtmlExportResult;
@@ -48,6 +51,7 @@ use paths::{ConfigFilePaths, LaneSettings, McpServerConfig};
 use nsh_core::prelude::*;
 use race::{RaceSession, RaceSlotInput};
 use references::CanvasReference;
+use repo_sync::{RepoProfile, RepoSyncResult};
 use schema::{
     DesignCanvasPage, DesignDevice, DesignFrame, DesignProject, DesignProjectSummary, FrameStatus,
     FrameHtmlChange, HistoryTurnState, WriteLockState,
@@ -833,6 +837,120 @@ end run
         }
     }
 
+    /// Opens a native folder chooser dialog. An empty result means the user cancelled.
+    pub async fn pick_directory(prompt: String, default_dir: String) -> Result<String, String> {
+        blocking(move || -> Result<String, String> {
+            let title = if prompt.trim().is_empty() {
+                "Choose Folder".to_string()
+            } else {
+                prompt.trim().to_string()
+            };
+            let trimmed_dir = default_dir.trim();
+            let resolved_dir = if trimmed_dir.is_empty() {
+                None
+            } else {
+                let candidate = paths::expand_home(trimmed_dir, &paths::user_home());
+                candidate.is_dir().then_some(candidate)
+            };
+            #[cfg(target_os = "macos")]
+            {
+                const SCRIPT: &str = r#"
+on run argv
+    set promptText to item 1 of argv
+    set defaultDir to item 2 of argv
+    try
+        if defaultDir is "" then
+            return POSIX path of (choose folder with prompt promptText)
+        end if
+        return POSIX path of (choose folder with prompt promptText default location (POSIX file defaultDir))
+    on error messageText number errorNumber
+        if errorNumber is -128 then return ""
+        error messageText number errorNumber
+    end try
+end run
+"#;
+                let dir_arg = resolved_dir
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let output = std::process::Command::new("/usr/bin/osascript")
+                    .args(["-e", SCRIPT, "--", &title, &dir_arg])
+                    .output()
+                    .map_err(|err| format!("Open macOS folder dialog: {err}"))?;
+                if !output.status.success() {
+                    return Err(format!(
+                        "macOS folder dialog: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    ));
+                }
+                let raw = String::from_utf8(output.stdout).map_err(|err| err.to_string())?;
+                let trimmed = raw.trim_end_matches(['\r', '\n']);
+                let cleaned = if trimmed.len() > 1 {
+                    trimmed.trim_end_matches('/')
+                } else {
+                    trimmed
+                };
+                Ok(cleaned.to_owned())
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let mut dialog = rfd::FileDialog::new().set_title(&title);
+                if let Some(dir_path) = resolved_dir {
+                    dialog = dialog.set_directory(&dir_path);
+                }
+                Ok(dialog
+                    .pick_folder()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default())
+            }
+        })
+        .await
+        .map_err(|err| format!("Open folder picker failed: {err}"))?
+    }
+
+    /// Opens an existing local directory or exported preview file (`.html`, `.htm`, `.svg`, `.png`) in the OS browser or file manager.
+    pub fn open_in_browser(path: String) -> Result<bool, String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return Err("Path cannot be empty.".into());
+        }
+        let target = paths::expand_home(trimmed, &paths::user_home());
+        if !target.exists() {
+            return Err(format!("Path does not exist: {}", target.display()));
+        }
+        let allowed_file = target
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+            .is_some_and(|ext| matches!(ext.as_str(), "html" | "htm" | "svg" | "png"));
+        if !target.is_dir() && !allowed_file {
+            return Err(
+                "Only directories or .html, .htm, .svg, and .png files can be opened.".into(),
+            );
+        }
+        #[cfg(target_os = "macos")]
+        let mut cmd = {
+            let mut c = std::process::Command::new("open");
+            c.arg(&target);
+            c
+        };
+        #[cfg(target_os = "windows")]
+        let mut cmd = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "start", ""]).arg(&target);
+            c
+        };
+        #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+        let mut cmd = {
+            let mut c = std::process::Command::new("xdg-open");
+            c.arg(&target);
+            c
+        };
+        cmd.spawn()
+            .map_err(|err| format!("Open path in browser failed: {err}"))?;
+        Ok(true)
+    }
+
     /// Unregisters WebKit's default drag-destination types on canvas WKWebViews so OS file drops reach `canvas-viewport`.
     pub fn prepare_canvas_file_drops() -> bool {
         #[cfg(target_os = "macos")]
@@ -1146,6 +1264,169 @@ end run
             frames.push(frame.clone());
         }
         export_ops::export_frames_batch_in_dir(&dir, &slug, &frames, &format, &theme, &dest_dir)
+    }
+
+    /// Inspects a local repository's framework, styling stack, components directory, token candidates, and Git branch.
+    pub fn repo_inspect(repo_path: String) -> Result<RepoProfile, String> {
+        repo_sync::inspect_repo(&repo_path)
+    }
+
+    /// Links or unlinks a local repository path on a project's `manifest.json` with an undo checkpoint.
+    pub fn repo_link(slug: String, repo_path: Option<String>) -> Result<DesignProject, String> {
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        let next_repo = match repo_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(repo_sync::inspect_repo(raw)?.repo_path),
+            None => None,
+        };
+        let mut guard = writable_state(&slug)?;
+        let mut project = checkpoints::read_manifest_only(&dir)?;
+        project.linked_repo = next_repo;
+        project.updated = Some(format!("{}", acp::now_ms() as u64));
+        project.validate_for_save()?;
+        let serialized = serde_json::to_string_pretty(&project).map_err(|e| e.to_string())?;
+        let mut changes = FileChanges::new();
+        text_change(&mut changes, "manifest.json", format!("{serialized}\n"));
+        apply_delta_changes(&mut guard, &dir, true, changes)?;
+        let summary = if project.linked_repo.is_some() {
+            "Linked repository"
+        } else {
+            "Unlinked repository"
+        };
+        record_project_op(&dir, oplog::Kind::Manifest, summary);
+        Ok(project)
+    }
+
+    /// Pulls design tokens from a linked (or provided) local repository with an atomic undo checkpoint.
+    pub fn repo_pull_tokens(
+        slug: String,
+        repo_path: Option<String>,
+    ) -> Result<DesignImportResult, String> {
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        let mut guard = writable_state(&slug)?;
+        let resolved_repo = match repo_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => raw.to_string(),
+            None => checkpoints::read_manifest_only(&dir)?
+                .linked_repo
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "Link a local repository first.".to_string())?,
+        };
+        let (changes, result) = repo_sync::build_repo_token_pull_changes(&dir, &resolved_repo)?;
+        apply_delta_changes(&mut guard, &dir, true, changes)?;
+        record_project_op(&dir, oplog::Kind::Tokens, "Pulled tokens from linked repository");
+        Ok(result)
+    }
+
+    /// Exports selected frames (and optional tokens) into a linked (or provided) local repository.
+    pub fn repo_export_frames(
+        slug: String,
+        frame_ids: Vec<String>,
+        format: String,
+        theme: String,
+        include_tokens: bool,
+        repo_path: Option<String>,
+    ) -> Result<RepoSyncResult, String> {
+        if frame_ids.is_empty() {
+            return Err("Select at least one frame to export.".into());
+        }
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        let _guard = state().lock().map_err(|_| "Core state lock poisoned")?;
+        let project = checkpoints::read_manifest_only(&dir)?;
+        let resolved_repo = match repo_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => raw.to_string(),
+            None => project
+                .linked_repo
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| "Link a local repository first.".to_string())?,
+        };
+        let mut frames = Vec::with_capacity(frame_ids.len());
+        for id in &frame_ids {
+            let frame = project
+                .frames
+                .iter()
+                .find(|f| &f.id == id)
+                .ok_or_else(|| format!("Unknown frame `{id}`"))?;
+            frames.push(frame.clone());
+        }
+        repo_sync::export_frames_to_repo_in_dir(
+            &dir,
+            &slug,
+            &frames,
+            &resolved_repo,
+            &format,
+            &theme,
+            include_tokens,
+        )
+    }
+
+    /// Lists reusable HTML components stored under `<project>/_components/`.
+    pub fn components_list(slug: String) -> Result<Vec<ReusableComponentSummary>, String> {
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        components_lib::list_components_in_dir(&dir)
+    }
+
+    /// Saves a selected element from a frame into `<project>/_components/<id>.html` with an undo checkpoint.
+    pub fn components_save_from_frame(
+        slug: String,
+        rel_file: String,
+        selector: String,
+        name: String,
+    ) -> Result<ReusableComponentSummary, String> {
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        let _ = validated_frame_rel_path(&rel_file)?;
+        let mut guard = writable_state(&slug)?;
+        let (changes, summary) =
+            components_lib::build_save_element_component_changes(&dir, &rel_file, &selector, &name)?;
+        apply_delta_changes(&mut guard, &dir, true, changes)?;
+        record_project_op(
+            &dir,
+            oplog::Kind::FrameHtml,
+            &format!("Saved component {}", summary.id),
+        );
+        Ok(summary)
+    }
+
+    /// Inserts a reusable component directive into a frame with an undo checkpoint and returns the new frame revision.
+    pub fn components_insert(
+        slug: String,
+        rel_file: String,
+        component_id: String,
+    ) -> Result<String, String> {
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        let _ = validated_frame_rel_path(&rel_file)?;
+        let mut guard = writable_state(&slug)?;
+        if let Ok(manifest) = checkpoints::read_manifest_only(&dir) {
+            if manifest
+                .frames
+                .iter()
+                .any(|f| f.file == rel_file && f.locked == Some(true))
+            {
+                return Err("Frame is locked".into());
+            }
+        }
+        let changes = components_lib::build_insert_component_changes(&dir, &rel_file, &component_id)?;
+        apply_delta_changes(&mut guard, &dir, true, changes)?;
+        record_project_op(
+            &dir,
+            oplog::Kind::FrameHtml,
+            &format!("Inserted component {component_id} into {rel_file}"),
+        );
+        frame_server::frame_revision_in_dir(&dir, &rel_file)
+    }
+
+    /// Deletes a reusable component from `<project>/_components/`.
+    pub fn components_delete(slug: String, component_id: String) -> Result<bool, String> {
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        let _guard = writable_state(&slug)?;
+        let deleted = components_lib::delete_component_in_dir(&dir, &component_id)?;
+        if deleted {
+            record_project_op(
+                &dir,
+                oplog::Kind::FrameHtml,
+                &format!("Deleted component {component_id}"),
+            );
+        }
+        Ok(deleted)
     }
 
     /// Returns the PNG thumbnail keys cached for this project.
@@ -2093,6 +2374,7 @@ fn create_project_in_dir(root: &Path, name: &str) -> Result<DesignProjectSummary
         rounds: None,
         updated: Some(format!("{}", acp::now_ms() as u64)),
         archived: None,
+        linked_repo: None,
         pages: vec![
             DesignCanvasPage {
                 id: "page-1".into(),
@@ -2552,6 +2834,7 @@ mod tests {
                 rounds: None,
                 updated: None,
                 archived: None,
+                linked_repo: None,
                 pages: vec![DesignCanvasPage {
                     id: "page-1".into(),
                     title: "Page 1".into(),
@@ -2735,6 +3018,7 @@ mod tests {
             rounds: None,
             updated: Some("1000".into()),
             archived: Some(true),
+            linked_repo: None,
             pages: vec![DesignCanvasPage {
                 id: "page-1".into(),
                 title: "Page 1".into(),

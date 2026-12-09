@@ -1174,6 +1174,7 @@ mod tests {
             rounds: None,
             updated: None,
             archived: None,
+            linked_repo: None,
             pages: vec![DesignCanvasPage {
                 id: "page-1".into(),
                 title: "Page 1".into(),

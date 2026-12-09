@@ -1,6 +1,7 @@
 import { cleanup, colorScheme, signal, Text, token, View } from "nsh";
 import { Button, Slider, type SelectItem, type SliderValue } from "nsh/base";
 import { ColorTokenPopover } from "./ColorTokenPopover";
+import { SaveComponentTrigger } from "./ComponentLibrarySection";
 import { studioTokensForProject } from "../store";
 import type { PickedElement } from "../types";
 import {
@@ -247,6 +248,7 @@ function sliderNumber(val: SliderValue): number {
 
 export function ElementInspector(props: {
   slug: string;
+  frameFile?: string;
   element: PickedElement;
   selectedCount?: number;
   disabled?: boolean;
@@ -594,6 +596,18 @@ export function ElementInspector(props: {
           />
         </View>
       </View>
+
+      <If when={Boolean(props.frameFile)}>
+        <View class="border-b border-hairline px-3 py-2">
+          <SaveComponentTrigger
+            slug={props.slug}
+            frameFile={props.frameFile ?? ""}
+            selector={el().selector}
+            defaultName={el().tagName}
+            disabled={props.disabled}
+          />
+        </View>
+      </If>
 
       <If when={Boolean(props.disabled)}>
         <View class="flex-row items-center gap-1.5 border-b border-hairline px-3 py-1.5">
