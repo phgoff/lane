@@ -186,8 +186,30 @@ CHANNEL_LABEL="stable"
 [ "$NIGHTLY" -eq 1 ] && CHANNEL_LABEL="nightly"
 
 printf 'Fetching Lane (%s) manifest...\n' "$CHANNEL_LABEL"
-curl -fsSL "$MANIFEST_URL" -o "$MANIFEST_FILE" \
-  || die "Failed to fetch release manifest from $MANIFEST_URL"
+case "$MANIFEST_URL" in
+  file://*)
+    curl -fsSL "$MANIFEST_URL" -o "$MANIFEST_FILE" \
+      || die "Failed to fetch release manifest from $MANIFEST_URL"
+    ;;
+  *)
+    curl_exit=0
+    http_code="$(curl -sSL -o "$MANIFEST_FILE" -w '%{http_code}' "$MANIFEST_URL")" || curl_exit=$?
+    if [ "$http_code" = "404" ] && [ "$NIGHTLY" -eq 0 ]; then
+      printf 'error: No Stable release is published yet. Run with --nightly to install the latest Nightly build:\n' >&2
+      printf '  curl -fsSL https://raw.githubusercontent.com/%s/main/scripts/install.sh | sh -s -- --nightly\n' "$REPO" >&2
+      exit 1
+    fi
+    if [ "$curl_exit" -ne 0 ]; then
+      if [ -n "$http_code" ] && [ "$http_code" != "000" ]; then
+        die "Failed to fetch release manifest from $MANIFEST_URL (HTTP $http_code)"
+      fi
+      die "Failed to fetch release manifest from $MANIFEST_URL"
+    fi
+    if [ "$http_code" != "200" ]; then
+      die "Failed to fetch release manifest from $MANIFEST_URL (HTTP $http_code)"
+    fi
+    ;;
+esac
 
 VERSION="$(json_get "$MANIFEST_FILE" version)" \
   || die "Manifest missing version field"
