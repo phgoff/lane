@@ -6,10 +6,54 @@
 
 typedef void (*DLDialogCallback)(void *ctx, const uint8_t *bytes, size_t len);
 
-static void dlCollectDragSubtreeAudit(NSView *view, NSMutableArray<NSDictionary *> *out) {
+static void dlWebViewIgnoreRegisterForDraggedTypes(id self, SEL _cmd, NSArray<NSPasteboardType> *types) {
+    (void)self;
+    (void)_cmd;
+    (void)types;
+    // Lane WebViews are read-only design previews; never hijack OS file drops from NshView.
+}
+
+static IMP gDLOrigWebViewDidMoveToWindow = NULL;
+static void dlWebViewDidMoveToWindow(id self, SEL _cmd) {
+    if (gDLOrigWebViewDidMoveToWindow) {
+        ((void (*)(id, SEL))gDLOrigWebViewDidMoveToWindow)(self, _cmd);
+    }
+    if ([self isKindOfClass:NSView.class]) {
+        dlUnregisterDraggedTypesRecursive((NSView *)self);
+    }
+}
+
+static void dlInstallWebViewDragGuard(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class wkClass = WKWebView.class;
+        if (!wkClass) return;
+
+        SEL regSel = @selector(registerForDraggedTypes:);
+        Method regMethod = class_getInstanceMethod(wkClass, regSel);
+        if (regMethod) {
+            const char *types = method_getTypeEncoding(regMethod);
+            if (!class_addMethod(wkClass, regSel, (IMP)dlWebViewIgnoreRegisterForDraggedTypes, types)) {
+                method_setImplementation(regMethod, (IMP)dlWebViewIgnoreRegisterForDraggedTypes);
+            }
+        }
+
+        SEL moveSel = @selector(viewDidMoveToWindow);
+        Method moveMethod = class_getInstanceMethod(wkClass, moveSel);
+        if (moveMethod) {
+            const char *types = method_getTypeEncoding(moveMethod);
+            gDLOrigWebViewDidMoveToWindow = method_getImplementation(moveMethod);
+            if (!class_addMethod(wkClass, moveSel, (IMP)dlWebViewDidMoveToWindow, types)) {
+                gDLOrigWebViewDidMoveToWindow = method_setImplementation(moveMethod, (IMP)dlWebViewDidMoveToWindow);
+            }
+        }
+    });
+}
+
+static void dlCollectDragSubtreeAudit(NSView *view, NSView *allowedRoot, NSMutableArray<NSDictionary *> *out) {
     if (!view) return;
     NSArray<NSPasteboardType> *types = view.registeredDraggedTypes;
-    if (types.count > 0 && ![view isKindOfClass:NSTextView.class]) {
+    if (types.count > 0 && view != allowedRoot && ![view isKindOfClass:NSTextView.class] && ![view isKindOfClass:NSTextField.class]) {
         [out addObject:@{
             @"className": NSStringFromClass(view.class) ?: @"",
             @"identifier": view.accessibilityIdentifier ?: @"",
@@ -18,7 +62,7 @@ static void dlCollectDragSubtreeAudit(NSView *view, NSMutableArray<NSDictionary 
         }];
     }
     for (NSView *child in view.subviews) {
-        dlCollectDragSubtreeAudit(child, out);
+        dlCollectDragSubtreeAudit(child, allowedRoot, out);
     }
 }
 
@@ -36,19 +80,23 @@ static NSView *dlFindDeepestDragDestinationAtWindowPoint(NSView *view, NSPoint w
     return nil;
 }
 
+static NSView *dlFindVisibleViewInAppWindows(NSString *target);
+
 static NSDictionary *dlBuildCanvasDragAudit(void) {
     if (!NSApp) return @{@"viewportFound": @NO, @"rootHasFileDrop": @NO, @"hijackingViews": @[]};
-    NSView *viewport = dlFindViewInAppWindows(@"canvas-viewport", NO);
+    NSView *viewport = dlFindVisibleViewInAppWindows(@"canvas-viewport");
     BOOL rootHasFileDrop = NO;
+    NSView *fileDropRoot = nil;
     NSString *winnerClass = @"";
+    NSString *bottomWinnerClass = @"";
     NSMutableArray<NSDictionary *> *hijacking = [NSMutableArray array];
     if (viewport) {
-        dlCollectDragSubtreeAudit(viewport, hijacking);
         NSView *cursor = viewport.superview;
         while (cursor) {
             for (NSPasteboardType t in cursor.registeredDraggedTypes) {
                 if ([t isEqualToString:@"public.file-url"]) {
                     rootHasFileDrop = YES;
+                    fileDropRoot = cursor;
                     break;
                 }
             }
@@ -56,16 +104,23 @@ static NSDictionary *dlBuildCanvasDragAudit(void) {
             cursor = cursor.superview;
         }
         if (viewport.window.contentView) {
+            dlCollectDragSubtreeAudit(viewport.window.contentView, fileDropRoot, hijacking);
             NSRect b = viewport.bounds;
             NSPoint centerInWin = [viewport convertPoint:NSMakePoint(NSMidX(b), NSMidY(b)) toView:nil];
             NSView *winner = dlFindDeepestDragDestinationAtWindowPoint(viewport.window.contentView, centerInWin);
             if (winner) winnerClass = NSStringFromClass(winner.class) ?: @"";
+            NSPoint bottomLeftInWin = [viewport convertPoint:NSMakePoint(b.origin.x + MIN(48.0, b.size.width * 0.25), NSMaxY(b) - MIN(48.0, b.size.height * 0.25)) toView:nil];
+            NSView *bottomWinner = dlFindDeepestDragDestinationAtWindowPoint(viewport.window.contentView, bottomLeftInWin);
+            if (bottomWinner) bottomWinnerClass = NSStringFromClass(bottomWinner.class) ?: @"";
+        } else {
+            dlCollectDragSubtreeAudit(viewport, fileDropRoot, hijacking);
         }
     }
     return @{
         @"viewportFound": @(viewport != nil),
         @"rootHasFileDrop": @(rootHasFileDrop),
         @"winnerClass": winnerClass,
+        @"bottomWinnerClass": bottomWinnerClass,
         @"hijackingViews": hijacking,
     };
 }
@@ -81,9 +136,13 @@ static void dlMaybeWriteDragAudit(void) {
 
 static void dlRunCanvasWebViewDragCleanup(void) {
     if (!NSApp) return;
-    NSView *viewport = dlFindViewInAppWindows(@"canvas-viewport", NO);
-    if (viewport) {
-        dlUnregisterCanvasWebViewDrags(viewport);
+    dlInstallWebViewDragGuard();
+    Class offscreenCls = NSClassFromString(@"DLOffscreenWindow");
+    for (NSWindow *w in NSApp.windows) {
+        if ((offscreenCls && [w isKindOfClass:offscreenCls]) || w.alphaValue <= 0.01) continue;
+        if (w.contentView) {
+            dlUnregisterCanvasWebViewDrags(w.contentView);
+        }
     }
     dlMaybeWriteDragAudit();
 }
@@ -185,7 +244,9 @@ void dl_pick_open_files(
 }
 
 static char kDLComposerAccentKey;
+static char kDLComposerBaseKey;
 static NSMapTable<NSTextStorage *, NSTextView *> *gDLComposerStorageMap = nil;
+static BOOL gDLApplyingComposerColors = NO;
 
 static NSView *dlFindVisibleViewByIdentifier(NSView *root, NSString *target) {
     if (!root || root.isHidden) return nil;
@@ -217,13 +278,13 @@ static NSTextView *dlFindFirstTextView(NSView *root) {
     return nil;
 }
 
-static NSColor *dlColorFromHexString(NSString *hex) {
-    if (hex.length < 6) return NSColor.controlAccentColor;
+static NSColor *dlColorFromHexString(NSString *hex, NSColor *fallback) {
+    if (hex.length < 6) return fallback;
     NSString *clean = [hex hasPrefix:@"#"] ? [hex substringFromIndex:1] : hex;
-    if (clean.length < 6) return NSColor.controlAccentColor;
+    if (clean.length < 6) return fallback;
     unsigned int rgb = 0;
     if (![[NSScanner scannerWithString:[clean substringToIndex:6]] scanHexInt:&rgb]) {
-        return NSColor.controlAccentColor;
+        return fallback;
     }
     return [NSColor colorWithSRGBRed:((rgb >> 16) & 0xFF) / 255.0
                                green:((rgb >> 8) & 0xFF) / 255.0
@@ -243,87 +304,73 @@ static NSRegularExpression *dlComposerSkillTokenRegex(void) {
     return re;
 }
 
-static void dlApplyComposerSkillHighlight(NSTextView *textView, NSColor *accent) {
-    if (!textView || !accent) return;
-    NSString *text = textView.string ?: @"";
-    NSArray<NSTextCheckingResult *> *matches = text.length > 0
-        ? [dlComposerSkillTokenRegex() matchesInString:text options:0 range:NSMakeRange(0, text.length)]
-        : @[];
-
-    if (@available(macOS 12.0, *)) {
-        NSTextLayoutManager *tlm = textView.textLayoutManager;
-        NSTextContentStorage *tcs = [textView.textContentStorage isKindOfClass:NSTextContentStorage.class]
-            ? (NSTextContentStorage *)textView.textContentStorage
-            : nil;
-        if (tlm && tcs && tcs.documentRange) {
-            [tlm removeRenderingAttribute:NSForegroundColorAttributeName forTextRange:tcs.documentRange];
-            id<NSTextLocation> docStart = tcs.documentRange.location;
-            NSUInteger storageLen = tcs.attributedString.length;
-            for (NSTextCheckingResult *m in matches) {
-                NSRange r = [m rangeAtIndex:1];
-                if (r.location == NSNotFound || r.length == 0 || NSMaxRange(r) > storageLen) continue;
-                id<NSTextLocation> startLoc = [tcs locationFromLocation:docStart withOffset:(NSInteger)r.location];
-                id<NSTextLocation> endLoc = startLoc ? [tcs locationFromLocation:startLoc withOffset:(NSInteger)r.length] : nil;
-                NSTextRange *tr = (startLoc && endLoc) ? [[NSTextRange alloc] initWithLocation:startLoc endLocation:endLoc] : nil;
-                if (tr) {
-                    [tlm addRenderingAttribute:NSForegroundColorAttributeName value:accent forTextRange:tr];
-                }
-            }
-            if (tlm.textViewportLayoutController) {
-                [tlm.textViewportLayoutController layoutViewport];
-            }
-            [textView setNeedsDisplay:YES];
-            return;
-        }
-    }
-
-    NSLayoutManager *lm = textView.layoutManager;
-    if (lm) {
-        if (text.length > 0) {
-            [lm removeTemporaryAttribute:NSForegroundColorAttributeName forCharacterRange:NSMakeRange(0, text.length)];
-        }
-        for (NSTextCheckingResult *m in matches) {
-            NSRange r = [m rangeAtIndex:1];
-            if (r.location == NSNotFound || r.length == 0) continue;
-            [lm addTemporaryAttributes:@{ NSForegroundColorAttributeName: accent } forCharacterRange:r];
-        }
-        [textView setNeedsDisplay:YES];
-    }
+static void dlSyncComposerTypingColor(NSTextView *textView, NSColor *base) {
+    if (!textView || !base) return;
+    NSDictionary<NSAttributedStringKey, id> *typing = textView.typingAttributes;
+    NSColor *current = [typing[NSForegroundColorAttributeName] isKindOfClass:NSColor.class]
+        ? (NSColor *)typing[NSForegroundColorAttributeName]
+        : nil;
+    if (current && [current isEqual:base]) return;
+    NSMutableDictionary<NSAttributedStringKey, id> *next = typing ? [typing mutableCopy] : [NSMutableDictionary dictionary];
+    next[NSForegroundColorAttributeName] = base;
+    textView.typingAttributes = next;
 }
 
-static void dlScheduleComposerHighlight(NSTextView *tv) {
-    if (!tv) return;
-    __weak NSTextView *weakTv = tv;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        NSTextView *liveTv = weakTv;
-        if (!liveTv) return;
-        NSColor *latest = objc_getAssociatedObject(liveTv, &kDLComposerAccentKey);
-        if (latest) dlApplyComposerSkillHighlight(liveTv, latest);
-    });
+static void dlApplyComposerSkillHighlight(NSTextView *textView, NSColor *accent, NSColor *base, BOOL insideProcessEditing) {
+    if (!textView || !accent || gDLApplyingComposerColors) return;
+    NSTextStorage *storage = textView.textStorage;
+    if (!storage) return;
+    NSColor *resolvedBase = base ?: NSColor.labelColor;
+    NSUInteger len = storage.length;
+    NSString *text = storage.string ?: @"";
+    NSArray<NSTextCheckingResult *> *matches = len > 0
+        ? [dlComposerSkillTokenRegex() matchesInString:text options:0 range:NSMakeRange(0, len)]
+        : @[];
+
+    gDLApplyingComposerColors = YES;
+    if (len > 0) {
+        if (!insideProcessEditing) {
+            [storage beginEditing];
+        }
+        [storage addAttribute:NSForegroundColorAttributeName value:resolvedBase range:NSMakeRange(0, len)];
+        for (NSTextCheckingResult *m in matches) {
+            NSRange r = [m rangeAtIndex:1];
+            if (r.location == NSNotFound || r.length == 0 || NSMaxRange(r) > len) continue;
+            [storage addAttribute:NSForegroundColorAttributeName value:accent range:r];
+        }
+        if (!insideProcessEditing) {
+            [storage endEditing];
+        }
+    }
+    dlSyncComposerTypingColor(textView, resolvedBase);
+    gDLApplyingComposerColors = NO;
 }
 
 @interface DLComposerHighlightObserver : NSObject
 @end
 
 @implementation DLComposerHighlightObserver
+- (void)handleTextStorageWillProcessEditing:(NSNotification *)note {
+    if (gDLApplyingComposerColors) return;
+    NSTextStorage *storage = [note.object isKindOfClass:NSTextStorage.class] ? (NSTextStorage *)note.object : nil;
+    if (!storage || !gDLComposerStorageMap) return;
+    if ((storage.editedMask & (NSTextStorageEditedCharacters | NSTextStorageEditedAttributes)) == 0) return;
+    NSTextView *tv = [gDLComposerStorageMap objectForKey:storage];
+    if (!tv) return;
+    NSColor *accent = objc_getAssociatedObject(tv, &kDLComposerAccentKey);
+    NSColor *base = objc_getAssociatedObject(tv, &kDLComposerBaseKey);
+    if (accent) {
+        dlApplyComposerSkillHighlight(tv, accent, base, YES);
+    }
+}
+
 - (void)handleTextDidChange:(NSNotification *)note {
     NSTextView *tv = [note.object isKindOfClass:NSTextView.class] ? (NSTextView *)note.object : nil;
     if (!tv) return;
     NSColor *accent = objc_getAssociatedObject(tv, &kDLComposerAccentKey);
+    NSColor *base = objc_getAssociatedObject(tv, &kDLComposerBaseKey);
     if (accent) {
-        dlApplyComposerSkillHighlight(tv, accent);
-        dlScheduleComposerHighlight(tv);
-    }
-}
-
-- (void)handleTextStorageDidProcessEditing:(NSNotification *)note {
-    NSTextStorage *storage = [note.object isKindOfClass:NSTextStorage.class] ? (NSTextStorage *)note.object : nil;
-    if (!storage || !gDLComposerStorageMap) return;
-    NSTextView *tv = [gDLComposerStorageMap objectForKey:storage];
-    if (!tv) return;
-    NSColor *accent = objc_getAssociatedObject(tv, &kDLComposerAccentKey);
-    if (accent) {
-        dlScheduleComposerHighlight(tv);
+        dlSyncComposerTypingColor(tv, base ?: NSColor.labelColor);
     }
 }
 @end
@@ -335,43 +382,50 @@ static void dlEnsureComposerHighlightObserver(void) {
         gDLComposerStorageMap = [NSMapTable weakToWeakObjectsMapTable];
         observer = [[DLComposerHighlightObserver alloc] init];
         [NSNotificationCenter.defaultCenter addObserver:observer
+                                               selector:@selector(handleTextStorageWillProcessEditing:)
+                                                   name:NSTextStorageWillProcessEditingNotification
+                                                 object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:observer
                                                selector:@selector(handleTextDidChange:)
                                                    name:NSTextDidChangeNotification
                                                  object:nil];
-        [NSNotificationCenter.defaultCenter addObserver:observer
-                                               selector:@selector(handleTextStorageDidProcessEditing:)
-                                                   name:NSTextStorageDidProcessEditingNotification
-                                                 object:nil];
     });
+}
+
+static BOOL dlAttachAndStyleComposer(NSString *viewId, NSColor *accent, NSColor *base) {
+    if (!NSApp) return NO;
+    dlEnsureComposerHighlightObserver();
+    NSView *host = dlFindVisibleViewInAppWindows(viewId);
+    NSTextView *tv = dlFindFirstTextView(host);
+    if (!tv) return NO;
+    NSColor *resolvedBase = base ?: objc_getAssociatedObject(tv, &kDLComposerBaseKey) ?: tv.textColor ?: NSColor.labelColor;
+    objc_setAssociatedObject(tv, &kDLComposerAccentKey, accent, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(tv, &kDLComposerBaseKey, resolvedBase, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (tv.textStorage && gDLComposerStorageMap) {
+        [gDLComposerStorageMap setObject:tv forKey:tv.textStorage];
+    }
+    dlApplyComposerSkillHighlight(tv, accent, resolvedBase, NO);
+    return YES;
 }
 
 void dl_style_composer_tokens(const char *view_id_utf8, const char *accent_hex_utf8) {
     NSString *viewId = (view_id_utf8 && view_id_utf8[0])
         ? [NSString stringWithUTF8String:view_id_utf8]
         : @"chat-composer-input";
-    NSString *hex = (accent_hex_utf8 && accent_hex_utf8[0])
+    NSString *rawSpec = (accent_hex_utf8 && accent_hex_utf8[0])
         ? [NSString stringWithUTF8String:accent_hex_utf8]
         : @"#2463eb";
+    NSArray<NSString *> *parts = [rawSpec componentsSeparatedByString:@"|"];
+    NSString *accentHex = parts.count > 0 ? parts[0] : @"#2463eb";
+    NSString *baseHex = parts.count > 1 ? parts[1] : @"";
     void (^apply)(void) = ^{
-        if (!NSApp) return;
-        dlEnsureComposerHighlightObserver();
-        NSView *host = dlFindVisibleViewInAppWindows(viewId);
-        NSTextView *tv = dlFindFirstTextView(host);
-        if (!tv) return;
-        NSColor *accent = dlColorFromHexString(hex);
-        objc_setAssociatedObject(tv, &kDLComposerAccentKey, accent, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        if (tv.textStorage && gDLComposerStorageMap) {
-            [gDLComposerStorageMap setObject:tv forKey:tv.textStorage];
+        NSColor *accent = dlColorFromHexString(accentHex, NSColor.controlAccentColor);
+        NSColor *base = baseHex.length >= 6 ? dlColorFromHexString(baseHex, NSColor.labelColor) : nil;
+        if (!dlAttachAndStyleComposer(viewId, accent, base)) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                dlAttachAndStyleComposer(viewId, accent, base);
+            });
         }
-        dlApplyComposerSkillHighlight(tv, accent);
-        dlScheduleComposerHighlight(tv);
-        __weak NSTextView *weakTv = tv;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(30 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-            NSTextView *liveTv = weakTv;
-            if (!liveTv) return;
-            NSColor *latest = objc_getAssociatedObject(liveTv, &kDLComposerAccentKey);
-            if (latest) dlApplyComposerSkillHighlight(liveTv, latest);
-        });
     };
     if (NSThread.isMainThread) apply();
     else dispatch_async(dispatch_get_main_queue(), apply);

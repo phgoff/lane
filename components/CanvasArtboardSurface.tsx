@@ -184,9 +184,6 @@ export function CanvasFrameArtboard(props: {
   suppressLiveWebViews?: () => boolean; onWebViewRuntimeUnavailable?: () => void;
   currentTool: () => string; activePageId: () => string; activeFrameId: () => string | null;
   isTurnBusy: () => boolean; isSelected: () => boolean; isWorking: () => boolean;
-  allowSingleCursor?: () => boolean;
-  activeAgentLabel: () => string; activeAgentHarness?: () => string;
-  agentActivity: () => { phase?: AgentCanvasPhase; action?: string } | null;
   framesById: () => Map<string, DesignFrame>; comments: () => ReadonlyArray<NumberedComment>;
   webViewRefs: Record<string, WebViewRef | undefined>; liveElementDeletes: Map<string, (selector: string) => void>;
   frameWebViewConfig: () => { allowScroll: boolean; pick: boolean; theme: string };
@@ -232,7 +229,6 @@ export function CanvasFrameArtboard(props: {
     <View
       style={{
         position: "absolute", left: props.camera.docToWorldX(props.frame.x), top: props.camera.docToWorldY(props.frame.y),
-        zIndex: props.isWorking() ? 30 : undefined,
         ...(isUnpresentedCopy(props.frame) ? { width: 0, height: 0, overflow: "hidden" } : {}),
         transform: dragged() ? [{ translateX: props.pointer.dragDxAnim }, { translateY: props.pointer.dragDyAnim }] : undefined,
       }}
@@ -398,27 +394,6 @@ export function CanvasFrameArtboard(props: {
         </View>
       </DeviceChromeShell>
 
-      <If when={shouldRenderAgentCursor(props.slug, props.frame.id, props.isWorking(), props.allowSingleCursor?.())}>
-        {() => {
-          const p = () => squadPlayerForFrame(props.slug, props.frame.id);
-          return (
-            <AgentCanvasCursor
-              active={props.isWorking()} width={props.frame.width + offsets().padLeft + offsets().padRight}
-              height={props.frame.height + offsets().padTop + offsets().padBottom} offsetX={offsets().padLeft} offsetY={offsets().padTop}
-              frameId={props.frame.id}
-              layers={layersForFrame(props.slug, props.frame.id)}
-              agentKey={p()?.id ?? "primary-agent"}
-              label={p()?.label ?? props.activeAgentLabel()}
-              harness={p()?.harness ?? props.activeAgentHarness?.()}
-              color={p()?.color}
-              phase={p()?.phase ?? props.agentActivity()?.phase} action={p()?.action ?? props.agentActivity()?.action}
-              targets={visibleCursorTargetsForFrame(props.slug, props.frame.id, props.isWorking())} invZoomAnim={props.camera.invZoomAnim}
-              borderRadius={isDeviceChromeEnabled() ? offsets().outerRadius : (props.frame.borderRadius ?? 2)}
-            />
-          );
-        }}
-      </If>
-
       <If when={props.isSelected() && !props.isWorking()}>
         <View
           testID={`frame-selection-ring-${props.frame.id}`}
@@ -436,6 +411,77 @@ export function CanvasFrameArtboard(props: {
           </If>
         </View>
       </If>
+    </View>
+  );
+}
+
+export function CanvasAgentCursorLayer(props: {
+  slug: string;
+  frames: () => ReadonlyArray<DesignFrame>;
+  camera: WorkspaceCamera;
+  pointer: CanvasPointerController;
+  workingFrameIdSet: () => ReadonlySet<string>;
+  activeSingleCursorFrameId: () => string | null;
+  activeAgentLabel: () => string;
+  activeAgentHarness?: () => string;
+  agentActivity: () => { phase?: AgentCanvasPhase; action?: string } | null;
+}) {
+  return (
+    <View
+      testID="canvas-agent-cursor-layer"
+      class="absolute inset-0 pointer-events-none"
+      style={{ zIndex: 45, pointerEvents: "none" }}
+    >
+      <Each of={props.frames()} key={(f) => f.id}>
+        {(frame) => {
+          const isWorking = () => props.workingFrameIdSet().has(frame().id);
+          const allowSingle = () => props.activeSingleCursorFrameId() === frame().id;
+          const dragged = () => props.pointer.draggedFrameIdSet().has(frame().id);
+          return (
+            <If when={shouldRenderAgentCursor(props.slug, frame().id, isWorking(), allowSingle())}>
+              {() => {
+                const offsets = () => chromeOffsets(frame(), isDeviceChromeEnabled());
+                const p = () => squadPlayerForFrame(props.slug, frame().id);
+                return (
+                  <View
+                    testID={`frame-agent-cursor-${frame().id}`}
+                    class="absolute pointer-events-none"
+                    style={{
+                      left: props.camera.docToWorldX(frame().x),
+                      top: props.camera.docToWorldY(frame().y),
+                      width: frame().width + offsets().padLeft + offsets().padRight,
+                      height: frame().height + offsets().padTop + offsets().padBottom,
+                      pointerEvents: "none",
+                      transform: dragged()
+                        ? [{ translateX: props.pointer.dragDxAnim }, { translateY: props.pointer.dragDyAnim }]
+                        : undefined,
+                    }}
+                  >
+                    <AgentCanvasCursor
+                      active={isWorking()}
+                      width={frame().width + offsets().padLeft + offsets().padRight}
+                      height={frame().height + offsets().padTop + offsets().padBottom}
+                      offsetX={offsets().padLeft}
+                      offsetY={offsets().padTop}
+                      frameId={frame().id}
+                      layers={layersForFrame(props.slug, frame().id)}
+                      agentKey={p()?.id ?? "primary-agent"}
+                      label={p()?.label ?? props.activeAgentLabel()}
+                      harness={p()?.harness ?? props.activeAgentHarness?.()}
+                      color={p()?.color}
+                      phase={p()?.phase ?? props.agentActivity()?.phase}
+                      action={p()?.action ?? props.agentActivity()?.action}
+                      targets={visibleCursorTargetsForFrame(props.slug, frame().id, isWorking())}
+                      invZoomAnim={props.camera.invZoomAnim}
+                      borderRadius={isDeviceChromeEnabled() ? offsets().outerRadius : (frame().borderRadius ?? 2)}
+                    />
+                  </View>
+                );
+              }}
+            </If>
+          );
+        }}
+      </Each>
     </View>
   );
 }

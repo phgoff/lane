@@ -76,6 +76,7 @@ test("working indicator appears above active frame while running and chat histor
   await runningApp.press("role:button[Send]");
   await runningApp.waitFor("id:frame-working-indicator");
   expect(runningApp.shows("role:button[Stop turn]")).toBe(true);
+  expect(runningApp.shows("id:canvas-agent-cursor-layer")).toBe(true);
   expect(runningApp.shows("id:agent-canvas-cursor")).toBe(true);
   expect(runningApp.shows("id:agent-canvas-cursor-1")).toBe(false);
   expect(runningApp.shows("id:agent-canvas-cursor-icon")).toBe(true);

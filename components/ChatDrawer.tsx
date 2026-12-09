@@ -10,7 +10,7 @@ import type { PermissionDecision } from "../bridge/acp";
 import { nativeCommandKeyHeld, nativePickOpenFiles, nativeStyleComposerTokens } from "../bridge/core";
 import {
   activeAcpHarness, activeAcpTurnStatus, activeAgentModel, activeChatSession, activeChatSessionId, activeFrameId,
-  activePageId, activeReasoningEffort, activeSquadPlayers, agentHarnessLabel, attachFrameReference, cancelActiveTurn, canSteerActiveChat, canUndo,
+  activePageId, activeReasoningEffort, activeSquadPlayers, agentHarnessLabel, attachFrameReference, buildContinuePrompt, cancelActiveTurn, canSteerActiveChat, canUndo,
   canvasSelectionRevision, cardThumbnailUrl, chatForProject, clearDismissedChatContext, compactChatSession,
   compactionBlockedReason, configuredSquadSlots, consumeComposerInsert, continueInNewChatSession, createNewChatSession,
   currentFollowUpMode, currentPickedElement, customHarnessBadge, dismissChatContextTarget, dismissChatContextTargets,
@@ -20,13 +20,13 @@ import {
   pendingQuestionForProject, pickedElements, prepareChatSubmissionWithSkills, prependSelectionContexts,
   prewarmHarnessCatalogs, projectBySlug, queuedChatMessages, referencesForProject,
   removeQueuedChatMessage, replaceComposerSkillTrigger, resolveSelectionContext, respondAcpPermission, respondAcpQuestion, runningTurnDurationMs,
-  selectedFrameIds, sessionContextSnapshot, setAutoCompactEnabled, showToast, skillsForProject,
+  selectedFrameIds, sessionContextSnapshot, setAutoCompactEnabled, shouldOfferContinueForMessage, showToast, skillsForProject,
   submitAcpChatMessage, toggleFrameInSelection, toggleTurnUndo, topRedoTurnId, topUndoTurnId,
   type ContextMeterLevel, type SelectionContextChip, type SessionContextSnapshot,
 } from "../store";
 import type { AgentActivityStep, ChatMessage, McpSearchCard, SkillSummary } from "../types";
 import {
-  formatShortcut, HarnessIcon, type IconTone, isDesktopOs, isMacOs, isPrimaryModifier, isWindowsOs,
+  formatShortcut, type IconTone, isDesktopOs, isMacOs, isPrimaryModifier, isWindowsOs,
   type ModifierFlagsLike, toolTooltip, UiButton, UiCard, UiDivider, UiIcon, UiIconButton, UiPopover,
 } from "../ui";
 import { assertNever, formatSelectorLabel } from "../ui/activity-classifier";
@@ -255,7 +255,12 @@ function ChatSquadRoster(props: { slug: string }) {
             <View class="flex-row items-center gap-2 min-w-0">
               <View class="size-2 shrink-0 rounded-full" style={{ backgroundColor: player().color }} />
               <View class="shrink-0">
-                <HarnessIcon harness={harnessIconId(player().harness)} size={12} />
+                <HarnessBadgeIcon
+                  harness={harnessIconId(player().harness)}
+                  badge={customHarnessBadge(player().harness)}
+                  compact
+                  badgeTestID={`squad-player-badge-${player().slotIndex}`}
+                />
               </View>
               <View class="shrink-0 flex-row items-center gap-1">
                 <Text class={`shrink-0 text-foreground ${chatCaption} font-[${token("weight-emphasis")}]`}>{player().label}</Text>
@@ -732,7 +737,9 @@ function ChatComposerToolbar(props: {
 
 function ChatMessageRow(props: {
   slug: string; msg: ChatMessage; classes: ReturnType<typeof chatMessageClasses>; busy: boolean;
+  isLatestAssistant: boolean;
   onAttachPrompt: (card: McpSearchCard) => void; onAttachFrame: (card: McpSearchCard) => void; onPreviewCard: (card: McpSearchCard) => void;
+  onContinue: () => void;
 }) {
   const isUser = () => props.msg.role === "user";
   const isSystem = () => props.msg.role === "system";
@@ -741,6 +748,7 @@ function ChatMessageRow(props: {
   const activity = computed(() => props.msg.activity ?? EMPTY_ACTIVITY);
   const changes = () => props.msg.changes ?? [];
   const isTurnRunning = () => props.msg.turnStatus === "running";
+  const showContinue = () => !props.busy && shouldOfferContinueForMessage(props.msg, props.isLatestAssistant);
   const hovered = signal(false);
   const pillsExpanded = signal(false);
   const userParsed = computed(() => (isUser() ? parseUserMessagePills(props.msg.content, props.slug) : { pills: [], text: props.msg.content }));
@@ -854,16 +862,27 @@ function ChatMessageRow(props: {
             <View class="gap-1">
               <If
                 when={isTurnRunning()}
-                else={
-                  <>
-                    <TextView markdown={props.msg.content} selectable links="open" classes={props.classes.assistant} />
-                    <View class="flex-row items-center gap-1">
-                      <UiIconButton icon="Copy" size={11.5} accessibilityLabel="Copy reply" tooltip="Copy reply" onPress={() => copyText(props.msg.content)} class="size-5" />
-                    </View>
-                  </>
-                }
+                else={<TextView markdown={props.msg.content} selectable links="open" classes={props.classes.assistant} />}
               >
                 <Text class={`flex-1 ${chatControl} text-foreground`}>{props.msg.content}</Text>
+              </If>
+            </View>
+          </If>
+          <If when={!isTurnRunning() && (Boolean(props.msg.content.trim()) || showContinue())}>
+            <View class="flex-row items-center gap-1.5">
+              <If when={Boolean(props.msg.content.trim())}>
+                <UiIconButton icon="Copy" size={11.5} accessibilityLabel="Copy reply" tooltip="Copy reply" onPress={() => copyText(props.msg.content)} class="size-5" />
+              </If>
+              <If when={showContinue()}>
+                <Button
+                  testID="chat-continue-turn"
+                  accessibilityLabel="Continue turn"
+                  onPress={props.onContinue}
+                  class="h-6 px-2 flex-row items-center gap-1 rounded-md border border-hairline bg-card hover:bg-muted"
+                >
+                  <UiIcon name="Play" size={10} tone="icon" />
+                  <Text class={`text-foreground ${chatCaption} font-[${token("weight-emphasis")}]`}>Continue</Text>
+                </Button>
               </If>
             </View>
           </If>
@@ -968,6 +987,7 @@ export function ChatDrawer(props: {
       nextDraft = draft && !/\s$/.test(draft) ? `${draft} $${skill.name} ` : `${draft}$${skill.name} `;
     }
     dismissedAutocompleteDraft.set(null);
+    nativeStyleComposerTokens(composerInputId(), `${token("accent")}|${token("foreground")}`);
     chatDraft.set(nextDraft);
     focusComposerAt(nextDraft);
   };
@@ -982,6 +1002,7 @@ export function ChatDrawer(props: {
       nextDraft = draft && !/\s$/.test(draft) ? `${draft} ${item.token} ` : `${draft}${item.token} `;
     }
     dismissedAutocompleteDraft.set(null);
+    nativeStyleComposerTokens(composerInputId(), `${token("accent")}|${token("foreground")}`);
     chatDraft.set(nextDraft);
     focusComposerAt(nextDraft);
   };
@@ -1018,7 +1039,7 @@ export function ChatDrawer(props: {
     void chatDraft();
     void composerHeight();
     void colorScheme();
-    nativeStyleComposerTokens(viewId, token("accent"));
+    nativeStyleComposerTokens(viewId, `${token("accent")}|${token("foreground")}`);
   });
 
   const autocompleteOpen = computed(() => activeAutocomplete() !== null);
@@ -1180,6 +1201,17 @@ export function ChatDrawer(props: {
     for (let i = list.length - 1; i >= 0; i--) if (list[i]?.role === "user") return list[i]?.id ?? null;
     return null;
   });
+  const lastAssistantMessageId = computed(() => {
+    const list = messages();
+    for (let i = list.length - 1; i >= 0; i--) if (list[i]?.role === "assistant") return list[i]?.id ?? null;
+    return null;
+  });
+  const handleContinueTurn = (assistantMsgId: string) => {
+    if (isBusy()) return;
+    const prompt = buildContinuePrompt(messages(), assistantMsgId);
+    if (!submitAcpChatMessage(props.slug, { prompt, text: prompt, displayText: prompt })) return;
+    historyOpen.set(false);
+  };
 
   let previousSession = sessionId();
   let previousUserMessage = lastUserMessageId();
@@ -1238,7 +1270,9 @@ export function ChatDrawer(props: {
                     {(msg) => (
                       <ChatMessageRow
                         slug={props.slug} msg={msg()} classes={messageClasses()} busy={isBusy()}
+                        isLatestAssistant={msg().id === lastAssistantMessageId()}
                         onAttachPrompt={handleAttachPrompt} onAttachFrame={handleAttachFrame} onPreviewCard={handlePreviewCard}
+                        onContinue={() => handleContinueTurn(msg().id)}
                       />
                     )}
                   </List>
@@ -1296,7 +1330,7 @@ export function ChatDrawer(props: {
                       onSubmit={() => { if (!acceptAutocomplete()) submitChat(); }}
                       onFocus={() => {
                         composerFocused.set(true);
-                        nativeStyleComposerTokens(composerInputId(), token("accent"));
+                        nativeStyleComposerTokens(composerInputId(), `${token("accent")}|${token("foreground")}`);
                         unbindQueue ??= keymap.bind("mod+enter", () => submitChat("queue"), { when: "always", overFocused: true });
                       }}
                       onBlur={clearQueueShortcut}

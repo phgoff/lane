@@ -56,21 +56,6 @@ my-project/
 └── assets/                # Generated and cropped visual assets
 ```
 
-## Keyboard Shortcuts
-
-| Action | macOS | Windows / Linux |
-| --- | --- | --- |
-| Command Palette | `⌘K` | `Ctrl+K` |
-| Race Board | `⌘R` | `Ctrl+R` |
-| Toggle Agent Chat | `⌘J` / `⌘\` | `Ctrl+J` / `Ctrl+\` |
-| Toggle Inspector | `⇧⌘I` | `Ctrl+Shift+I` |
-| Properties / Theme Tab | `⌘1` / `⌘2` | `Ctrl+1` / `Ctrl+2` |
-| Fit Canvas / Reset Zoom | `⇧1` / `⌘0` | `Shift+1` / `Ctrl+0` |
-| Tools (Select / Hand / Comment / Play) | `V` / `H` / `C` / `P` | `V` / `H` / `C` / `P` |
-| Undo / Redo | `⌘Z` / `⇧⌘Z` | `Ctrl+Z` / `Ctrl+Shift+Z` |
-| Light / Dark Mode | `⇧⌘D` | `Ctrl+Shift+D` |
-| Settings | `⌘,` | `Ctrl+,` |
-
 ## MCP
 
 Connect external MCP servers (`stdio` or `http`) in **Settings → MCP**. External coding agents can connect to Lane's built-in loopback MCP server (`list_projects`, `get_context`, `apply_changes`, `get_design_spec`, `get_design_tokens`, `get_design_screenshot`, `generate_asset`, and more).

@@ -268,6 +268,9 @@ jobs:
     if: needs.changes.outputs.run_macos == 'true'
     runs-on: macos-latest
     timeout-minutes: 25
+    env:
+      CARGO_PROFILE_RUNNER_LTO: "off"
+      CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -320,6 +323,9 @@ jobs:
     if: needs.changes.outputs.run_linux_package == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      CARGO_PROFILE_RUNNER_LTO: "off"
+      CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -372,6 +378,9 @@ jobs:
     if: needs.changes.outputs.run_windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      CARGO_PROFILE_RUNNER_LTO: "off"
+      CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v7
         with:

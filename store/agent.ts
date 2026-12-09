@@ -68,13 +68,15 @@ interface ChatAgentSelection { agent: ChatAgent; model: string | null; effort: s
 interface PendingChatMessage { id: number; chatId: string; prompt: string; text: string; displayText?: string; selection: ChatAgentSelection; }
 interface ResolvedSquadSlot { harness: AcpHarness; label: string; model: string; effort: string; color: string; }
 
+interface PendingSquadPlan { prompt: string; existingFrameIds?: ReadonlySet<string>; }
+
 interface RunningTurn extends ChatTarget {
   turnId: string; assistantMsgId: string; agent: ChatAgent; steering: Map<number, PendingChatMessage>;
   startedAtMs: number; lastEventSeq: number; thoughtSegment: number; thoughtRawByStep: Map<string, string>;
   timer: ReturnType<typeof setTimeout>; elapsedTimer: ReturnType<typeof setInterval>;
   observedStatus: AcpTurnStatus; readingBatch: boolean; pendingText: string;
   textFlushTimer: ReturnType<typeof setTimeout> | undefined; lastLiveSyncAt: number;
-  knownFrameIds: Set<string>; pendingSquadPrompt?: string; nativelyCompacted?: boolean;
+  knownFrameIds: Set<string>; pendingSquadPlan?: PendingSquadPlan; nativelyCompacted?: boolean;
 }
 
 interface RunningSquadWorker {
@@ -1753,14 +1755,77 @@ function finishActivityStep(step: AgentActivityStep): AgentActivityStep {
   };
 }
 
+const UPSTREAM_ERROR_NOTICE_RE = /^(?:⚠|⚠️|Error:)\s/u;
+
+export function isErrorOnlyAssistantText(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || !UPSTREAM_ERROR_NOTICE_RE.test(trimmed)) return false;
+  const lines = trimmed.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  return lines.length <= 3;
+}
+
+export function shouldOfferContinueForMessage(msg: ChatMessage, isLatestAssistant: boolean): boolean {
+  if (!isLatestAssistant || msg.role !== "assistant" || msg.turnStatus === "running") return false;
+  if (msg.turnStatus === "failed" || msg.turnStatus === "cancelled") return true;
+  return isErrorOnlyAssistantText(msg.content);
+}
+
+function extractLeadingContextTokens(content: string): string {
+  const tokens: string[] = [];
+  let rest = content.trim();
+  while (rest.length > 0) {
+    const elem = /^(@element:[^\s]+(?:\s*>\s*[^\s]+)*)(?:\s+([\s\S]*))?$/.exec(rest);
+    if (elem?.[1]) {
+      tokens.push(elem[1].trim());
+      rest = (elem[2] ?? "").trimStart();
+      continue;
+    }
+    const frameOrRef = /^(@(?:frame|ref):[^\s]+)(?:\s+([\s\S]*))?$/.exec(rest);
+    if (frameOrRef?.[1]) {
+      tokens.push(frameOrRef[1].trim());
+      rest = (frameOrRef[2] ?? "").trimStart();
+      continue;
+    }
+    break;
+  }
+  return tokens.join(" ");
+}
+
+export function buildContinuePrompt(messages: readonly ChatMessage[], assistantMsgId: string): string {
+  const idx = messages.findIndex((m) => m.id === assistantMsgId);
+  if (idx <= 0) return "continue";
+  for (let i = idx - 1; i >= 0; i--) {
+    const prev = messages[i];
+    if (prev?.role !== "user") continue;
+    const prefix = extractLeadingContextTokens(prev.content);
+    return prefix ? `${prefix} continue` : "continue";
+  }
+  return "continue";
+}
+
+const CREATE_SCREEN_VERB_RE = /\b(?:create|add|generate|build|design|make|scaffold|spin\s+up)\b/i;
+const CREATE_SCREEN_NEW_TARGET_RE =
+  /\b(?:\d+|one|two|three|four|five|six|seven|eight|a\s+few|several|some|more|new|additional|extra|another)\b(?:\s+[A-Za-z0-9_-]+){0,3}\s+(?:screens?|frames?|pages?|views?|artboards?|variants?)\b/i;
+const CREATE_SCREEN_SHORT_RE =
+  /\b(?:create|add|generate|build|design|scaffold|spin\s+up)\s+(?:a\s+)?(?:new\s+)?(?:[A-Za-z0-9_-]+\s+){0,2}(?:screen|frame|page|view|artboard)\b/i;
+
+export function isCreateNewScreensPrompt(prompt: string, mentionedFrameIds: readonly string[]): boolean {
+  if (mentionedFrameIds.length > 0) return false;
+  const cleaned = prompt.replace(/(?:^|\s)(?:\$|\/skill:)[A-Za-z][A-Za-z0-9._-]*/g, " ").trim();
+  if (!cleaned) return false;
+  if (CREATE_SCREEN_VERB_RE.test(cleaned) && CREATE_SCREEN_NEW_TARGET_RE.test(cleaned)) return true;
+  return CREATE_SCREEN_SHORT_RE.test(cleaned);
+}
+
 function finishAssistantMessage(
   message: ChatMessage,
   turnStatus: "done" | "cancelled" | "failed",
   elapsed: number,
 ): ChatMessage {
+  const resolvedStatus = turnStatus === "done" && isErrorOnlyAssistantText(message.content) ? "failed" : turnStatus;
   return {
     ...message,
-    turnStatus,
+    turnStatus: resolvedStatus,
     stepDurationMs: Math.max(message.stepDurationMs ?? 0, elapsed),
     activity: message.activity?.map((step) => (step.status === "running" ? finishActivityStep(step) : step)),
   };
@@ -2226,27 +2291,45 @@ function startSquadModeTurn(slug: string, session: ChatSession, acpPrompt: strin
     mentionedIds.length > 0
       ? mentionedIds.map((id) => pageFrames.find((f) => f.id === id)).filter((f): f is NonNullable<typeof f> => Boolean(f))
       : pageFrames;
+  const createNewScreens = isCreateNewScreensPrompt(cleanDisplay, mentionedIds);
 
-  if (targetedFrames.length >= 2) {
+  if (!createNewScreens && targetedFrames.length >= 2) {
     dispatchSquadWorkers(slug, session, acpPrompt, targetedFrames, true, undefined, cleanDisplay);
     return;
   }
-  if (mentionedIds.length === 1 && targetedFrames.length === 1) {
+  if (!createNewScreens && mentionedIds.length === 1 && targetedFrames.length === 1) {
     dispatchAcpTurn(slug, session, acpPrompt, chatAgentSelection(), undefined, cleanDisplay);
     return;
   }
 
   const squadSize = configuredSquadSlots().length;
-  const leadPrompt = [
-    acpPrompt,
-    "",
-    "[PARALLEL SCREEN SQUAD: Phase 1 Lead Architect]",
-    `You are the Lead Architect for a ${squadSize}-player parallel squad.`,
-    "1. Ground in connected MCP tools or canvas references and generate any needed hero asset.",
-    "2. Lock _system/tokens.json and design.md, and create starter frames for all planned screens (proper frameId, title, width, height, and structural HTML) in ONE apply_changes call. Reuse the existing starter frame (`screen-1`) for the first screen rather than leaving an extra unrelated frame.",
-    "3. Stop as soon as the tokens and starter frames are saved. Your parallel Squad teammates will take over every frame until all screens are complete.",
-  ].join("\n");
-  dispatchAcpTurn(slug, session, leadPrompt, chatAgentSelection(), acpPrompt, cleanDisplay);
+  const additive = createNewScreens && pageFrames.length > 0;
+  const existingIds = additive ? pageFrames.map((f) => f.id) : [];
+  const leadPrompt = additive
+    ? [
+        acpPrompt,
+        "",
+        "[PARALLEL SCREEN SQUAD: Phase 1 Lead Architect (Additive)]",
+        `You are the Lead Architect for a ${squadSize}-player parallel squad.`,
+        `Existing frames already on this page (DO NOT overwrite, delete, or replace these): ${existingIds.join(", ")}.`,
+        "1. Preserve all existing frames and their files intact. Reuse the existing _system/tokens.json and design.md.",
+        "2. Create ONLY the newly requested starter frames (fresh unique frameIds, proper title, width, height, non-overlapping x/y, and structural HTML) in ONE apply_changes call.",
+        "3. Stop as soon as the new starter frames are saved in manifest.json. Your parallel Squad teammates will build out each newly created frame in parallel.",
+      ].join("\n")
+    : [
+        acpPrompt,
+        "",
+        "[PARALLEL SCREEN SQUAD: Phase 1 Lead Architect]",
+        `You are the Lead Architect for a ${squadSize}-player parallel squad.`,
+        "1. Ground in connected MCP tools or canvas references and generate any needed hero asset.",
+        "2. Lock _system/tokens.json and design.md, and create starter frames for all planned screens (proper frameId, title, width, height, and structural HTML) in ONE apply_changes call. Reuse the existing starter frame (`screen-1`) for the first screen rather than leaving an extra unrelated frame.",
+        "3. Stop as soon as the tokens and starter frames are saved. Your parallel Squad teammates will take over every frame until all screens are complete.",
+      ].join("\n");
+  const squadPlan: PendingSquadPlan = {
+    prompt: acpPrompt,
+    ...(additive ? { existingFrameIds: new Set(existingIds) } : {}),
+  };
+  dispatchAcpTurn(slug, session, leadPrompt, chatAgentSelection(), squadPlan, cleanDisplay);
 }
 
 export function startAcpTurn(slug: string, prompt: string, displayText?: string): void {
@@ -2378,7 +2461,7 @@ function dispatchPendingChatMessages(slug: string): void {
 
 function dispatchAcpTurn(
   slug: string, session: ChatSession, prompt: string, selection: ChatAgentSelection,
-  pendingSquadPrompt?: string, displayText?: string,
+  pendingSquadPlan?: PendingSquadPlan, displayText?: string,
 ): void {
   const chatId = session.id;
   const { agent, model, effort } = selection;
@@ -2391,7 +2474,7 @@ function dispatchAcpTurn(
   const from = previousChatAgent(currentSession.messages);
   const handoff = from && !sameChatAgent(from, agent) ? { from, to: agent } : undefined;
   const messageEffort = normalizeEffort(effort);
-  const displayPrompt = displayText ?? pendingSquadPrompt ?? prompt;
+  const displayPrompt = displayText ?? pendingSquadPlan?.prompt ?? prompt;
   const needsRestart = Boolean(currentSession.pendingSessionRestart) || (from !== undefined && from.harness !== agent.harness);
   const handoffSummary = currentSession.compactionSummary?.trim() || null;
 
@@ -2432,7 +2515,7 @@ function dispatchAcpTurn(
       steering: new Map(), lastEventSeq: 0, thoughtSegment: 0, thoughtRawByStep: new Map(),
       pendingText: "", textFlushTimer: undefined, lastLiveSyncAt: Date.now(),
       knownFrameIds: new Set((projectBySlug(slug)?.project.frames ?? []).map((f) => f.id)),
-      pendingSquadPrompt, observedStatus: handle.status, readingBatch: false,
+      pendingSquadPlan, observedStatus: handle.status, readingBatch: false,
       timer: setTimeout(() => void readTurnBatch(turn), 0),
       elapsedTimer: setInterval(() => {
         const stepDurationMs = Math.floor(elapsedTurnMs(turn) / 1000) * 1000;
@@ -2671,14 +2754,23 @@ function notifyTurnTerminalListeners(turnId: string, status: TerminalTurnStatus,
 }
 
 function tryFanOutSquadPhaseTwo(turn: RunningTurn): boolean {
-  if (!turn.pendingSquadPrompt) return false;
+  const plan = turn.pendingSquadPlan;
+  if (!plan) return false;
   syncProjectRevision(turn.slug);
   const updatedFrames = (projectBySlug(turn.slug)?.project.frames ?? []).filter(
     (f) => f.page === activePageId() && !f.hidden,
   );
   const sess = chatSessionsByProject()[turn.slug]?.find((s) => s.id === turn.chatId);
-  if (updatedFrames.length < 2 || !sess) return false;
-  dispatchSquadWorkers(turn.slug, sess, turn.pendingSquadPrompt, updatedFrames, false, turn.assistantMsgId);
+  if (!sess) return false;
+  const assistantMsg = sess.messages.find((m) => m.id === turn.assistantMsgId);
+  if (assistantMsg && isErrorOnlyAssistantText(assistantMsg.content)) return false;
+
+  const targetFrames = plan.existingFrameIds
+    ? updatedFrames.filter((f) => !plan.existingFrameIds?.has(f.id))
+    : updatedFrames;
+  const minFrames = plan.existingFrameIds ? 1 : 2;
+  if (targetFrames.length < minFrames) return false;
+  dispatchSquadWorkers(turn.slug, sess, plan.prompt, targetFrames, false, turn.assistantMsgId);
   return true;
 }
 

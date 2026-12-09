@@ -1,4 +1,10 @@
 import { expect, open, test } from "nsh/test";
+import {
+  buildContinuePrompt,
+  isCreateNewScreensPrompt,
+  isErrorOnlyAssistantText,
+  shouldOfferContinueForMessage,
+} from "../store/agent";
 import { CORE_MODULE_STUBS, DESKTOP_OPTS, STUB_TURN_EVENTS } from "./helpers";
 
 test("switching agents shows one pending context handoff and sends prior chat with the next turn", async () => {
@@ -142,4 +148,149 @@ test("each chat session remembers its own agent and switching back never trigger
   expect(app.shows("id:chat-handoff-pending")).toBe(false);
   expect(app.texts().some((t) => t === "Default")).toBe(true);
   expect(app.texts().some((t) => t.includes("Default ·") || t.includes("Default (recommended)"))).toBe(false);
+});
+
+test("Continue button recovers from upstream error replies and preserves leading @frame context", async () => {
+  expect(isErrorOnlyAssistantText("⚠ NOT_FOUND (code 404): Requested entity was not found.")).toBe(true);
+  expect(isErrorOnlyAssistantText("Updated screen-1 successfully.")).toBe(false);
+  expect(
+    shouldOfferContinueForMessage(
+      { id: "m2", role: "assistant", content: "⚠ NOT_FOUND (code 404): Requested entity was not found.", createdAt: "1", turnStatus: "done" },
+      true,
+    ),
+  ).toBe(true);
+  expect(
+    shouldOfferContinueForMessage(
+      { id: "m2", role: "assistant", content: "All done.", createdAt: "1", turnStatus: "done" },
+      true,
+    ),
+  ).toBe(false);
+  expect(
+    buildContinuePrompt(
+      [
+        { id: "u1", role: "user", content: "@frame:screen-1 complere this screen", createdAt: "1" },
+        { id: "a1", role: "assistant", content: "⚠ NOT_FOUND (code 404): Requested entity was not found.", createdAt: "2" },
+      ],
+      "a1",
+    ),
+  ).toBe("@frame:screen-1 continue");
+
+  const prompts: string[] = [];
+  let turnIndex = 0;
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    modules: {
+      "lane/core": {
+        ...CORE_MODULE_STUBS,
+        "DesignCore.acpStartTurn": (slug: string, harness: string, prompt: string) => {
+          prompts.push(prompt);
+          turnIndex += 1;
+          return { turnId: `turn-${turnIndex}`, slug, harness, status: "running" };
+        },
+        "DesignCore.acpNextBatch": () => ({
+          status: "completed",
+          events: [
+            {
+              seq: 1,
+              turnId: `turn-${turnIndex}`,
+              kind: "text",
+              message:
+                turnIndex === 1
+                  ? "⚠ NOT_FOUND (code 404): Requested entity was not found."
+                  : "Finished screen-1 cleanly.",
+              toolName: null,
+              permissionId: null,
+              tsMs: 100,
+            },
+          ],
+        }),
+      },
+    },
+  });
+
+  await app.press("Starter iOS App");
+  await app.press("id:frame-header-ios-home");
+  await app.type("label:Ask the agent…", "complete this screen");
+  await app.press("role:button[Send]");
+  await app.waitFor("id:chat-continue-turn");
+  expect(prompts.length).toBe(1);
+
+  await app.press("id:chat-continue-turn");
+  await app.waitFor("Finished screen-1 cleanly.");
+  expect(prompts.length).toBe(2);
+  expect(prompts[1]).toBe("@frame:ios-home continue");
+  expect(app.shows("id:chat-continue-turn")).toBe(false);
+});
+
+test("Squad additive creation routes to Lead Architect and Squad roster shows custom account badges", async () => {
+  expect(isCreateNewScreensPrompt("create 2 more screens", [])).toBe(true);
+  expect(isCreateNewScreensPrompt("no I mean create more screens", [])).toBe(true);
+  expect(isCreateNewScreensPrompt("add a settings screen", [])).toBe(true);
+  expect(isCreateNewScreensPrompt("polish all screens", [])).toBe(false);
+  expect(isCreateNewScreensPrompt("make all screens darker", [])).toBe(false);
+  expect(isCreateNewScreensPrompt("create a new modal", ["screen-1"])).toBe(false);
+
+  const started: Array<{ harness: string; prompt: string }> = [];
+  let seqId = 0;
+  let cancelled = false;
+  const customWork = {
+    id: "antigravity-work",
+    label: "Work",
+    command: "agy",
+    available: true,
+    detail: "Custom",
+    custom: true,
+    icon: "antigravity",
+  };
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    modules: {
+      "lane/core": {
+        ...CORE_MODULE_STUBS,
+        "DesignCore.acpListHarnesses": [
+          ...CORE_MODULE_STUBS["DesignCore.acpListHarnesses"],
+          customWork,
+        ],
+        "DesignCore.getSettings": {
+          ...CORE_MODULE_STUBS["DesignCore.getSettings"],
+          customHarnesses: [{ id: "antigravity-work", label: "Work", command: "agy", icon: "antigravity" }],
+        },
+        "DesignCore.acpStartTurn": (slug: string, harness: string, prompt: string) => {
+          started.push({ harness, prompt });
+          seqId += 1;
+          return { turnId: `turn-${seqId}`, slug, harness, status: "running" };
+        },
+        "DesignCore.acpCancelTurn": () => {
+          cancelled = true;
+          return null;
+        },
+        "DesignCore.acpNextBatch": () => ({ status: cancelled && seqId === 1 ? "cancelled" : "running", events: [] }),
+      },
+    },
+  });
+
+  await app.press("Starter iOS App");
+  await app.press("id:chat-squad-trigger");
+  await app.waitFor("id:chat-squad-popover");
+  await app.press("id:squad-enable-toggle");
+  await app.press("id:squad-slot-0");
+  await app.press("role:button[Work]");
+  await app.press("id:chat-squad-backdrop");
+
+  // 1) Additive prompt on a multi-frame project must route to Lead Architect (Additive), NOT edit existing frames!
+  await app.type("label:Ask the agent…", "create 2 more screens");
+  await app.press("role:button[Send]");
+  await app.waitFor("role:button[Stop turn]");
+  expect(started.length).toBe(1);
+  expect(started[0]?.prompt).toContain("Phase 1 Lead Architect (Additive)");
+  expect(started[0]?.prompt).toContain("DO NOT overwrite, delete, or replace these");
+
+  // Cancel and verify an in-place edit fans out to Squad workers AND shows the custom WO badge!
+  await app.press("role:button[Stop turn]");
+  await app.waitFor("id:chat-continue-turn");
+  await app.type("label:Ask the agent…", "polish all screens");
+  await app.press("role:button[Send]");
+  await app.waitFor("id:chat-squad-roster");
+  expect(app.shows("id:squad-player-badge-0")).toBe(true);
+  expect(app.shows("id:squad-player-badge-0 >> text:WO")).toBe(true);
 });

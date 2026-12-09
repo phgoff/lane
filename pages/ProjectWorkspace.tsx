@@ -12,7 +12,7 @@ import { createCanvasFrameIndex } from "../components/canvas-frame-index";
 import { createCanvasPointer, type CanvasPointerController } from "../components/canvas-pointer";
 import { createCanvasRaceLayouts, createCanvasVectorStage, type CanvasRaceLayout, type CanvasVectorStage } from "../components/canvas-vector-stage";
 import {
-  CanvasFrameArtboard, CanvasRaceSectionArtboards, CanvasReferenceCard, WINDOWS_WEBVIEW2_NOTICE,
+  CanvasAgentCursorLayer, CanvasFrameArtboard, CanvasRaceSectionArtboards, CanvasReferenceCard, WINDOWS_WEBVIEW2_NOTICE,
 } from "../components/CanvasArtboardSurface";
 import { CommentPinList, CommentPopoverHost } from "../components/CanvasCommentLayer";
 import { CanvasOverlayHeaders, FrameMeasureGuideLayer } from "../components/CanvasOverlayHeaders";
@@ -1115,9 +1115,9 @@ export function ProjectWorkspace(props: { slug: string }) {
             <View
               ref={camera.setViewportRef} testID="canvas-viewport" focusable
               class="flex-1 min-w-0 min-h-0 overflow-hidden relative bg-canvas"
-              onFileDragEnter={isTurnBusy() ? undefined : () => { camera.refreshViewportOrigin(); canvasFileDragOver.set(true); }}
+              onFileDragEnter={() => { if (isTurnBusy()) return; camera.refreshViewportOrigin(); canvasFileDragOver.set(true); }}
               onFileDragLeave={() => canvasFileDragOver.set(false)}
-              onFileDrop={isTurnBusy() ? undefined : handleCanvasFileDrop} style={{ cursor: viewportCursor() }}
+              onFileDrop={handleCanvasFileDrop} style={{ cursor: viewportCursor() }}
               onPinch={camera.onViewportPinch} onLayout={camera.onViewportLayout} onWheel={camera.onViewportWheel}
               onPressDown={(e) => {
                 if (e.pagePosition.x !== lastBackdropX || e.pagePosition.y !== lastBackdropY) lastEmptyPagePos = null;
@@ -1232,10 +1232,7 @@ export function ProjectWorkspace(props: { slug: string }) {
                       currentTool={currentCanvasTool} activePageId={activePageId} activeFrameId={activeFrameId}
                       isTurnBusy={isTurnBusy} isSelected={() => selectedFrameIdSet().has(frame().id)}
                       isWorking={() => workingFrameIdSet().has(frame().id)}
-                      allowSingleCursor={() => activeSingleCursorFrameId() === frame().id}
-                      activeAgentLabel={activeAgentLabel}
-                      activeAgentHarness={activeAgentHarness}
-                      agentActivity={agentCanvasActivity} framesById={framesById} comments={() => pinnedCommentsByFrameId().get(frame().id) ?? []}
+                      framesById={framesById} comments={() => pinnedCommentsByFrameId().get(frame().id) ?? []}
                       webViewRefs={webViewRefs} liveElementDeletes={liveElementDeletes} frameWebViewConfig={frameWebViewConfig}
                       onSendLayerPick={sendLayerPick} onDeleteElement={deleteCanvasElement} onDeleteFrame={deleteCanvasSelection} onContextMenu={showFrameMenu}
                       onUndo={() => undoProject(props.slug)} onRedo={() => redoProject(props.slug)} onDuplicate={handleDuplicate} onInlineEditEnd={camera.focusViewport}
@@ -1267,6 +1264,17 @@ export function ProjectWorkspace(props: { slug: string }) {
                     />
                   )}
                 </Each>
+                <CanvasAgentCursorLayer
+                  slug={props.slug}
+                  frames={() => (isRustReady() ? renderablePageFrames() : [])}
+                  camera={camera}
+                  pointer={pointer}
+                  workingFrameIdSet={workingFrameIdSet}
+                  activeSingleCursorFrameId={activeSingleCursorFrameId}
+                  activeAgentLabel={activeAgentLabel}
+                  activeAgentHarness={activeAgentHarness}
+                  agentActivity={agentCanvasActivity}
+                />
               </View>
 
               <If when={!useMetalCanvas()}>

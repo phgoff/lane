@@ -543,10 +543,10 @@ if drag_audit_path.is_file():
     audit = json.loads(drag_audit_path.read_text(encoding="utf-8"))
     if audit.get("viewportFound"):
         hijacking = audit.get("hijackingViews") or []
-        if not audit.get("rootHasFileDrop") or hijacking or audit.get("winnerClass") != "NshView":
+        if not audit.get("rootHasFileDrop") or hijacking or audit.get("winnerClass") != "NshView" or audit.get("bottomWinnerClass") != "NshView":
             print(f"DRAG AUDIT GATE FAILED: {json.dumps(audit)}", file=sys.stderr, flush=True)
             sys.exit(1)
-        print(f"DRAG AUDIT GATE PASSED (winner={audit.get('winnerClass')}, hijacking=0)", flush=True)
+        print(f"DRAG AUDIT GATE PASSED (winner={audit.get('winnerClass')}, bottomWinner={audit.get('bottomWinnerClass')}, hijacking=0)", flush=True)
 sys.exit(0)
 PY
 echo "Captured screenshots:"

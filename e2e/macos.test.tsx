@@ -208,10 +208,17 @@ test("drops local image files on the canvas and over a frame", async () => {
   await app.press("role:button[Reference actions for Drop on frame]");
   await app.press("role:button[Remove reference]");
   await app.press("role:button[Projects]");
+  await app.press("E2E Heavy Perf Canvas");
+  await app.waitFor("id:canvas-viewport");
+  await app.press("role:button[Projects]");
   await app.press("E2E Delivery Studio");
   await app.waitFor("id:canvas-viewport");
   expect(app.shows("text:Drop on canvas")).toBe(false);
   expect(app.shows("text:Drop on frame")).toBe(false);
+  await app.dropFiles("id:canvas-backdrop", [`file://${root}/Drop%20on%20canvas.png`]);
+  await app.waitFor("Drop on canvas");
+  await app.press("role:button[Reference actions for Drop on canvas]");
+  await app.press("role:button[Remove reference]");
 });
 
 test("model picker and Settings share the file-write approval preference", async () => {
