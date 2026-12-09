@@ -261,6 +261,15 @@ const bumpProjectFilePreviews = (slug: string) => {
   if (!refreshFileRevisions(slug)) bumpPreviewRevision();
 };
 
+export function syncAfterLocalTokenWrite(slug: string): void {
+  if (refreshFileRevisionsDiff(slug) === "failed") bumpPreviewRevision();
+  try {
+    const rev = nativeProjectRevision(slug);
+    if (rev) lastRevisions[slug] = rev;
+  } catch {}
+  syncHistoryFlags(slug);
+}
+
 export function invalidateProjectCaches(slug: string): void {
   lastEditMeta = null;
   refreshProjectsFromCore();

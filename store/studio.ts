@@ -12,8 +12,8 @@ import {
   type TokenMode,
 } from "../bridge/studio";
 import type { SemanticColorRole } from "../types";
-import { projectBySlug, syncHistoryFlags } from "./projects";
-import { bumpPreviewRevision, setSaveStatus } from "./ui";
+import { projectBySlug, syncAfterLocalTokenWrite } from "./projects";
+import { setSaveStatus } from "./ui";
 
 export function formatKitCount(count: number): string {
   return `${count} ${count === 1 ? "kit" : "kits"}`;
@@ -146,8 +146,7 @@ export function applyStudioToken(
     if (snap && Array.isArray(snap.roles)) {
       studioTokensCache.set(slug, snap);
       studioTokensByProject.update((m) => ({ ...m, [slug]: snap }));
-      bumpPreviewRevision();
-      syncHistoryFlags(slug);
+      syncAfterLocalTokenWrite(slug);
       setSaveStatus("Tokens saved");
       return;
     }
@@ -182,8 +181,7 @@ export function deriveStudioPalette(
     if (snap && Array.isArray(snap.roles)) {
       studioTokensCache.set(slug, snap);
       studioTokensByProject.update((m) => ({ ...m, [slug]: snap }));
-      bumpPreviewRevision();
-      syncHistoryFlags(slug);
+      syncAfterLocalTokenWrite(slug);
       setSaveStatus("OKLCH palette derived");
       return;
     }
@@ -219,7 +217,7 @@ export function installKitForProject(slug: string, kitId: string): void {
   try {
     const res = nativeKitsInstall(slug, kitId);
     setSaveStatus(res?.message || `Installed ${kitId}`);
-    bumpPreviewRevision();
+    syncAfterLocalTokenWrite(slug);
   } catch {
     setSaveStatus(`Installed ${kitId}`);
   }

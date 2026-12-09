@@ -135,6 +135,45 @@ test("Undo keeps the painted frame visible during an element history reload", as
   await app.waitFor("id:frame-header-ios-home-copy", { state: "gone" });
 });
 
+test("Undo and Redo of a Theme Accent change update live frames in place without reloading", async () => {
+  const app = await open("../App.tsx", MAC_OPTS);
+  await app.press("E2E Delivery Studio");
+  await app.waitFor('text:h1 · "Your cart"');
+  const checkoutDoc = () => app.texts().find((text) => text.startsWith("div · #checkout-document-"));
+  const accentHex = () => {
+    const texts = app.texts();
+    const idx = texts.indexOf("Accent");
+    return idx >= 0 ? texts[idx + 1] ?? "" : "";
+  };
+  await app.waitUntil(() => Boolean(checkoutDoc()));
+  const beforeDoc = must(checkoutDoc(), "initial checkout document");
+  await app.press("id:inspector-tab-theme");
+  await app.waitFor("role:button[Edit Accent]");
+  const initialHex = accentHex();
+  expect(initialHex).toMatch(/^#[0-9A-F]{6}$/);
+  await app.press("role:button[Edit Accent]");
+  await app.waitFor("id:theme-color-area");
+  await app.drag("id:theme-color-area", { x: -40, y: 20 });
+  await app.waitUntil(() => accentHex() !== initialHex && /^#[0-9A-F]{6}$/.test(accentHex()));
+  const editedHex = accentHex();
+  if (app.shows("role:button[Close color picker]")) await app.press("role:button[Close color picker]");
+  await app.press("id:inspector-tab-inspect");
+  await app.wait(350);
+  expect(checkoutDoc()).toBe(beforeDoc);
+  // Undo restores the previous Accent token in place without reloading the frame document.
+  await app.press("role:button[Undo]");
+  await app.wait(350);
+  expect(checkoutDoc()).toBe(beforeDoc);
+  await app.press("id:inspector-tab-theme");
+  await app.waitUntil(() => accentHex() === initialHex);
+  // Redo re-applies the edited Accent token in place without reloading the frame document.
+  await app.press("role:button[Redo]");
+  await app.waitUntil(() => accentHex() === editedHex);
+  await app.press("id:inspector-tab-inspect");
+  await app.wait(350);
+  expect(checkoutDoc()).toBe(beforeDoc);
+});
+
 test("selecting layers across frames leaves one current canvas outline", async () => {
   const app = await open("../App.tsx", MAC_OPTS);
   await app.press("E2E Delivery Studio");
@@ -287,7 +326,7 @@ async function verifyWorkspaceToolbarTooltips(app: App) {
   const toolbarIds = [
     "id:tool-play",
     "id:tool-race",
-    "id:export-html-toolbar",
+    "id:transfer-toolbar",
     "id:open-settings-btn",
     "id:workspace-toolbar >> role:button[Dark]",
     "id:workspace-toolbar >> role:button[Inspector]",
@@ -1302,6 +1341,7 @@ test("project storage creates and duplicates a disk project that survives a new 
   await app.press("role:button[Create]");
   await app.waitFor("id:frame-header-screen-1");
   await app.press("id:frame-header-screen-1");
+  await app.press("id:transfer-toolbar");
   await app.press("id:export-html-toolbar");
   await app.waitFor("id:export-html-dialog");
   await app.keyboard.press("Escape");
@@ -1885,7 +1925,14 @@ test("Import Studio, Export Studio, and Component Library work end-to-end on rea
   await app.waitFor("id:component-row-cart-heading", { timeout: 6000 });
   await app.screenshot(".e2e-shots/48-component-library-light.png");
 
-  // 2. Open Export Studio, inspect Figma SVG + React + Tokens previews + Repo Sync bar.
+  // 2. Open merged Import/Export dropdown, verify popover placement, then open Export Studio.
+  await app.press("id:transfer-toolbar");
+  await app.waitFor("id:transfer-menu-popover");
+  expectPopupBelowGap(app, "id:transfer-toolbar", "id:transfer-menu-popover");
+  await app.screenshot(".e2e-shots/48-transfer-menu-light.png");
+  await app.setColorScheme("dark");
+  await app.screenshot(".e2e-shots/48-transfer-menu-dark.png");
+  await app.setColorScheme("light");
   await app.press("id:export-html-toolbar");
   await app.waitFor("id:export-html-dialog");
   await app.waitFor("id:repo-sync-bar");
@@ -1904,7 +1951,9 @@ test("Import Studio, Export Studio, and Component Library work end-to-end on rea
   await app.keyboard.press("Escape");
   await app.waitFor("id:export-html-dialog", { state: "gone" });
 
-  // 3. Open Import Studio, paste a real SVG, and confirm the imported frame mounts on canvas.
+  // 3. Open Import Studio from the merged transfer menu, paste a real SVG, and confirm the imported frame mounts on canvas.
+  await app.press("id:transfer-toolbar");
+  await app.waitFor("id:transfer-menu-popover");
   await app.press("id:import-toolbar");
   await app.waitFor("id:import-dialog");
   await app.screenshot(".e2e-shots/48-import-studio-figma-light.png");

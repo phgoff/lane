@@ -1151,9 +1151,11 @@ fn preview_revision(
     let file_rev = FileRevision::from(metadata);
     let components = collect_component_revisions(proj_dir, canon_root, path, file_rev);
     let device_profile = frame.map(|f| (std::mem::discriminant(&f.device), &f.profile));
-    let mut fingerprint = DefaultHasher::new();
-    (file_rev, stylesheets, components, device_profile).hash(&mut fingerprint);
-    format!("{:016x}", fingerprint.finish())
+    let mut doc_fingerprint = DefaultHasher::new();
+    (file_rev, components, device_profile).hash(&mut doc_fingerprint);
+    let mut style_fingerprint = DefaultHasher::new();
+    stylesheets.hash(&mut style_fingerprint);
+    format!("{:016x}_{:016x}", doc_fingerprint.finish(), style_fingerprint.finish())
 }
 
 fn normalize_frame_file(file: &str) -> String {
@@ -2738,13 +2740,17 @@ process.stdout.write(JSON.stringify({ beforePause, pausedQueues, duringPause, af
         assert_eq!(before, project_file_revisions(dir).unwrap());
         save_frame_html_in_dir(dir, "pages/home.html", "Home edited").unwrap();
         let edited = project_file_revisions(dir).unwrap();
-        assert_ne!(before["pages/home.html"], edited["pages/home.html"]);
+        assert_ne!(before["pages/home.html"].split('_').next(), edited["pages/home.html"].split('_').next());
         assert_eq!(before["pages/other.html"], edited["pages/other.html"]);
         for css in ["tokens.css", "system.css"] {
             let before = project_file_revisions(dir).unwrap();
             fs::write(dir.join("_system").join(css), ":root {}").unwrap();
             let after = project_file_revisions(dir).unwrap();
-            assert!(before.iter().all(|(key, revision)| revision != &after[key]));
+            assert!(before.iter().all(|(key, revision)| {
+                let (b_doc, b_style) = revision.split_once('_').unwrap();
+                let (a_doc, a_style) = after[key].split_once('_').unwrap();
+                b_doc == a_doc && b_style != a_style
+            }));
         }
     }
 

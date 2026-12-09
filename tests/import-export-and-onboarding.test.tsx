@@ -67,6 +67,7 @@ test("Export Studio switches across Figma SVG, React, SwiftUI, and Tokens and wr
 
   await app.press("Starter iOS App");
   await app.press("id:frame-header-ios-home");
+  await app.press("id:transfer-toolbar");
   await app.press("id:export-html-toolbar");
   await app.waitFor("id:export-html-dialog");
 
@@ -141,6 +142,7 @@ test("Import Studio fetches Figma frames by URL and imports pasted SVG markup", 
   });
 
   await app.press("Starter iOS App");
+  await app.press("id:transfer-toolbar");
   await app.press("id:import-toolbar");
   await app.waitFor("id:import-dialog");
 
@@ -155,6 +157,7 @@ test("Import Studio fetches Figma frames by URL and imports pasted SVG markup", 
   expect(figmaImported[0]?.nodeIds).toEqual(["1:2"]);
   expect(figmaImported[0]?.syncTokens).toBe(true);
 
+  await app.press("id:transfer-toolbar");
   await app.press("id:import-toolbar");
   await app.waitFor("id:import-dialog");
   await app.press("id:import-tab-paste");
@@ -202,6 +205,7 @@ test("Export Studio links a local repo, pulls tokens, syncs frames, and opens HT
 
   await app.press("Starter iOS App");
   await app.press("id:frame-header-ios-home");
+  await app.press("id:transfer-toolbar");
   await app.press("id:export-html-toolbar");
   await app.waitFor("id:repo-sync-bar");
   expect(app.shows("id:repo-pull-tokens-btn")).toBe(true);
@@ -212,6 +216,7 @@ test("Export Studio links a local repo, pulls tokens, syncs frames, and opens HT
   await app.waitUntil(() => openedPaths.length === 1);
   expect(openedPaths[0]).toContain(".html");
 
+  await app.press("id:transfer-toolbar");
   await app.press("id:export-html-toolbar");
   await app.waitFor("id:repo-sync-bar");
   await app.press("id:export-format-react-tailwind");

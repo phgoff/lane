@@ -317,6 +317,7 @@ test("Escape dismisses Export and preserves the selected frame", async () => {
   const app = await open("../App.tsx", DESKTOP_OPTS);
   await app.press("Starter iOS App");
   await app.press("id:frame-header-ios-home");
+  await app.press("id:transfer-toolbar");
   await app.press("id:export-html-toolbar");
   await app.waitFor("id:export-html-dialog");
   await app.waitFor("id:export-frame-list");
@@ -343,6 +344,7 @@ test("Export HTML dialog lists frames, lets users toggle frames, and exports exa
   });
   await app.press("Starter iOS App");
   await app.press("id:frame-header-ios-home");
+  await app.press("id:transfer-toolbar");
   await app.press("id:export-html-toolbar");
   await app.waitFor("id:export-frame-list");
   expect(app.shows("id:export-frame-ios-home")).toBe(true);
