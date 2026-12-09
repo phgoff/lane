@@ -584,6 +584,19 @@ function PasteImportTab(props: {
               )}
             </Each>
           </View>
+          <If when={Boolean(props.badge)}>
+            <View class="shrink-0 rounded-md bg-field px-1.5 py-0.5">
+              <Text class={`text-muted-foreground ${CAPTION} tabular-nums`}>{props.badge}</Text>
+            </View>
+          </If>
+        </View>
+      </View>
+
+      <View class="gap-1.5">
+        <View class="flex-row items-center justify-between gap-2">
+          <Text class={`text-foreground ${CTRL} font-[${token("weight-emphasis")}]`}>
+            SVG, Figma JSON, HTML, or tokens
+          </Text>
           <View class="shrink-0 flex-row items-center gap-1">
             <If when={props.content.length > 0}>
               <UiButton
@@ -596,25 +609,12 @@ function PasteImportTab(props: {
             <UiButton
               testID="import-paste-clipboard-btn"
               icon="Copy"
-              label="Paste from clipboard"
+              label="Paste"
               size="sm"
               variant="secondary"
               onPress={props.onPasteClipboard}
             />
           </View>
-        </View>
-      </View>
-
-      <View class="gap-1.5">
-        <View class="flex-row items-center justify-between gap-2">
-          <Text class={`text-foreground ${CTRL} font-[${token("weight-emphasis")}]`}>
-            SVG, Figma JSON, HTML, or tokens
-          </Text>
-          <If when={Boolean(props.badge)}>
-            <View class="rounded-md bg-field px-1.5 py-0.5">
-              <Text class={`text-muted-foreground ${CAPTION} tabular-nums`}>{props.badge}</Text>
-            </View>
-          </If>
         </View>
         <Input
           testID="import-paste-input"

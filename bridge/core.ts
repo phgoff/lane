@@ -176,6 +176,20 @@ export function nativeSnapshotIndex(slug: string): { keys: string[]; tiledKeys: 
   return { keys: nativeSnapshotList(slug), tiledKeys: nativeSnapshotListTiled(slug) };
 }
 
+export async function nativeSnapshotWaitReady(
+  slug: string,
+  key: string,
+  timeoutMs: number,
+): Promise<boolean | null> {
+  if (typeof DesignCore.snapshotWaitReady !== "function") return null;
+  try {
+    const ready: unknown = await DesignCore.snapshotWaitReady(slug, key, timeoutMs);
+    return typeof ready === "boolean" ? ready : null;
+  } catch {
+    return null;
+  }
+}
+
 export function nativeSetCapturePaused(paused: boolean): void {
   try {
     if (typeof DesignCore.setCapturePaused === "function") {
@@ -415,8 +429,8 @@ export function nativeLoadFrameHtml(slug: string, relFile: string): string {
   return DesignCore.loadFrameHtml(slug, relFile);
 }
 
-export function nativePickSavePath(defaultName: string, defaultDir?: string): string | null {
-  return DesignCore.pickSavePath(defaultName, defaultDir ?? "") || null;
+export async function nativePickSavePath(defaultName: string, defaultDir?: string): Promise<string | null> {
+  return (await DesignCore.pickSavePath(defaultName, defaultDir ?? "")) || null;
 }
 
 export async function nativePickOpenFiles(prompt = "Attach", defaultDir?: string): Promise<string[]> {
@@ -492,14 +506,14 @@ export function nativeExportHtml(slug: string, frameIds: string[], start: string
   return DesignCore.exportHtml(slug, frameIds, start, destPath ?? null);
 }
 
-export function nativeExportFramePng(
+export async function nativeExportFramePng(
   slug: string,
   relFile: string,
   width: number,
   height: number,
   destPath?: string,
-): string {
-  return DesignCore.exportFramePng(slug, relFile, destPath ?? null, width, height);
+): Promise<string> {
+  return await DesignCore.exportFramePng(slug, relFile, destPath ?? null, width, height);
 }
 
 function readOptionalBool(obj: object, key: string, fallback: boolean): boolean {

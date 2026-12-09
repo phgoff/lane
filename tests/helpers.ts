@@ -249,6 +249,7 @@ export const CORE_MODULE_STUBS = {
   "DesignCore.shutdown": null,
   "DesignCore.acpResetChatSession": null,
   "DesignCore.snapshotIndex": "",
+  "DesignCore.snapshotWaitReady": false,
   "DesignCore.setCapturePaused": null,
   "DesignCore.canvasInvalidateKey": null,
   "DesignCore.listProjects": [

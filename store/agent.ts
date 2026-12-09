@@ -74,7 +74,8 @@ interface RunningTurn extends ChatTarget {
   turnId: string; assistantMsgId: string; agent: ChatAgent; steering: Map<number, PendingChatMessage>;
   startedAtMs: number; lastEventSeq: number; thoughtSegment: number; thoughtRawByStep: Map<string, string>;
   timer: ReturnType<typeof setTimeout>; elapsedTimer: ReturnType<typeof setInterval>;
-  observedStatus: AcpTurnStatus; readingBatch: boolean; pendingText: string;
+  observedStatus: AcpTurnStatus; readingBatch: boolean; pendingText: string; liveText: string;
+  hasRunningThoughtOrPhase: boolean;
   textFlushTimer: ReturnType<typeof setTimeout> | undefined; lastLiveSyncAt: number;
   knownFrameIds: Set<string>; pendingSquadPlan?: PendingSquadPlan; nativelyCompacted?: boolean;
 }
@@ -151,6 +152,7 @@ const pendingPermissionsByProject = signal<Record<string, PendingPermissionCard[
 const racesByProject = signal<Record<string, RaceSession[]>>({});
 const archivedRaceIdsByProject = signal<Record<string, string[]>>({});
 const activeTurnElapsedByProject = signal<Record<string, { msgId: string; ms: number }>>({});
+const streamingTextByProject = signal<Record<string, { msgId: string; text: string }>>({});
 const chatSessionsByProject = signal<Record<string, ChatSession[]>>({});
 const activeSessionIdByProject = signal<Record<string, string | null>>({});
 
@@ -229,6 +231,35 @@ export function runningTurnDurationMs(slug: string, msgId: string, fallback = 0)
   return active && active.msgId === msgId ? active.ms : fallback;
 }
 
+export function streamingAssistantText(slug: string, msgId: string): string {
+  const active = streamingTextByProject()[slug];
+  return active && active.msgId === msgId ? active.text : "";
+}
+
+function clearStreamingText(slug: string): void {
+  streamingTextByProject.update((prev) => {
+    if (!(slug in prev)) return prev;
+    const next = { ...prev };
+    delete next[slug];
+    return next;
+  });
+}
+
+function withLiveTurnText(slug: string, sessions: ChatSession[]): ChatSession[] {
+  const turn = runningTurns.get(slug);
+  if (!turn || !turn.liveText) return sessions;
+  return sessions.map((session) =>
+    session.id !== turn.chatId
+      ? session
+      : {
+          ...session,
+          messages: session.messages.map((msg) =>
+            msg.id === turn.assistantMsgId ? { ...msg, content: msg.content + turn.liveText } : msg,
+          ),
+        },
+  );
+}
+
 function sanitizeCardForDisk(card: McpSearchCard): McpSearchCard {
   const thumb = card.thumbnailUrl;
   if (thumb && thumb.startsWith("data:") && thumb.length > MAX_PERSISTED_DATA_URI_LENGTH) {
@@ -266,7 +297,7 @@ function flushPersistChatHistory(slug: string): void {
   if (!loadedHistory.has(slug)) return;
   try {
     nativeSaveChatHistory(slug, {
-      sessions: sanitizeSessionsForDisk(chatSessionsByProject()[slug] ?? []),
+      sessions: sanitizeSessionsForDisk(withLiveTurnText(slug, chatSessionsByProject()[slug] ?? [])),
       activeSessionId: activeChatSessionId(slug),
     });
   } catch (err) {
@@ -1497,6 +1528,8 @@ const isRunningThoughtOrPhase = (step: AgentActivityStep): boolean =>
   step.status === "running" && (step.kind === "think" || step.kind === "phase");
 
 function completeRunningThoughtAndPhaseSteps(turn: RunningTurn): void {
+  if (!turn.hasRunningThoughtOrPhase) return;
+  turn.hasRunningThoughtOrPhase = false;
   updateTurnMessage(turn, (message) => {
     const activity = message.activity;
     if (!activity?.some(isRunningThoughtOrPhase)) return message;
@@ -1529,6 +1562,7 @@ function appendThoughtChunk(turn: RunningTurn, rawChunk: string): void {
   turn.thoughtRawByStep.set(stepId, combined);
 
   const headingMatch = /^\*\*([^*]{2,48})\*\*/.exec(combined);
+  turn.hasRunningThoughtOrPhase = true;
   upsertActivityStep(turn, {
     id: stepId,
     label: headingMatch ? headingMatch[1].trim() : "Thinking",
@@ -1539,11 +1573,11 @@ function appendThoughtChunk(turn: RunningTurn, rawChunk: string): void {
   });
 }
 
-function appendAssistantDelta(turn: RunningTurn, rawDelta: string): void {
+function cleanAssistantDelta(turn: RunningTurn, rawDelta: string): string {
   let delta = rawDelta;
   if (delta.includes("Model metadata for ")) {
     delta = delta.replace(CODEX_METADATA_WARNING_RE, "");
-    if (!delta) return;
+    if (!delta) return "";
   }
   if (delta.includes("<think>")) {
     const extracted: string[] = [];
@@ -1552,17 +1586,48 @@ function appendAssistantDelta(turn: RunningTurn, rawDelta: string): void {
       return "";
     });
     for (const th of extracted) appendThoughtChunk(turn, th);
-    if (!delta) return;
   }
-  completeRunningThoughtAndPhaseSteps(turn);
-  updateTurnMessage(turn, (message) => ({ ...message, content: message.content + delta }));
+  return delta;
 }
 
-function flushAssistantText(turn: RunningTurn): void {
+function flushStreamingText(turn: RunningTurn): void {
   if (!turn.pendingText) return;
-  const delta = turn.pendingText;
+  const raw = turn.pendingText;
   turn.pendingText = "";
-  appendAssistantDelta(turn, delta);
+  const delta = cleanAssistantDelta(turn, raw);
+  if (!delta) return;
+  completeRunningThoughtAndPhaseSteps(turn);
+  turn.liveText += delta;
+  streamingTextByProject.update((prev) => ({
+    ...prev,
+    [turn.slug]: { msgId: turn.assistantMsgId, text: turn.liveText },
+  }));
+}
+
+function commitStreamingText(turn: RunningTurn): void {
+  if (turn.textFlushTimer !== undefined) {
+    clearTimeout(turn.textFlushTimer);
+    turn.textFlushTimer = undefined;
+  }
+  if (turn.pendingText) {
+    const raw = turn.pendingText;
+    turn.pendingText = "";
+    const delta = cleanAssistantDelta(turn, raw);
+    if (delta) {
+      completeRunningThoughtAndPhaseSteps(turn);
+      turn.liveText += delta;
+    }
+  }
+  if (!turn.liveText) {
+    clearStreamingText(turn.slug);
+    return;
+  }
+  const committed = turn.liveText;
+  turn.liveText = "";
+  batch(() => {
+    updateTurnMessage(turn, (message) => ({ ...message, content: message.content + committed }));
+    clearStreamingText(turn.slug);
+  });
 }
 
 function queueAssistantText(turn: RunningTurn, delta: string): void {
@@ -1571,7 +1636,7 @@ function queueAssistantText(turn: RunningTurn, delta: string): void {
   if (turn.textFlushTimer !== undefined) return;
   turn.textFlushTimer = setTimeout(() => {
     turn.textFlushTimer = undefined;
-    if (runningTurns.get(turn.slug) === turn) flushAssistantText(turn);
+    if (runningTurns.get(turn.slug) === turn) flushStreamingText(turn);
   }, STREAM_BATCH_INTERVAL_MS);
 }
 
@@ -2441,6 +2506,7 @@ function settleSteering(turn: RunningTurn, id: number, injected: boolean): void 
       turn.chatId,
     );
     activeTurnElapsedByProject.update((prev) => ({ ...prev, [turn.slug]: { msgId: turn.assistantMsgId, ms: duration } }));
+    turn.hasRunningThoughtOrPhase = false;
     turn.thoughtSegment = 0;
     turn.thoughtRawByStep.clear();
   });
@@ -2513,7 +2579,7 @@ function dispatchAcpTurn(
     const turn: RunningTurn = {
       slug, chatId, turnId: handle.turnId, assistantMsgId, agent, startedAtMs,
       steering: new Map(), lastEventSeq: 0, thoughtSegment: 0, thoughtRawByStep: new Map(),
-      pendingText: "", textFlushTimer: undefined, lastLiveSyncAt: Date.now(),
+      pendingText: "", liveText: "", hasRunningThoughtOrPhase: false, textFlushTimer: undefined, lastLiveSyncAt: Date.now(),
       knownFrameIds: new Set((projectBySlug(slug)?.project.frames ?? []).map((f) => f.id)),
       pendingSquadPlan, observedStatus: handle.status, readingBatch: false,
       timer: setTimeout(() => void readTurnBatch(turn), 0),
@@ -2688,6 +2754,7 @@ function handleTurnStatusEvent(turn: RunningTurn, ev: AcpTurnEvent): void {
   switch (statusKind) {
     case "phase":
       completeRunningThoughtAndPhaseSteps(turn);
+      turn.hasRunningThoughtOrPhase = true;
       upsertActivityStep(turn, { id: `phase-${ev.seq}`, label: ev.message.trim() || "Working", kind: "phase", status: "running", ts: elapsedTurnMs(turn) });
       return;
     case "thought": appendThoughtChunk(turn, ev.message); return;
@@ -2724,7 +2791,7 @@ function processTurnEvent(turn: RunningTurn, ev: AcpTurnEvent): boolean {
     queueAssistantText(turn, ev.message);
     return sawMutation;
   }
-  flushAssistantText(turn);
+  commitStreamingText(turn);
   if (ev.cardsJson) {
     const cards = parseMcpCardsPayload(ev.cardsJson);
     if (cards.length > 0) appendMcpCards(turn, cards);
@@ -2798,6 +2865,7 @@ function finalizeTurn(turn: RunningTurn, status: TerminalTurnStatus): void {
   runningTurns.delete(slug);
 
   batch(() => {
+    commitStreamingText(turn);
     setSessionCompacting(slug, false);
     updateTurnMessage(turn, (message) =>
       finishAssistantMessage(message, status === "completed" ? "done" : status, elapsedTurnMs(turn)),
@@ -2865,7 +2933,7 @@ async function readTurnBatch(turn: RunningTurn): Promise<void> {
         sawNewEvent = true;
         if (processTurnEvent(turn, ev)) sawMutation = true;
       }
-      if (isTerminalStatus(status)) flushAssistantText(turn);
+      if (isTerminalStatus(status)) commitStreamingText(turn);
     });
 
     if (isTerminalStatus(status)) {
