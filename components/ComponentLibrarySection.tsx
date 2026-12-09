@@ -7,7 +7,7 @@ import {
   insertProjectComponent,
   saveElementAsComponent,
 } from "../store/workspace-extras";
-import { UiButton, UiIcon, UiIconButton } from "../ui";
+import { UiButton, UiConfirmDelete, UiIcon, UiIconButton } from "../ui";
 
 const CTRL = "text-(--type-control-size)/(--type-control-leading)";
 const CAP = "text-(--type-caption-size)/(--type-caption-leading)";
@@ -52,12 +52,14 @@ export function ComponentLibrarySection(props: {
                   onPress={() => { if (props.activeFrameFile) insertProjectComponent(props.slug, props.activeFrameFile, item().id); }}
                   class="h-5 px-1.5"
                 />
-                <UiIconButton
-                  testID={`component-delete-${item().id}`} icon="Trash2" size={11}
-                  accessibilityLabel={`Delete ${item().name}`} tooltip="Delete component"
+                <UiConfirmDelete
+                  testID={`component-delete-${item().id}`}
+                  confirmTestID={`component-confirm-delete-${item().id}`}
+                  accessibilityLabel={`Delete ${item().name}`}
+                  tooltip="Delete component"
+                  compact
                   disabled={Boolean(props.disabled)}
-                  onPress={() => { deleteProjectComponent(props.slug, item().id); }}
-                  class="size-5"
+                  onConfirm={() => { deleteProjectComponent(props.slug, item().id); }}
                 />
               </View>
             )}

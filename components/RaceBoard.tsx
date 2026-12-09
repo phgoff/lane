@@ -33,6 +33,7 @@ import type { ReasoningEffort } from "../types";
 import {
   HarnessIcon,
   UiButton,
+  UiConfirmDelete,
   UiDivider,
   UiIcon,
   UiIconButton,
@@ -1299,12 +1300,10 @@ export function RaceBoard(props: {
                                 tooltip="Restore to canvas"
                                 onPress={() => restoreRaceForProject(props.slug, session().raceId)}
                               />
-                              <UiIconButton
-                                icon="Trash2"
-                                size={12.5}
+                              <UiConfirmDelete
                                 accessibilityLabel="Delete race permanently"
                                 tooltip="Delete permanently"
-                                onPress={() => discardRaceForProject(props.slug, session().raceId)}
+                                onConfirm={() => discardRaceForProject(props.slug, session().raceId)}
                               />
                             </View>
                           )}

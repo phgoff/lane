@@ -227,6 +227,13 @@ test("drops local image files on the canvas and over a frame", async () => {
   await app.setColorScheme("light");
   await app.dropFiles("id:canvas-backdrop", [`file://${root}/Unsupported.txt`]);
   await app.waitFor("Drop a PNG, JPEG, WebP, AVIF, or SVG to add a reference.");
+  const toastIcon = must(app.layout("id:workspace-toast-icon"), "workspace toast icon");
+  const toastMessage = must(app.layout("id:workspace-toast-message"), "workspace toast message");
+  expect(Math.abs(toastIcon.y - toastMessage.y)).toBeLessThanOrEqual(3);
+  await app.screenshot(".e2e-shots/50-workspace-toast-light.png");
+  await app.setColorScheme("dark");
+  await app.screenshot(".e2e-shots/50-workspace-toast-dark.png");
+  await app.setColorScheme("light");
   await app.press("role:button[Dismiss notification]");
   await app.dropFiles("id:chat-composer-shell", [`file://${root}/Unsupported.txt`]);
   await app.waitFor("id:chat-file-chip-0 >> text:Unsupported.txt");
@@ -683,6 +690,11 @@ async function runLauncherAndSettingsPhase(app: App) {
   await app.press("role:button[Test Fixture server]");
   await app.waitFor("Connected · 1 tool · fixture_tool");
   await app.screenshot(".e2e-shots/20-settings-mcp-light.png");
+  await app.press("role:button[Delete Fixture server]");
+  await app.waitFor("role:button[Confirm Delete Fixture server]");
+  await app.screenshot(".e2e-shots/51-settings-confirm-delete-light.png");
+  await app.press("role:button[Cancel Delete Fixture server]");
+  await app.waitFor("role:button[Delete Fixture server]");
   await app.press("id:settings-tab-storage");
   await app.waitFor("Local frame server");
   await app.screenshot(".e2e-shots/21-settings-storage-light.png");
@@ -700,6 +712,10 @@ async function runLauncherAndSettingsPhase(app: App) {
   await app.screenshot(".e2e-shots/24-settings-storage-dark.png");
   await app.press("id:settings-tab-mcp");
   await app.screenshot(".e2e-shots/25-settings-mcp-dark.png");
+  await app.press("role:button[Delete Fixture server]");
+  await app.waitFor("role:button[Confirm Delete Fixture server]");
+  await app.screenshot(".e2e-shots/51-settings-confirm-delete-dark.png");
+  await app.press("role:button[Cancel Delete Fixture server]");
   await app.press("id:settings-tab-agents");
   await app.screenshot(".e2e-shots/26-settings-agents-dark.png");
   await app.press("id:settings-custom-agent-fixture-agent >> role:button[Edit Fixture Agent]");
@@ -1665,10 +1681,15 @@ test("Live Preview displays dimensions and switches responsive web screen sizes 
   expect(mobileViewport.height).toBeGreaterThan(mobileViewport.width);
   await app.screenshot(".e2e-shots/49-preview-viewport-mobile-light.png");
 
-  // Apply custom size via inline bar and reset back to Frame size
+  // Apply custom size via inline bar (floats without shifting stage) and reset back to Frame size
+  const stageBeforeCustom = must(app.layout("id:live-preview-stage-canvas"), "stage layout before custom bar");
   await app.press("id:preview-viewport-menu");
   await app.press("id:preview-viewport-custom");
   await app.waitFor("id:preview-custom-size-bar");
+  const stageWithCustom = must(app.layout("id:live-preview-stage-canvas"), "stage layout with custom bar");
+  expect(stageWithCustom.y).toBe(stageBeforeCustom.y);
+  expect(stageWithCustom.height).toBe(stageBeforeCustom.height);
+  await app.screenshot(".e2e-shots/49-preview-custom-bar-light.png");
   await app.clear("id:preview-custom-width-input");
   await app.type("id:preview-custom-width-input", "1024");
   await app.clear("id:preview-custom-height-input");

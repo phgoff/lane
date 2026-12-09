@@ -903,7 +903,11 @@ function ChatMessageRow(props: {
             />
           </If>
           <If when={isTurnRunning() && (hasMcpCards() || hasAssistantContent())}>
-            <LiveTurnStatusStrip steps={activity()} durationMs={turnDuration()} />
+            <LiveTurnStatusStrip
+              steps={activity()}
+              durationMs={turnDuration()}
+              compacting={isSessionCompacting(props.slug)}
+            />
           </If>
         </View>
       </If>

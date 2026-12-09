@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { currentLiveStepSummary } from "../components/AgentActivityDisclosure";
 import {
   buildCursorWaypoints,
   evalCursorGlidePoint,
@@ -345,4 +346,27 @@ test("cursor strips leaked building targets when idle, uses compact model names,
   ).not.toBe(
     landmarkPtsB.map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).join("|"),
   );
+});
+
+test("live turn status strip never replays completed file steps when waiting for the next action", () => {
+  expect(
+    currentLiveStepSummary([
+      { id: "s1", label: "File pages/web-explore.html", kind: "edit", status: "done" },
+      { id: "s2", label: "File pages/web-stay.html", kind: "edit", status: "done" },
+    ]),
+  ).toEqual({ label: "Thinking…", kind: "think" });
+
+  expect(
+    currentLiveStepSummary([
+      { id: "s1", label: "File pages/web-stay.html", kind: "edit", status: "done" },
+      { id: "s2", label: "sh render-design", kind: "tool", status: "running" },
+    ]),
+  ).toEqual({ label: "sh render-design", kind: "tool" });
+
+  expect(
+    currentLiveStepSummary(
+      [{ id: "s1", label: "File pages/web-stay.html", kind: "edit", status: "done" }],
+      true,
+    ),
+  ).toEqual({ label: "Compacting context…", kind: "compaction" });
 });
