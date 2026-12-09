@@ -22,6 +22,7 @@ on:
 
 permissions:
   contents: read
+  checks: read
 
 concurrency:
   group: release-${{ github.ref }}-${{ inputs.channel || 'auto' }}
@@ -32,16 +33,17 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  verify:
-    name: Verify & resolve release metadata
+  meta:
+    name: Resolve release metadata & CI status
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 5
     outputs:
       version: ${{ steps.meta.outputs.version }}
       build: ${{ steps.meta.outputs.build }}
       tag: ${{ steps.meta.outputs.tag }}
       channel: ${{ steps.meta.outputs.channel }}
       is_nightly: ${{ steps.meta.outputs.is_nightly }}
+      ci_verified: ${{ steps.ci.outputs.ci_verified }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -88,6 +90,35 @@ jobs:
           echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
           echo "is_nightly=${IS_NIGHTLY}" >> "$GITHUB_OUTPUT"
           echo "Resolved release: channel=${CHANNEL} tag=${TAG} version=${VERSION} build=${BUILD} is_nightly=${IS_NIGHTLY}"
+
+      - name: Check existing CI Gate on commit
+        id: ci
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          MATCH=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs" \
+            --paginate \
+            --jq '.check_runs[] | select(.name == "CI Gate" and .status == "completed" and .conclusion == "success") | .id' \
+            2>/dev/null || true)
+          if [ -n "$MATCH" ]; then
+            echo "ci_verified=true" >> "$GITHUB_OUTPUT"
+            echo "CI Gate already passed on ${GITHUB_SHA}; skipping redundant verify job."
+          else
+            echo "ci_verified=false" >> "$GITHUB_OUTPUT"
+            echo "No green CI Gate found on ${GITHUB_SHA}; running full verify job."
+          fi
+
+  verify:
+    name: Verify release commit
+    needs: [meta]
+    if: needs.meta.outputs.ci_verified != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          filter: blob:none
 
       - name: Install Linux system libraries (wayland-client for rfd/ashpd)
         run: |
@@ -136,7 +167,8 @@ jobs:
 
   package:
     name: Package (${{ matrix.label }})
-    needs: [verify]
+    needs: [meta, verify]
+    if: always() && needs.meta.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -180,8 +212,8 @@ jobs:
       - name: Package & optionally sign/notarize macOS .app
         if: matrix.target == 'macos'
         env:
-          VER: ${{ needs.verify.outputs.version }}
-          BUILD: ${{ needs.verify.outputs.build }}
+          VER: ${{ needs.meta.outputs.version }}
+          BUILD: ${{ needs.meta.outputs.build }}
           MACOS_CERT_P12_B64: ${{ secrets.MACOS_CERT_P12_B64 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
@@ -286,8 +318,8 @@ jobs:
         if: matrix.target == 'windows'
         shell: pwsh
         env:
-          VER: ${{ needs.verify.outputs.version }}
-          BUILD: ${{ needs.verify.outputs.build }}
+          VER: ${{ needs.meta.outputs.version }}
+          BUILD: ${{ needs.meta.outputs.build }}
           WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
@@ -425,8 +457,8 @@ jobs:
       - name: Package Linux tarball & .deb
         if: matrix.target == 'linux'
         env:
-          VER: ${{ needs.verify.outputs.version }}
-          BUILD: ${{ needs.verify.outputs.build }}
+          VER: ${{ needs.meta.outputs.version }}
+          BUILD: ${{ needs.meta.outputs.build }}
         run: |
           set -euo pipefail
           nsh --version
@@ -458,7 +490,7 @@ jobs:
 
   publish:
     name: Sign update manifest & publish release
-    needs: [verify, package]
+    needs: [meta, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -490,10 +522,10 @@ jobs:
           merge-multiple: true
 
       - name: Download previous stable archives for delta patches
-        if: needs.verify.outputs.is_nightly != 'true'
+        if: needs.meta.outputs.is_nightly != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.verify.outputs.tag }}
+          TAG: ${{ needs.meta.outputs.tag }}
         run: |
           set -euo pipefail
           mkdir -p previous
@@ -513,9 +545,9 @@ jobs:
       - name: Generate release notes
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.verify.outputs.tag }}
-          VER: ${{ needs.verify.outputs.version }}
-          IS_NIGHTLY: ${{ needs.verify.outputs.is_nightly }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VER: ${{ needs.meta.outputs.version }}
+          IS_NIGHTLY: ${{ needs.meta.outputs.is_nightly }}
         run: |
           set -euo pipefail
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
@@ -538,9 +570,9 @@ jobs:
       - name: Generate signed update manifest & delta patches
         env:
           NSH_UPDATE_SIGNING_KEY: ${{ secrets.NSH_UPDATE_SIGNING_KEY }}
-          TAG: ${{ needs.verify.outputs.tag }}
-          VER: ${{ needs.verify.outputs.version }}
-          BUILD: ${{ needs.verify.outputs.build }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VER: ${{ needs.meta.outputs.version }}
+          BUILD: ${{ needs.meta.outputs.build }}
         run: |
           set -euo pipefail
           mkdir -p manifest
@@ -606,9 +638,9 @@ jobs:
       - name: Generate SHA256SUMS.txt & Homebrew Cask
         shell: bash
         env:
-          TAG: ${{ needs.verify.outputs.tag }}
-          VER: ${{ needs.verify.outputs.version }}
-          IS_NIGHTLY: ${{ needs.verify.outputs.is_nightly }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VER: ${{ needs.meta.outputs.version }}
+          IS_NIGHTLY: ${{ needs.meta.outputs.is_nightly }}
         run: |
           set -euo pipefail
           DMG_PATH="dist/Lane-${VER}-macos-aarch64.dmg"
@@ -653,9 +685,9 @@ jobs:
       - name: Publish GitHub Release atomically
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.verify.outputs.tag }}
-          VER: ${{ needs.verify.outputs.version }}
-          IS_NIGHTLY: ${{ needs.verify.outputs.is_nightly }}
+          TAG: ${{ needs.meta.outputs.tag }}
+          VER: ${{ needs.meta.outputs.version }}
+          IS_NIGHTLY: ${{ needs.meta.outputs.is_nightly }}
         run: |
           set -euo pipefail
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
