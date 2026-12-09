@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest a new capability or workflow improvement in Lane
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      placeholder: What workflow is missing or difficult today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      placeholder: Describe what you want Lane to do.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Optional references, mockups, or target platforms (macOS, Windows, Linux).
+    validations:
+      required: false

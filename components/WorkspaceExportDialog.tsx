@@ -145,7 +145,7 @@ function computeFooterHint(
         : `Interactive ${count}-screen HTML prototype`;
     case "figma-svg":
       return count === 1
-        ? "Paste directly into Figma for editable vector layers"
+        ? "Editable Figma vector SVG"
         : `Batch export ${count} frames as Figma SVGs`;
     case "react-tailwind":
       return count === 1
@@ -309,21 +309,21 @@ function exportCodeFrames(params: {
   return exportBatchFrames(params.slug, params.ids, params.format, params.theme, params.dest).ok;
 }
 
-function exportPngSelection(
+async function exportPngSelection(
   slug: string,
   ids: string[],
   theme: "light" | "dark",
   dest: string,
-): boolean {
+): Promise<boolean> {
   if (ids.length === 0) return false;
   const firstId = ids[0];
   if (ids.length === 1 && firstId) {
-    return exportFrameToPng(slug, firstId, dest).ok;
+    return (await exportFrameToPng(slug, firstId, dest)).ok;
   }
   return exportBatchFrames(slug, ids, "png", theme, dest).ok;
 }
 
-function executeExportSubmit(params: {
+async function executeExportSubmit(params: {
   slug: string;
   format: ExportFormat;
   tokenFormat: TokenExportFormat;
@@ -332,7 +332,7 @@ function executeExportSubmit(params: {
   start: string | null;
   dest: string;
   preview: ExportPreviewOutcome | null;
-}): boolean {
+}): Promise<boolean> {
   switch (params.format) {
     case "html": {
       if (!params.start || params.ids.length === 0) return false;
@@ -346,7 +346,7 @@ function executeExportSubmit(params: {
     case "swiftui":
       return exportCodeFrames(params);
     case "png":
-      return exportPngSelection(params.slug, params.ids, params.theme, params.dest);
+      return await exportPngSelection(params.slug, params.ids, params.theme, params.dest);
   }
 }
 
@@ -839,7 +839,7 @@ export function WorkspaceExportDialog(props: {
   const submit = () => {
     const dest = props.dialog.destination().trim();
     if (!dest) return;
-    const ok = executeExportSubmit({
+    void executeExportSubmit({
       slug: props.slug,
       format: props.dialog.format(),
       tokenFormat: props.dialog.tokenFormat(),
@@ -848,8 +848,9 @@ export function WorkspaceExportDialog(props: {
       start: startFrameId(),
       dest,
       preview: codePreview(),
+    }).then((ok) => {
+      if (ok) props.dialog.close();
     });
-    if (ok) props.dialog.close();
   };
 
   const submitHtmlAndOpen = () => {
@@ -882,8 +883,9 @@ export function WorkspaceExportDialog(props: {
     );
     const defaultName = trailingSep ? fallbackName : basenamePath(cur) || fallbackName;
     const defaultDir = trailingSep ? cur : dirnamePath(cur) || undefined;
-    const picked = pickExportSavePath(defaultName, defaultDir);
-    if (picked) props.dialog.setDestination(picked);
+    void pickExportSavePath(defaultName, defaultDir).then((picked) => {
+      if (picked) props.dialog.setDestination(picked);
+    });
   };
 
   return (

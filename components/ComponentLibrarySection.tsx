@@ -89,7 +89,7 @@ export function SaveComponentTrigger(props: {
   const closeForm = () => { open.set(false); setFocused(false); };
   const toggleForm = () => {
     if (open()) { closeForm(); return; }
-    draft.set(props.defaultName.trim() || "Component");
+    draft.set("");
     open.set(true);
   };
 

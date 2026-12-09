@@ -252,8 +252,8 @@ export function refreshFileRevisions(slug: string): boolean {
   return refreshFileRevisionsDiff(slug) !== "failed";
 }
 
-export function pickExportSavePath(defaultName: string, defaultDir?: string): string | null {
-  try { return nativePickSavePath(defaultName, defaultDir); } catch { return null; }
+export async function pickExportSavePath(defaultName: string, defaultDir?: string): Promise<string | null> {
+  try { return await nativePickSavePath(defaultName, defaultDir); } catch { return null; }
 }
 
 const bumpProjectFilePreviews = (slug: string) => {
@@ -1052,11 +1052,11 @@ export function exportWorkspaceHtml(slug: string, entireProject = false, destPat
   return exportFramesToHtml(slug, frames.map((f) => f.id), start.id, trimmed || undefined);
 }
 
-export function exportFrameToPng(slug: string, frameId: string, destPath?: string): PngExport {
+export async function exportFrameToPng(slug: string, frameId: string, destPath?: string): Promise<PngExport> {
   const frame = projectBySlug(slug)?.project.frames.find((f) => f.id === frameId);
   if (!frame) return { ok: false, error: "Frame not found" };
   try {
-    const path = nativeExportFramePng(slug, frame.file, frame.width, frame.height, destPath);
+    const path = await nativeExportFramePng(slug, frame.file, frame.width, frame.height, destPath);
     setSaveStatus(`Exported PNG to ${path}`, "success");
     return { ok: true, path };
   } catch (err) {

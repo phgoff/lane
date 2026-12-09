@@ -5,6 +5,7 @@ import {
   nativeSnapshotCaptureRaceCandidate,
   nativeSnapshotCloneFrame,
   nativeSnapshotIndex,
+  nativeSnapshotWaitReady,
 } from "../bridge/core";
 import type { DesignFrame } from "../types";
 import { currentLoopbackOrigin, projectBySlug } from "./projects";
@@ -280,8 +281,10 @@ function addProjectSnapshotKeys(slug: string, keys: readonly string[]): void {
 }
 
 const STARTUP_REFRESH_DELAYS_MS = [120, 400, 1000] as const;
-const POST_CAPTURE_POLL_DELAYS_MS = [40, 80, 120, 180, 250, 350, 500, 800, 1400, 2500, 4000] as const;
+const SNAPSHOT_WAIT_TIMEOUT_MS = 10_000;
+const FALLBACK_POLL_DELAYS_MS = [120, 400, 1200] as const;
 const startupRefreshTimers = new Map<string, ReturnType<typeof setTimeout>[]>();
+const inFlightKeyWaits = new Set<string>();
 const prefetchedUrls = new Set<string>();
 
 export function snapshotKey(
@@ -608,20 +611,20 @@ export function deferFrameSnapshotCaptures(): void {
   cameraIdleAt = Date.now() + GESTURE_DEFER_MS;
 }
 
-function pollForCapturedKey(
+function pollForCapturedKeyFallback(
   slug: string,
-  expectedKey: string | null,
-  attempt = 0,
+  expectedKey: string,
+  attempt: number,
   onMissing?: () => void,
   verifyComplete?: () => string,
 ): void {
-  if (attempt >= POST_CAPTURE_POLL_DELAYS_MS.length) {
-    if (onMissing) onMissing();
+  if (attempt >= FALLBACK_POLL_DELAYS_MS.length) {
+    onMissing?.();
     return;
   }
   setTimeout(() => {
     const keys = syncSnapshotList(slug);
-    if (expectedKey && keys.includes(expectedKey)) {
+    if (keys.includes(expectedKey)) {
       if (!verifyComplete) {
         markSnapshotTilesReady(slug, expectedKey);
         return;
@@ -633,8 +636,71 @@ function pollForCapturedKey(
         return;
       }
     }
-    pollForCapturedKey(slug, expectedKey, attempt + 1, onMissing, verifyComplete);
-  }, POST_CAPTURE_POLL_DELAYS_MS[attempt]);
+    pollForCapturedKeyFallback(slug, expectedKey, attempt + 1, onMissing, verifyComplete);
+  }, FALLBACK_POLL_DELAYS_MS[attempt]);
+}
+
+async function finishTiledCaptureWait(
+  slug: string,
+  expectedKey: string,
+  tileCount: number,
+  verifyComplete: () => string,
+  onMissing?: () => void,
+): Promise<void> {
+  const verified = verifyComplete();
+  if (verified) {
+    markSnapshotTilesReady(slug, verified);
+    prefetchSnapshotKeys(slug, [verified]);
+    return;
+  }
+  if (platform.os !== "macos" || tileCount <= 0) return;
+  const lastTileKey = `${expectedKey}-r${tileCount - 1}`;
+  const tilesReady = await nativeSnapshotWaitReady(slug, lastTileKey, SNAPSHOT_WAIT_TIMEOUT_MS);
+  if (tilesReady) {
+    syncSnapshotList(slug);
+    const verifiedAfterTiles = verifyComplete();
+    if (verifiedAfterTiles) {
+      markSnapshotTilesReady(slug, verifiedAfterTiles);
+      prefetchSnapshotKeys(slug, [verifiedAfterTiles]);
+      return;
+    }
+  }
+  onMissing?.();
+}
+
+async function waitForCapturedKey(
+  slug: string,
+  expectedKey: string | null,
+  tileCount: number,
+  onMissing?: () => void,
+  verifyComplete?: () => string,
+): Promise<void> {
+  if (!expectedKey) {
+    onMissing?.();
+    return;
+  }
+  const waitId = `${slug}\0${expectedKey}`;
+  if (inFlightKeyWaits.has(waitId)) return;
+  inFlightKeyWaits.add(waitId);
+  try {
+    const ready = await nativeSnapshotWaitReady(slug, expectedKey, SNAPSHOT_WAIT_TIMEOUT_MS);
+    if (ready === null) {
+      pollForCapturedKeyFallback(slug, expectedKey, 0, onMissing, verifyComplete);
+      return;
+    }
+    const keys = syncSnapshotList(slug);
+    if (!ready && !keys.includes(expectedKey)) {
+      onMissing?.();
+      return;
+    }
+    if (!verifyComplete) {
+      markSnapshotTilesReady(slug, expectedKey);
+      return;
+    }
+    await finishTiledCaptureWait(slug, expectedKey, tileCount, verifyComplete, onMissing);
+  } finally {
+    inFlightKeyWaits.delete(waitId);
+  }
 }
 
 const raceCaptureRetries = new Map<string, number>();
@@ -660,10 +726,11 @@ function dispatchSnapshotCaptureTask(task: SnapshotCapture): boolean {
       prefetchSnapshotKeys(task.slug, [key]);
       return false;
     }
-    pollForCapturedKey(
+    const tileCount = task.height > SNAPSHOT_TILE_MIN_HEIGHT ? Math.ceil(task.height / SNAPSHOT_TILE_HEIGHT) : 0;
+    void waitForCapturedKey(
       task.slug,
       task.expectedKey,
-      0,
+      tileCount,
       () => {
         const retries = raceCaptureRetries.get(task.expectedKey) ?? 0;
         if (retries >= 2) return;
@@ -679,7 +746,7 @@ function dispatchSnapshotCaptureTask(task: SnapshotCapture): boolean {
           task.revision,
         );
       },
-      task.height > SNAPSHOT_TILE_MIN_HEIGHT ? checkRace : undefined,
+      tileCount > 0 ? checkRace : undefined,
     );
     return true;
   }
@@ -700,12 +767,14 @@ function dispatchSnapshotCaptureTask(task: SnapshotCapture): boolean {
     prefetchSnapshotKeys(slug, [key]);
     return false;
   }
-  pollForCapturedKey(
+  const height = frameMeta?.height ?? 0;
+  const tileCount = height > SNAPSHOT_TILE_MIN_HEIGHT ? Math.ceil(height / SNAPSHOT_TILE_HEIGHT) : 0;
+  void waitForCapturedKey(
     slug,
     expectedKey,
-    0,
+    tileCount,
     undefined,
-    (frameMeta?.height ?? 0) > SNAPSHOT_TILE_MIN_HEIGHT ? checkFrame : undefined,
+    tileCount > 0 ? checkFrame : undefined,
   );
   return true;
 }

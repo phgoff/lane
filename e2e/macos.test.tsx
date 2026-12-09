@@ -1842,3 +1842,55 @@ test("races place without overlapping, render building beam chip, and clip zoome
   }
   await app.press("id:race-board >> role:button[Close]");
 }, 60000);
+
+test("Import Studio, Export Studio, and Component Library work end-to-end on real macOS core", async () => {
+  const app = await open("../App.tsx", MAC_OPTS);
+  await app.press("E2E Delivery Studio");
+  await app.waitFor('text:h1 · "Your cart"');
+
+  // 1. Save a selected element into _components/ and verify it appears in Component Library.
+  await app.press('text:h1 · "Your cart"');
+  await app.waitFor("id:save-element-component-btn");
+  await app.press("id:save-element-component-btn");
+  await app.waitFor("id:save-component-name-input");
+  await app.type("id:save-component-name-input", "Cart Heading");
+  await app.press("id:confirm-save-component-btn");
+  await app.waitFor("id:component-row-cart-heading", { timeout: 6000 });
+  await app.screenshot(".e2e-shots/48-component-library-light.png");
+
+  // 2. Open Export Studio, inspect Figma SVG + React + Tokens previews + Repo Sync bar.
+  await app.press("id:export-html-toolbar");
+  await app.waitFor("id:export-html-dialog");
+  await app.waitFor("id:repo-sync-bar");
+  await app.press("id:export-format-figma-svg");
+  await app.waitFor("id:export-code-preview");
+  await app.wait(200);
+  await app.screenshot(".e2e-shots/48-export-studio-figma-light.png");
+  await app.setColorScheme("dark");
+  await app.wait(200);
+  await app.screenshot(".e2e-shots/48-export-studio-figma-dark.png");
+  await app.setColorScheme("light");
+  await app.press("id:export-format-react-tailwind");
+  await app.wait(150);
+  await app.press("id:export-format-tokens");
+  await app.wait(150);
+  await app.keyboard.press("Escape");
+  await app.waitFor("id:export-html-dialog", { state: "gone" });
+
+  // 3. Open Import Studio, paste a real SVG, and confirm the imported frame mounts on canvas.
+  await app.press("id:import-toolbar");
+  await app.waitFor("id:import-dialog");
+  await app.screenshot(".e2e-shots/48-import-studio-figma-light.png");
+  await app.press("id:import-tab-paste");
+  await app.waitFor("id:import-paste-input");
+  await app.type("id:import-paste-title-input", "Promo Banner");
+  await app.type(
+    "id:import-paste-input",
+    '<svg xmlns="http://www.w3.org/2000/svg" width="360" height="180" viewBox="0 0 360 180"><rect width="360" height="180" rx="16" fill="var(--color-accent)"/><text x="24" y="96" fill="var(--color-on-accent)" font-size="24">Promo</text></svg>',
+  );
+  await app.wait(150);
+  await app.screenshot(".e2e-shots/48-import-studio-paste-light.png");
+  await app.press("id:confirm-import-btn");
+  await app.waitFor("id:import-dialog", { state: "gone", timeout: 6000 });
+  await app.waitFor("Promo Banner", { timeout: 6000 });
+}, 60000);

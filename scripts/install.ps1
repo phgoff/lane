@@ -63,7 +63,35 @@ try {
 
   Write-Host "Fetching Lane ($channel) manifest..."
   $manifestPath = Join-Path $tempRoot "latest.json"
-  Invoke-WebRequest -Uri $manifestUrl -OutFile $manifestPath -UseBasicParsing
+  try {
+    Invoke-WebRequest -Uri $manifestUrl -OutFile $manifestPath -UseBasicParsing
+  } catch {
+    $statusCode = $null
+    $ex = $_.Exception
+    while ($null -ne $ex -and $null -eq $statusCode) {
+      if ($null -ne $ex.PSObject.Properties["Response"] -and $null -ne $ex.Response) {
+        $resp = $ex.Response
+        if ($null -ne $resp.PSObject.Properties["StatusCode"] -and $null -ne $resp.StatusCode) {
+          try {
+            $statusCode = [int]$resp.StatusCode
+          } catch {
+            $statusCode = $null
+          }
+        }
+      }
+      $ex = $ex.InnerException
+    }
+    if ($statusCode -eq 404 -and -not $Nightly) {
+      [Console]::Error.WriteLine("error: No Stable release is published yet. Run with -Nightly to install the latest Nightly build:")
+      [Console]::Error.WriteLine("  & ([scriptblock]::Create((irm https://raw.githubusercontent.com/$repo/main/scripts/install.ps1))) -Nightly")
+      exit 1
+    }
+    if ($null -ne $statusCode) {
+      [Console]::Error.WriteLine("error: Failed to fetch release manifest from $manifestUrl (HTTP $statusCode)")
+      exit 1
+    }
+    throw
+  }
 
   $manifest = Get-Content -Path $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
   $version = [string]$manifest.version

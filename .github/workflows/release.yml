@@ -79,7 +79,8 @@ jobs:
             if [ -n "${INPUT_VERSION:-}" ]; then
               VERSION="${INPUT_VERSION#v}"
             else
-              VERSION="${BASE_VER}-nightly.${DATE_STAMP}"
+              NEXT_PATCH=$(python3 -c 'import sys; a,b,c = [int(x) for x in sys.argv[1].split("-",1)[0].split("+",1)[0].split(".")]; print(f"{a}.{b}.{c+1}")' "$BASE_VER")
+              VERSION="${NEXT_PATCH}-nightly.${DATE_STAMP}.${BUILD}"
             fi
             IS_NIGHTLY="true"
           fi

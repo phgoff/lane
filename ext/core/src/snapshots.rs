@@ -1,5 +1,6 @@
 use crate::{checkpoints::safe_path, frame_server, schema::DesignFrame};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use event_listener::{Event, Listener};
 use image::codecs::jpeg::JpegEncoder;
 use image::{ImageReader, RgbImage};
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,7 @@ use std::io::{self, Cursor, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const QUOTA_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const EVICT_TARGET_NUM: u64 = 80;
@@ -30,9 +31,57 @@ const CAPTURE_WORKERS: usize = 3;
 const CACHE_BYTES_UNINIT: u64 = u64::MAX;
 const MAX_CACHED_MANIFESTS: usize = 64;
 const MAX_CACHED_SLUG_INDICES: usize = 128;
+const MAX_WAIT_READY_MS: u32 = 10_000;
 
 static CACHE_BYTES: AtomicU64 = AtomicU64::new(CACHE_BYTES_UNINIT);
 static CAPTURE_PAUSED: AtomicBool = AtomicBool::new(false);
+static CAPTURE_EVENT: OnceLock<Event> = OnceLock::new();
+static CAPTURE_GEN: AtomicU64 = AtomicU64::new(0);
+
+fn capture_event() -> &'static Event {
+    CAPTURE_EVENT.get_or_init(Event::new)
+}
+
+fn notify_capture_progress() {
+    CAPTURE_GEN.fetch_add(1, Ordering::Release);
+    capture_event().notify(usize::MAX);
+}
+
+/// Blocks the calling worker thread until `key` exists in `thumbs/<slug>/` or `timeout_ms`
+/// (capped at 10s) elapses, waking immediately on capture/save progress events.
+pub fn wait_for_snapshot_ready(
+    cache_root: &Path,
+    slug: &str,
+    key: &str,
+    timeout_ms: u32,
+) -> Result<bool, String> {
+    validate_key(key)?;
+    let _ = snapshot_dir(slug)?;
+    if resolve_snapshot_path_existing(cache_root, slug, key)?.is_some() {
+        return Ok(true);
+    }
+    let clamped_ms = timeout_ms.min(MAX_WAIT_READY_MS);
+    if clamped_ms == 0 {
+        return Ok(false);
+    }
+    let deadline = Instant::now() + Duration::from_millis(u64::from(clamped_ms));
+    loop {
+        let gen_before = CAPTURE_GEN.load(Ordering::Acquire);
+        let listener = capture_event().listen();
+        if resolve_snapshot_path_existing(cache_root, slug, key)?.is_some() {
+            return Ok(true);
+        }
+        if CAPTURE_GEN.load(Ordering::Acquire) != gen_before {
+            continue;
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        if listener.wait_deadline(deadline).is_none() {
+            return Ok(resolve_snapshot_path_existing(cache_root, slug, key)?.is_some());
+        }
+    }
+}
 
 /// Power-of-two snapshot pyramid level from native 2x Retina strips down to 1/8x overview.
 #[repr(u8)]
@@ -968,6 +1017,7 @@ fn save_with_quota(cache_root: &Path, slug: &str, key: &str, bytes: &[u8], quota
                 adjust_cache_bytes(pruned, false);
             }
         }
+        notify_capture_progress();
     }
     result.map(|()| key.to_owned()).map_err(|err| err.to_string())
 }
@@ -1150,6 +1200,7 @@ impl CapturePool {
                     .unwrap_or_else(|e| e.into_inner())
                     .in_flight
                     .remove(&self.1);
+                notify_capture_progress();
             }
         }
         loop {
@@ -2411,5 +2462,41 @@ mod tests {
             url_with_theme("http://127.0.0.1:4300/design-files/a/pages/home.html", ""),
             "http://127.0.0.1:4300/design-files/a/pages/home.html"
         );
+    }
+
+    #[test]
+    fn wait_for_snapshot_ready_wakes_immediately_when_capture_completes() {
+        let root = tempfile::tempdir().unwrap();
+        let png = STANDARD.decode(TEST_PNG).unwrap();
+        let key = "wk-push-rev1-light-393x852";
+
+        // Missing key times out cleanly without hanging.
+        assert!(!wait_for_snapshot_ready(root.path(), "demo", key, 20).unwrap());
+        assert!(wait_for_snapshot_ready(root.path(), "../bad", key, 20).is_err());
+        assert!(wait_for_snapshot_ready(root.path(), "demo", "../bad", 20).is_err());
+
+        // Background worker completes capture after a brief delay; waiter must wake right away.
+        let pool = CapturePool::new(1);
+        let root_bg = root.path().to_path_buf();
+        let png_bg = png.clone();
+        let t0 = Instant::now();
+        assert!(pool.enqueue(
+            format!("demo/{key}"),
+            Box::new(move || {
+                std::thread::sleep(Duration::from_millis(25));
+                save_snapshot(&root_bg, "demo", key, &png_bg).unwrap();
+            }),
+        ));
+
+        let ready = wait_for_snapshot_ready(root.path(), "demo", key, 5_000).unwrap();
+        let elapsed = t0.elapsed();
+        assert!(ready, "expected push wakeup once snapshot was saved");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "wait_for_snapshot_ready should wake immediately on capture progress, took {elapsed:?}"
+        );
+
+        // Already-present key returns immediately even with a zero timeout.
+        assert!(wait_for_snapshot_ready(root.path(), "demo", key, 0).unwrap());
     }
 }

@@ -693,11 +693,12 @@ impl DesignCore {
         frame_server::load_frame_html_in_dir(&proj_dir, &rel_file)
     }
 
-    /// Opens the native Save dialog. An empty result means the user cancelled.
-    pub fn pick_save_path(default_name: String, default_dir: String) -> Result<String, String> {
-        #[cfg(target_os = "macos")]
-        {
-            const SCRIPT: &str = r#"
+    /// Opens the native Save dialog off the main thread. An empty result means the user cancelled.
+    pub async fn pick_save_path(default_name: String, default_dir: String) -> Result<String, String> {
+        blocking(move || -> Result<String, String> {
+            #[cfg(target_os = "macos")]
+            {
+                const SCRIPT: &str = r#"
 on run argv
     set defaultName to item 1 of argv
     set defaultDir to item 2 of argv
@@ -712,54 +713,57 @@ on run argv
     end try
 end run
 "#;
-            let output = std::process::Command::new("/usr/bin/osascript")
-                .args(["-e", SCRIPT, "--", &default_name, &default_dir])
-                .output()
-                .map_err(|err| format!("Open macOS Save dialog: {err}"))?;
-            if !output.status.success() {
-                return Err(format!(
-                    "macOS Save dialog: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ));
-            }
-            let path = String::from_utf8(output.stdout).map_err(|err| err.to_string())?;
-            Ok(path.strip_suffix('\n').unwrap_or(&path).to_owned())
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let mut dialog = rfd::FileDialog::new().set_title("Export");
-            let trimmed_dir = default_dir.trim();
-            if !trimmed_dir.is_empty() {
-                let dir_path = paths::expand_home(trimmed_dir, &paths::user_home());
-                if dir_path.is_dir() {
-                    dialog = dialog.set_directory(&dir_path);
+                let output = std::process::Command::new("/usr/bin/osascript")
+                    .args(["-e", SCRIPT, "--", &default_name, &default_dir])
+                    .output()
+                    .map_err(|err| format!("Open macOS Save dialog: {err}"))?;
+                if !output.status.success() {
+                    return Err(format!(
+                        "macOS Save dialog: {}",
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    ));
                 }
+                let path = String::from_utf8(output.stdout).map_err(|err| err.to_string())?;
+                Ok(path.strip_suffix('\n').unwrap_or(&path).to_owned())
             }
-            let trimmed_name = default_name.trim();
-            if !trimmed_name.is_empty() {
-                dialog = dialog.set_file_name(trimmed_name);
-                if let Some(ext) = Path::new(trimmed_name)
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .filter(|e| !e.is_empty())
-                {
-                    let ext_lower = ext.to_ascii_lowercase();
-                    let label = match ext_lower.as_str() {
-                        "html" | "htm" => "HTML Document",
-                        "png" => "PNG Image",
-                        "svg" => "SVG Image",
-                        "json" => "JSON File",
-                        "css" => "CSS Stylesheet",
-                        _ => "Export File",
-                    };
-                    dialog = dialog.add_filter(label, &[ext_lower.as_str()]);
+            #[cfg(not(target_os = "macos"))]
+            {
+                let mut dialog = rfd::FileDialog::new().set_title("Export");
+                let trimmed_dir = default_dir.trim();
+                if !trimmed_dir.is_empty() {
+                    let dir_path = paths::expand_home(trimmed_dir, &paths::user_home());
+                    if dir_path.is_dir() {
+                        dialog = dialog.set_directory(&dir_path);
+                    }
                 }
+                let trimmed_name = default_name.trim();
+                if !trimmed_name.is_empty() {
+                    dialog = dialog.set_file_name(trimmed_name);
+                    if let Some(ext) = Path::new(trimmed_name)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .filter(|e| !e.is_empty())
+                    {
+                        let ext_lower = ext.to_ascii_lowercase();
+                        let label = match ext_lower.as_str() {
+                            "html" | "htm" => "HTML Document",
+                            "png" => "PNG Image",
+                            "svg" => "SVG Image",
+                            "json" => "JSON File",
+                            "css" => "CSS Stylesheet",
+                            _ => "Export File",
+                        };
+                        dialog = dialog.add_filter(label, &[ext_lower.as_str()]);
+                    }
+                }
+                Ok(dialog
+                    .save_file()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default())
             }
-            Ok(dialog
-                .save_file()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default())
-        }
+        })
+        .await
+        .map_err(|err| format!("Open save dialog failed: {err}"))?
     }
 
     /// Opens a native file-open dialog to attach one or more files. Empty when cancelled.
@@ -1083,8 +1087,8 @@ end run
         frame_server::export_html_in_dir(&dir, &slug, &project, &frames, &start, dest_path.as_deref())
     }
 
-    /// Exports a frame to PNG via native macOS QuickLook (`qlmanage`), returning the output path.
-    pub fn export_frame_png(
+    /// Exports a frame to PNG off the main thread, returning the output path.
+    pub async fn export_frame_png(
         slug: String,
         rel_file: String,
         dest_path: Option<String>,
@@ -1093,14 +1097,18 @@ end run
     ) -> Result<String, String> {
         let root = paths::resolve_design_root();
         let proj_dir = paths::project_dir_for_slug(&root, &slug)?;
-        frame_server::export_frame_png_in_dir(
-            &proj_dir,
-            &slug,
-            &rel_file,
-            dest_path.as_deref(),
-            width,
-            height,
-        )
+        blocking(move || {
+            frame_server::export_frame_png_in_dir(
+                &proj_dir,
+                &slug,
+                &rel_file,
+                dest_path.as_deref(),
+                width,
+                height,
+            )
+        })
+        .await
+        .map_err(|err| format!("PNG export failed: {err}"))?
     }
 
     /// Saves or clears the user's Figma Personal Access Token in Lane settings.
@@ -1445,6 +1453,18 @@ end run
     pub fn snapshot_index(slug: String) -> Result<String, String> {
         let index = snapshots::list_snapshot_index(&paths::resolve_cache_root(), &slug)?;
         serde_json::to_string(&index).map_err(|err| err.to_string())
+    }
+
+    /// Waits off the main thread until `key` lands in the snapshot cache (or `timeout_ms` elapses).
+    pub async fn snapshot_wait_ready(
+        slug: String,
+        key: String,
+        timeout_ms: u32,
+    ) -> Result<bool, String> {
+        let cache_root = paths::resolve_cache_root();
+        blocking(move || snapshots::wait_for_snapshot_ready(&cache_root, &slug, &key, timeout_ms))
+            .await
+            .map_err(|err| format!("Snapshot wait failed: {err}"))?
     }
 
     /// Pauses or resumes background WebKit snapshot captures during active canvas gestures.
@@ -2286,8 +2306,8 @@ end run
         race::start_race_in_dir(&proj_dir, &slug, &prompt, &harnesses)
     }
 
-    /// Creates isolated candidate workspaces for configured `{ harness, model, effort }` race slots.
-    pub fn race_start_slots(
+    /// Creates isolated candidate workspaces for configured `{ harness, model, effort }` race slots off the main thread.
+    pub async fn race_start_slots(
         slug: String,
         prompt: String,
         slots: Vec<RaceSlotInput>,
@@ -2295,7 +2315,9 @@ end run
         ensure_writable(&slug)?;
         let root = paths::resolve_design_root();
         let proj_dir = paths::project_dir_for_slug(&root, &slug)?;
-        race::start_race_slots_in_dir(&proj_dir, &slug, &prompt, &slots)
+        blocking(move || race::start_race_slots_in_dir(&proj_dir, &slug, &prompt, &slots))
+            .await
+            .map_err(|err| format!("Start race failed: {err}"))?
     }
 
     /// Runs all candidates in `race_id` in parallel inside their isolated workspaces
@@ -2340,12 +2362,16 @@ end run
         race::set_blind_mode_in_dir(&proj_dir, &race_id, blind_mode, blind_revealed)
     }
 
-    /// Renders and exports a shareable 16:9 Race Card PNG under `<proj>/_races/<race_id>/`.
-    pub fn race_export_card(slug: String, race_id: String, theme: String) -> Result<String, String> {
+    /// Renders and exports a shareable 16:9 Race Card PNG under `<proj>/_races/<race_id>/` off the main thread.
+    pub async fn race_export_card(slug: String, race_id: String, theme: String) -> Result<String, String> {
         let root = paths::resolve_design_root();
         let proj_dir = paths::project_dir_for_slug(&root, &slug)?;
         let origin = Self::frame_server_origin();
-        race::export_race_card_in_dir(&proj_dir, &slug, &race_id, &theme, origin.as_deref())
+        blocking(move || {
+            race::export_race_card_in_dir(&proj_dir, &slug, &race_id, &theme, origin.as_deref())
+        })
+        .await
+        .map_err(|err| format!("Race card export failed: {err}"))?
     }
 
     /// Discards and removes a race directory under `<proj>/_races/<race_id>/`.

@@ -235,7 +235,7 @@ export function CommandPalette(props: { slug: string }) {
     "export-prototype": () => exportWorkspaceHtml(props.slug, true),
     "export-png": () => {
       const fid = activeFrameId();
-      if (fid) exportFrameToPng(props.slug, fid);
+      if (fid) void exportFrameToPng(props.slug, fid);
     },
     "derive-oklch": runDeriveOklch,
     undo: () => undoProject(props.slug),

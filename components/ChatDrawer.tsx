@@ -21,7 +21,7 @@ import {
   prewarmHarnessCatalogs, projectBySlug, queuedChatMessages, referencesForProject,
   removeQueuedChatMessage, replaceComposerSkillTrigger, resolveSelectionContext, respondAcpPermission, respondAcpQuestion, runningTurnDurationMs,
   selectedFrameIds, sessionContextSnapshot, setAutoCompactEnabled, shouldOfferContinueForMessage, showToast, skillsForProject,
-  submitAcpChatMessage, toggleFrameInSelection, toggleTurnUndo, topRedoTurnId, topUndoTurnId,
+  streamingAssistantText, submitAcpChatMessage, toggleFrameInSelection, toggleTurnUndo, topRedoTurnId, topUndoTurnId,
   type ContextMeterLevel, type SelectionContextChip, type SessionContextSnapshot,
 } from "../store";
 import type { AgentActivityStep, ChatMessage, McpSearchCard, SkillSummary } from "../types";
@@ -756,6 +756,12 @@ function ChatMessageRow(props: {
   const nonElementPills = computed(() => userParsed().pills.filter((p) => p.kind !== "element"));
   const collapseElements = () => elementPills().length > 3;
   const turnDuration = () => (isTurnRunning() ? runningTurnDurationMs(props.slug, props.msg.id, props.msg.stepDurationMs ?? 0) : (props.msg.stepDurationMs ?? 0));
+  const assistantContent = () => {
+    if (!isTurnRunning()) return props.msg.content;
+    const live = streamingAssistantText(props.slug, props.msg.id);
+    return live ? `${props.msg.content}${live}` : props.msg.content;
+  };
+  const hasAssistantContent = computed(() => Boolean(assistantContent().trim()));
   const canStepTurn = () => {
     const id = props.msg.turnCheckpointId;
     if (!id || projectBySlug(props.slug)?.source !== "rust") return true;
@@ -858,13 +864,13 @@ function ChatMessageRow(props: {
           <If when={hasMcpCards()}>
             <McpReferenceCardGrid slug={props.slug} cards={props.msg.mcpCards ?? []} onAttachPrompt={props.onAttachPrompt} onAttachFrame={props.onAttachFrame} onPreview={props.onPreviewCard} />
           </If>
-          <If when={Boolean(props.msg.content.trim())}>
+          <If when={hasAssistantContent()}>
             <View class="gap-1">
               <If
                 when={isTurnRunning()}
                 else={<TextView markdown={props.msg.content} selectable links="open" classes={props.classes.assistant} />}
               >
-                <Text class={`flex-1 ${chatControl} text-foreground`}>{props.msg.content}</Text>
+                <Text class={`flex-1 ${chatControl} text-foreground`}>{assistantContent()}</Text>
               </If>
             </View>
           </If>
@@ -896,7 +902,7 @@ function ChatMessageRow(props: {
               onUndo={() => toggleTurnUndo(props.slug, props.msg.id)}
             />
           </If>
-          <If when={isTurnRunning() && (hasMcpCards() || Boolean(props.msg.content.trim()))}>
+          <If when={isTurnRunning() && (hasMcpCards() || hasAssistantContent())}>
             <LiveTurnStatusStrip steps={activity()} durationMs={turnDuration()} />
           </If>
         </View>
