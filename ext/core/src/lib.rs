@@ -490,21 +490,24 @@ fn persist_project(
     Ok(next)
 }
 
+#[cfg(target_os = "macos")]
 fn cg_modifier_held(mask: u64) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        #[link(name = "CoreGraphics", kind = "framework")]
-        extern "C" {
-            fn CGEventSourceFlagsState(state: i32) -> u64;
-        }
-        const COMBINED_SESSION_STATE: i32 = 0;
-        // SAFETY: the Core Graphics call takes a valid state ID and returns flags by value.
-        unsafe { CGEventSourceFlagsState(COMBINED_SESSION_STATE) & mask != 0 }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceFlagsState(state: i32) -> u64;
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = mask;
-        false
+    const COMBINED_SESSION_STATE: i32 = 0;
+    // SAFETY: the Core Graphics call takes a valid state ID and returns flags by value.
+    unsafe { CGEventSourceFlagsState(COMBINED_SESSION_STATE) & mask != 0 }
+}
+
+#[cfg(windows)]
+fn win_key_held(vk: u16) -> bool {
+    // SAFETY: `GetAsyncKeyState` is a pure read-only Win32 query taking a virtual-key code.
+    unsafe {
+        (windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(i32::from(vk)) as u16)
+            & 0x8000
+            != 0
     }
 }
 
@@ -531,15 +534,37 @@ impl DesignCore {
         std::env::var("LANE_PERF_REPORT_DIR").unwrap_or_default()
     }
 
-    /// Reads Command while AppKit's text editor owns keyboard focus.
+    /// Reads the primary shortcut modifier (Command on macOS, Control on Windows).
     pub fn command_key_held() -> bool {
-        cg_modifier_held(1 << 20)
+        #[cfg(target_os = "macos")]
+        {
+            cg_modifier_held(1 << 20)
+        }
+        #[cfg(windows)]
+        {
+            win_key_held(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL)
+        }
+        #[cfg(all(not(target_os = "macos"), not(windows)))]
+        {
+            false
+        }
     }
 
-    /// Reads Shift directly from CoreGraphics session flags so Shift+Click / Shift+Drag
-    /// works reliably on macOS even when PressEvent omits `modifiers`.
+    /// Reads Shift directly from OS input state so Shift+Click / Shift+Drag
+    /// works reliably even when PressEvent omits `modifiers`.
     pub fn shift_key_held() -> bool {
-        cg_modifier_held(1 << 17)
+        #[cfg(target_os = "macos")]
+        {
+            cg_modifier_held(1 << 17)
+        }
+        #[cfg(windows)]
+        {
+            win_key_held(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT)
+        }
+        #[cfg(all(not(target_os = "macos"), not(windows)))]
+        {
+            false
+        }
     }
 
     /// Returns the resolved absolute path of `designRoot` from
@@ -703,9 +728,11 @@ impl DesignCore {
         frame_server::load_frame_html_in_dir(&proj_dir, &rel_file)
     }
 
-    /// Opens the macOS Save dialog. An empty result means the user cancelled.
+    /// Opens the native Save dialog. An empty result means the user cancelled.
     pub fn pick_save_path(default_name: String, default_dir: String) -> Result<String, String> {
-        const SCRIPT: &str = r#"
+        #[cfg(target_os = "macos")]
+        {
+            const SCRIPT: &str = r#"
 on run argv
     set defaultName to item 1 of argv
     set defaultDir to item 2 of argv
@@ -720,21 +747,57 @@ on run argv
     end try
 end run
 "#;
-        let output = std::process::Command::new("/usr/bin/osascript")
-            .args(["-e", SCRIPT, "--", &default_name, &default_dir])
-            .output()
-            .map_err(|err| format!("Open macOS Save dialog: {err}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "macOS Save dialog: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
+            let output = std::process::Command::new("/usr/bin/osascript")
+                .args(["-e", SCRIPT, "--", &default_name, &default_dir])
+                .output()
+                .map_err(|err| format!("Open macOS Save dialog: {err}"))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "macOS Save dialog: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+            let path = String::from_utf8(output.stdout).map_err(|err| err.to_string())?;
+            Ok(path.strip_suffix('\n').unwrap_or(&path).to_owned())
         }
-        let path = String::from_utf8(output.stdout).map_err(|err| err.to_string())?;
-        Ok(path.strip_suffix('\n').unwrap_or(&path).to_owned())
+        #[cfg(not(target_os = "macos"))]
+        {
+            let mut dialog = rfd::FileDialog::new().set_title("Export");
+            let trimmed_dir = default_dir.trim();
+            if !trimmed_dir.is_empty() {
+                let dir_path = paths::expand_home(trimmed_dir, &paths::user_home());
+                if dir_path.is_dir() {
+                    dialog = dialog.set_directory(&dir_path);
+                }
+            }
+            let trimmed_name = default_name.trim();
+            if !trimmed_name.is_empty() {
+                dialog = dialog.set_file_name(trimmed_name);
+                if let Some(ext) = Path::new(trimmed_name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .filter(|e| !e.is_empty())
+                {
+                    let ext_lower = ext.to_ascii_lowercase();
+                    let label = match ext_lower.as_str() {
+                        "html" | "htm" => "HTML Document",
+                        "png" => "PNG Image",
+                        "svg" => "SVG Image",
+                        "json" => "JSON File",
+                        "css" => "CSS Stylesheet",
+                        _ => "Export File",
+                    };
+                    dialog = dialog.add_filter(label, &[ext_lower.as_str()]);
+                }
+            }
+            Ok(dialog
+                .save_file()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default())
+        }
     }
 
-    /// Opens a native macOS file-open sheet to attach one or more files. Empty when cancelled.
+    /// Opens a native file-open dialog to attach one or more files. Empty when cancelled.
     pub async fn pick_open_files(prompt: String, default_dir: String) -> Result<Vec<String>, String> {
         #[cfg(target_os = "macos")]
         {
@@ -783,8 +846,29 @@ end run
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (prompt, default_dir);
-            Ok(Vec::new())
+            blocking(move || -> Result<Vec<String>, String> {
+                let title = if prompt.trim().is_empty() {
+                    "Attach Files"
+                } else {
+                    prompt.trim()
+                };
+                let mut dialog = rfd::FileDialog::new().set_title(title);
+                let trimmed_dir = default_dir.trim();
+                if !trimmed_dir.is_empty() {
+                    let dir_path = paths::expand_home(trimmed_dir, &paths::user_home());
+                    if dir_path.is_dir() {
+                        dialog = dialog.set_directory(&dir_path);
+                    }
+                }
+                Ok(dialog
+                    .pick_files()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect())
+            })
+            .await
+            .map_err(|err| format!("Open file picker failed: {err}"))?
         }
     }
 
@@ -1876,7 +1960,7 @@ fn create_project_in_dir(root: &Path, name: &str) -> Result<DesignProjectSummary
     }
     let project = DesignProject {
         name: trimmed.to_string(),
-        summary: Some("Created in Lane for macOS.".to_string()),
+        summary: Some("Created in Lane.".to_string()),
         rounds: None,
         updated: Some(format!("{}", acp::now_ms() as u64)),
         archived: None,
@@ -1976,14 +2060,71 @@ fn duplicate_project_in_dir(root: &Path, slug: &str) -> Result<DesignProjectSumm
     })
 }
 
+#[cfg(unix)]
+fn rename_project_noreplace(src: &Path, dest: &Path) -> Result<(), std::io::Error> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    use rustix::io::Errno;
+
+    match renameat_with(CWD, src, CWD, dest, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(Errno::EXIST) => Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "destination already exists",
+        )),
+        Err(e) => Err(std::io::Error::from_raw_os_error(e.raw_os_error())),
+    }
+}
+
+#[cfg(windows)]
+fn rename_project_noreplace(src: &Path, dest: &Path) -> Result<(), std::io::Error> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{
+        GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS,
+    };
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+
+    let src_w: Vec<u16> = src
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let dest_w: Vec<u16> = dest
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: Both slices are valid NUL-terminated UTF-16 paths for the duration of the call.
+    let ok = unsafe { MoveFileW(src_w.as_ptr(), dest_w.as_ptr()) };
+    if ok != 0 {
+        return Ok(());
+    }
+    // SAFETY: Reading thread-local Win32 error immediately after a failed Win32 call.
+    let err = unsafe { GetLastError() };
+    if err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "destination already exists",
+        ));
+    }
+    Err(std::io::Error::from_raw_os_error(err as i32))
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn rename_project_noreplace(src: &Path, dest: &Path) -> Result<(), std::io::Error> {
+    if dest.exists() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "destination already exists",
+        ));
+    }
+    fs::rename(src, dest)
+}
+
 fn publish_project(
     root: &Path,
     project: DesignProject,
     populate: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<DesignProjectSummary, String> {
-    use rustix::fs::{renameat_with, RenameFlags, CWD};
-    use rustix::io::Errno;
-
     fs::create_dir_all(root).map_err(|e| format!("Failed creating designRoot: {e}"))?;
     let stage = tempfile::Builder::new()
         .prefix(".project-")
@@ -2002,7 +2143,7 @@ fn publish_project(
     let mut slug = base_slug.clone();
     for suffix in 2u64.. {
         let dest = paths::project_dir_for_slug(root, &slug)?;
-        match renameat_with(CWD, stage.path(), CWD, &dest, RenameFlags::NOREPLACE) {
+        match rename_project_noreplace(stage.path(), &dest) {
             Ok(()) => {
                 // The original path is free for reuse after the rename.
                 let _ = stage.keep();
@@ -2012,7 +2153,9 @@ fn publish_project(
                     project_dir: dest.to_string_lossy().into_owned(),
                 });
             }
-            Err(Errno::EXIST) => slug = format!("{base_slug}-{suffix}"),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                slug = format!("{base_slug}-{suffix}");
+            }
             Err(e) => return Err(format!("Publish project {}: {e}", dest.display())),
         }
     }
@@ -2136,6 +2279,7 @@ mod tests {
         assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
     }
 
+    #[cfg(unix)]
     #[test]
     fn turn_journals_survive_a_process_restart() {
         const MARKER: &str = "LANE_TEST_RESTART_TURN";

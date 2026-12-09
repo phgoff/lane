@@ -182,17 +182,40 @@ fn parse_embedded_json_values(text: &str) -> Vec<Value> {
     values
 }
 
+fn decode_file_uri_to_local_path(raw_uri: &str) -> Option<String> {
+    let decoded = percent_encoding::percent_decode_str(raw_uri)
+        .decode_utf8()
+        .ok()?;
+    let trimmed = decoded.trim();
+    // On Windows, `file:///C:/path/to/img.png` leaves a leading `/C:/...` after stripping `file://`.
+    let bytes = trimmed.as_bytes();
+    let normalized = if bytes.len() >= 4
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && (bytes[3] == b'/' || bytes[3] == b'\\')
+    {
+        &trimmed[1..]
+    } else {
+        trimmed
+    };
+    (!normalized.is_empty()).then(|| normalized.to_string())
+}
+
 fn extract_offloaded_images(text: &str) -> Vec<ExtractedBlock> {
     text.lines()
         .filter(|l| l.contains("file://") && (l.contains("Resource offloaded to") || l.contains("offloaded to")))
         .filter_map(|line| {
             let (_, after) = line.trim().split_once("file://")?;
             let raw_uri = after.split(|c: char| matches!(c, ']' | ')' | '"' | '\'') || c.is_whitespace()).next()?.trim();
-            let local_path = percent_encoding::percent_decode_str(raw_uri).decode_utf8().ok()?;
-            let url = local_path.starts_with('/').then(|| resolve_local_image_url(&local_path)).flatten()?;
+            let local_path = decode_file_uri_to_local_path(raw_uri)?;
+            let url = Path::new(&local_path)
+                .is_absolute()
+                .then(|| resolve_local_image_url(&local_path))
+                .flatten()?;
             let (mime, data) = url.strip_prefix("data:").and_then(|r| r.split_once(";base64,"))
                 .map_or_else(|| (String::new(), url.clone()), |(m, d)| (m.to_string(), d.to_string()));
-            Some(ExtractedBlock::Image { mime, data, file_path: Some(local_path.into_owned()) })
+            Some(ExtractedBlock::Image { mime, data, file_path: Some(local_path) })
         })
         .collect()
 }
@@ -394,7 +417,7 @@ impl CardAccumulator<'_> {
     }
 
     fn ingest_image(&mut self, mime: String, data: String, file_path: Option<String>) {
-        let uri = if mime.is_empty() && data.starts_with('/') { data }
+        let uri = if mime.is_empty() && (data.starts_with('/') || data.starts_with("http://") || data.starts_with("https://")) { data }
             else { STANDARD.decode(&data).ok().and_then(|b| cache_thumbnail(&b)).unwrap_or_else(|| format!("data:{mime};base64,{data}")) };
         if let Some((targets, from_marker)) = self.pending_targets.pop_front() {
             if let Some(idx) = targets.iter().find_map(|t| self.index_by_id.get(t).copied()) {
@@ -581,13 +604,30 @@ mod tests {
 
     #[test]
     fn extracts_video_path_and_middle_timestamp_from_video_section() {
+        let clip_path = if cfg!(windows) {
+            r"C:\Users\example\assets\site\acme\clip.mp4"
+        } else {
+            "/Users/example/assets/site/acme/clip.mp4"
+        };
         let val = json!({
             "id": "web-section-acme-1", "kind": "section", "site": "Acme", "title": "Acme: / video section",
-            "media": {"kind": "video", "original_path": "/Users/example/assets/site/acme/clip.mp4", "duration_ms": 7617, "local_frame_timestamps_ms": [250, 3817, 7533]}
+            "media": {"kind": "video", "original_path": clip_path, "duration_ms": 7617, "local_frame_timestamps_ms": [250, 3817, 7533]}
         });
         assert_eq!(
             extract_video_path_and_timestamp_from_obj(val.as_object().unwrap()),
-            Some(("/Users/example/assets/site/acme/clip.mp4".to_string(), 3817.0))
+            Some((clip_path.to_string(), 3817.0))
+        );
+    }
+
+    #[test]
+    fn decodes_unix_and_windows_file_uris_cleanly() {
+        assert_eq!(
+            decode_file_uri_to_local_path("/tmp/shot%201.png").as_deref(),
+            Some("/tmp/shot 1.png")
+        );
+        assert_eq!(
+            decode_file_uri_to_local_path("/C:/LaneTest/Fixtures/shot%201.png").as_deref(),
+            Some("C:/LaneTest/Fixtures/shot 1.png")
         );
     }
 }

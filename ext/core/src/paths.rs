@@ -2,13 +2,20 @@ use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::env;
+use std::ffi::OsString;
 use std::fs;
+#[cfg(unix)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Stdio;
 use std::sync::{Mutex, RwLock};
+#[cfg(unix)]
 use std::thread;
-use std::time::{Duration, SystemTime};
+#[cfg(unix)]
+use std::time::Duration;
+use std::time::SystemTime;
 
 fn default_true() -> bool {
     true
@@ -309,22 +316,47 @@ fn validate_settings(settings: &LaneSettings) -> Result<(), String> {
     Ok(())
 }
 
-/// Expands a leading `~` or `~/` using the current user's home directory.
+/// Expands a leading `~`, `~/`, or `~\` using the current user's home directory.
 pub fn expand_home(raw: &str, home: &Path) -> PathBuf {
     if raw == "~" {
         return home.to_path_buf();
     }
-    if let Some(rest) = raw.strip_prefix("~/") {
+    if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
         return home.join(rest);
     }
     PathBuf::from(raw)
 }
 
+fn resolve_user_home_from(
+    home: Option<OsString>,
+    userprofile: Option<OsString>,
+    homedrive: Option<OsString>,
+    homepath: Option<OsString>,
+) -> PathBuf {
+    if let Some(value) = home.filter(|v| !v.is_empty()) {
+        return PathBuf::from(value);
+    }
+    if let Some(value) = userprofile.filter(|v| !v.is_empty()) {
+        return PathBuf::from(value);
+    }
+    if let (Some(drive), Some(path)) = (
+        homedrive.filter(|v| !v.is_empty()),
+        homepath.filter(|v| !v.is_empty()),
+    ) {
+        let mut combined = drive;
+        combined.push(path);
+        return PathBuf::from(combined);
+    }
+    PathBuf::from(".")
+}
+
 pub fn user_home() -> PathBuf {
-    env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    resolve_user_home_from(
+        env::var_os("HOME"),
+        env::var_os("USERPROFILE"),
+        env::var_os("HOMEDRIVE"),
+        env::var_os("HOMEPATH"),
+    )
 }
 
 fn env_path(key: &str, home: &Path) -> Option<PathBuf> {
@@ -339,9 +371,19 @@ fn env_path(key: &str, home: &Path) -> Option<PathBuf> {
 pub fn config_dir() -> PathBuf {
     let home = user_home();
     env_path("LANE_CONFIG_DIR", &home).unwrap_or_else(|| {
-        env_path("XDG_CONFIG_HOME", &home)
-            .unwrap_or_else(|| home.join(".config"))
-            .join("lane")
+        #[cfg(windows)]
+        {
+            env_path("APPDATA", &home)
+                .or_else(|| env_path("XDG_CONFIG_HOME", &home))
+                .unwrap_or_else(|| home.join("AppData").join("Roaming"))
+                .join("lane")
+        }
+        #[cfg(not(windows))]
+        {
+            env_path("XDG_CONFIG_HOME", &home)
+                .unwrap_or_else(|| home.join(".config"))
+                .join("lane")
+        }
     })
 }
 
@@ -481,7 +523,7 @@ pub fn write_settings_config(settings: &LaneSettings) -> Result<(), String> {
 fn resolve_root(
     key: &str,
     configured: impl FnOnce(LaneSettings) -> String,
-    fallback: &str,
+    fallback: impl FnOnce(&Path) -> PathBuf,
 ) -> PathBuf {
     let home = user_home();
     env_path(key, &home)
@@ -490,92 +532,125 @@ fn resolve_root(
             let path = path.trim();
             (!path.is_empty()).then(|| expand_home(path, &home))
         })
-        .unwrap_or_else(|| home.join(fallback))
+        .unwrap_or_else(|| fallback(&home))
 }
 
 pub fn resolve_design_root() -> PathBuf {
-    resolve_root(
-        "LANE_PROJECTS_DIR",
-        |s| s.projects_root,
-        "Lane/projects",
-    )
+    resolve_root("LANE_PROJECTS_DIR", |s| s.projects_root, |home| {
+        home.join("Lane").join("projects")
+    })
 }
 
 pub fn resolve_asset_root() -> PathBuf {
-    resolve_root(
-        "LANE_ASSETS_DIR",
-        |s| s.assets_root,
-        "Lane/assets",
-    )
+    resolve_root("LANE_ASSETS_DIR", |s| s.assets_root, |home| {
+        home.join("Lane").join("assets")
+    })
 }
 
 pub fn resolve_cache_root() -> PathBuf {
-    let fallback = if cfg!(target_os = "macos") {
-        "Library/Caches/lane"
-    } else {
-        ".cache/lane"
-    };
-    resolve_root("LANE_CACHE_DIR", |s| s.cache_root, fallback)
+    resolve_root("LANE_CACHE_DIR", |s| s.cache_root, |home| {
+        #[cfg(target_os = "macos")]
+        {
+            home.join("Library").join("Caches").join("lane")
+        }
+        #[cfg(windows)]
+        {
+            env_path("LOCALAPPDATA", home)
+                .unwrap_or_else(|| home.join("AppData").join("Local"))
+                .join("lane")
+                .join("cache")
+        }
+        #[cfg(all(not(target_os = "macos"), not(windows)))]
+        {
+            env_path("XDG_CACHE_HOME", home)
+                .unwrap_or_else(|| home.join(".cache"))
+                .join("lane")
+        }
+    })
 }
 
 /// Resolves the user's login-shell `PATH` once per process with a 1.5s timeout so
 /// GUI launches inherit Homebrew, fnm/nvm, pnpm, bun, cargo, and ~/.local/bin.
-fn resolve_login_shell_path_uncached() -> String {
-    let Ok(mut child) = Command::new("zsh")
-        .args(["-lc", r#"printf %s "$PATH""#])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return String::new();
-    };
-
-    let stdout = child.stdout.take();
-    let (tx, rx) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        let mut out = String::new();
-        if let Some(mut pipe) = stdout {
-            let _ = pipe.read_to_string(&mut out);
-        }
-        let _ = tx.send(out);
-    });
-
-    match rx.recv_timeout(Duration::from_millis(1500)) {
-        Ok(path) => {
-            let _ = child.wait();
-            path.trim().to_string()
-        }
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            String::new()
+#[cfg(unix)]
+fn resolve_login_shell_path_uncached() -> Option<String> {
+    let mut shells: Vec<String> = Vec::with_capacity(3);
+    if let Ok(shell) = env::var("SHELL") {
+        let trimmed = shell.trim();
+        if !trimmed.is_empty() {
+            shells.push(trimmed.to_string());
         }
     }
+    for fallback in ["zsh", "bash"] {
+        if !shells.iter().any(|s| s == fallback) {
+            shells.push(fallback.to_string());
+        }
+    }
+
+    for shell in shells {
+        let Ok(mut child) = Command::new(&shell)
+            .args(["-lc", r#"printf %s "$PATH""#])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+
+        let stdout = child.stdout.take();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut out = String::new();
+            if let Some(mut pipe) = stdout {
+                let _ = pipe.read_to_string(&mut out);
+            }
+            let _ = tx.send(out);
+        });
+
+        match rx.recv_timeout(Duration::from_millis(1500)) {
+            Ok(path) => {
+                let _ = child.wait();
+                let trimmed = path.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn resolve_login_shell_path_uncached() -> Option<String> {
+    None
 }
 
 static SHELL_PATH: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn login_shell_path() -> String {
     let Ok(mut guard) = SHELL_PATH.lock() else {
-        return resolve_login_shell_path_uncached();
+        return resolve_login_shell_path_uncached().unwrap_or_default();
     };
     if let Some(cached) = guard.as_ref() {
         return cached.clone();
     }
-    let resolved = resolve_login_shell_path_uncached();
+    let resolved = resolve_login_shell_path_uncached().unwrap_or_default();
     *guard = Some(resolved.clone());
     resolved
 }
 
 pub fn refresh_login_shell_path() {
-    let resolved = resolve_login_shell_path_uncached();
+    let resolved = resolve_login_shell_path_uncached().unwrap_or_default();
     if let Ok(mut guard) = SHELL_PATH.lock() {
         *guard = Some(resolved);
     }
 }
 
-/// GUI launches can have a reduced PATH, especially on macOS.
+/// GUI launches can have a reduced PATH, especially on macOS and Linux desktop sessions.
 fn candidate_bin_dirs(path: Option<&str>) -> Vec<PathBuf> {
     let home = user_home();
     let mut dirs: Vec<_> = env::split_paths(path.unwrap_or_default())
@@ -586,18 +661,41 @@ fn candidate_bin_dirs(path: Option<&str>) -> Vec<PathBuf> {
             dirs.push(dir);
         }
     }
-    for dir in [
+
+    #[cfg(unix)]
+    let extra_dirs = [
         home.join(".local/bin"),
         home.join(".npm-global/bin"),
         home.join(".volta/bin"),
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
         home.join("Library/pnpm/bin"),
+        home.join(".local/share/pnpm"),
         home.join(".bun/bin"),
         home.join(".cargo/bin"),
         PathBuf::from("/usr/bin"),
         PathBuf::from("/bin"),
-    ] {
+    ];
+
+    #[cfg(windows)]
+    let extra_dirs = {
+        let appdata = env_path("APPDATA", &home)
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"));
+        let localappdata = env_path("LOCALAPPDATA", &home)
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
+        [
+            appdata.join("npm"),
+            localappdata.join("pnpm"),
+            home.join(".cargo").join("bin"),
+            home.join(".bun").join("bin"),
+            home.join("scoop").join("shims"),
+            localappdata.join("Programs"),
+            home.join(".volta").join("bin"),
+            home.join(".local").join("bin"),
+        ]
+    };
+
+    for dir in extra_dirs {
         if !dirs.contains(&dir) {
             dirs.push(dir);
         }
@@ -624,6 +722,58 @@ fn is_executable(path: &Path) -> bool {
     })
 }
 
+#[cfg(any(windows, test))]
+fn pathext_candidates(program: &str, pathext: Option<&str>) -> Vec<String> {
+    if Path::new(program).extension().is_some() {
+        return vec![program.to_string()];
+    }
+    let raw = pathext.unwrap_or(".EXE;.CMD;.BAT;.COM");
+    let mut exts: Vec<String> = raw
+        .split(';')
+        .map(str::trim)
+        .filter(|ext| !ext.is_empty())
+        .map(|ext| {
+            if ext.starts_with('.') {
+                ext.to_ascii_lowercase()
+            } else {
+                format!(".{}", ext.to_ascii_lowercase())
+            }
+        })
+        .collect();
+    for default_ext in [".exe", ".cmd", ".bat", ".com"] {
+        if !exts.iter().any(|e| e.eq_ignore_ascii_case(default_ext)) {
+            exts.push(default_ext.to_string());
+        }
+    }
+    // Check PATHEXT-suffixed binaries (.exe, .cmd, .bat, .com) before bare extensionless files so
+    // Windows picks `foo.cmd` instead of npm's extensionless POSIX `#!/bin/sh` shim `foo`.
+    let mut out = Vec::with_capacity(exts.len() + 1);
+    for ext in exts {
+        out.push(format!("{program}{ext}"));
+    }
+    out.push(program.to_string());
+    out
+}
+
+#[cfg(any(windows, test))]
+fn resolve_binary_in_dirs_with_pathext(
+    program: &str,
+    dirs: &[PathBuf],
+    pathext: Option<&str>,
+    check_exec: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let names = pathext_candidates(program, pathext);
+    for dir in dirs {
+        for name in &names {
+            let candidate = dir.join(name);
+            if check_exec(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 pub fn resolve_binary_in_paths(program: &str, path: Option<&str>) -> Option<PathBuf> {
     let program = program.trim();
     if program.is_empty() {
@@ -631,15 +781,81 @@ pub fn resolve_binary_in_paths(program: &str, path: Option<&str>) -> Option<Path
     }
     if program.contains('/') || program.contains('\\') {
         let direct = expand_home(program, &user_home());
-        return is_executable(&direct)
-            .then(|| std::path::absolute(direct).ok())
-            .flatten();
+        #[cfg(windows)]
+        {
+            let pathext = env::var("PATHEXT").ok();
+            let raw_direct = direct.to_string_lossy();
+            for candidate_str in pathext_candidates(&raw_direct, pathext.as_deref()) {
+                let candidate = PathBuf::from(candidate_str);
+                if is_executable(&candidate) {
+                    return std::path::absolute(candidate).ok();
+                }
+            }
+            return None;
+        }
+        #[cfg(not(windows))]
+        {
+            return is_executable(&direct)
+                .then(|| std::path::absolute(direct).ok())
+                .flatten();
+        }
     }
     let inherited = env::var("PATH").unwrap_or_default();
-    candidate_bin_dirs(path.or(Some(&inherited)))
-        .into_iter()
-        .map(|dir| dir.join(program))
-        .find(|candidate| is_executable(candidate))
+    let dirs = candidate_bin_dirs(path.or(Some(&inherited)));
+    #[cfg(windows)]
+    {
+        let pathext = env::var("PATHEXT").ok();
+        resolve_binary_in_dirs_with_pathext(program, &dirs, pathext.as_deref(), is_executable)
+    }
+    #[cfg(not(windows))]
+    {
+        dirs.into_iter()
+            .map(|dir| dir.join(program))
+            .find(|candidate| is_executable(candidate))
+    }
+}
+
+/// Applies `CREATE_NO_WINDOW` on Windows so GUI child spawns do not flash a console window.
+pub fn apply_no_window(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// Configures a `Command` to launch `program` with `args` across platforms.
+/// On Windows, `.cmd` / `.bat` shims are invoked via `cmd.exe /C` and all child spawns
+/// receive `CREATE_NO_WINDOW`.
+pub fn configure_command_for_program<S: AsRef<std::ffi::OsStr>>(
+    program: &Path,
+    args: &[S],
+) -> Command {
+    #[cfg(windows)]
+    let mut cmd = {
+        let is_batch = program
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+        if is_batch {
+            let mut c = Command::new("cmd.exe");
+            c.arg("/C").arg(program).args(args);
+            c
+        } else {
+            let mut c = Command::new(program);
+            c.args(args);
+            c
+        }
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new(program);
+        c.args(args);
+        c
+    };
+    apply_no_window(&mut cmd);
+    cmd
 }
 
 /// Safely resolves a project slug under the projects root.
@@ -793,5 +1009,84 @@ mod tests {
             read_settings_from_path(&path).unwrap(),
             LaneSettings::default()
         );
+    }
+
+    #[test]
+    fn expand_home_supports_unix_and_windows_separators() {
+        let home = Path::new("/users/demo");
+        assert_eq!(expand_home("~", home), home);
+        assert_eq!(expand_home("~/Lane/projects", home), home.join("Lane/projects"));
+        assert_eq!(expand_home(r"~\Lane\projects", home), home.join(r"Lane\projects"));
+        assert_eq!(expand_home("/abs/path", home), PathBuf::from("/abs/path"));
+    }
+
+    #[test]
+    fn user_home_fallback_prefers_home_then_userprofile_then_homedrive_homepath() {
+        assert_eq!(
+            resolve_user_home_from(
+                Some(OsString::from("/home/alice")),
+                Some(OsString::from(r"C:\Users\alice")),
+                Some(OsString::from("C:")),
+                Some(OsString::from(r"\Users\fallback")),
+            ),
+            PathBuf::from("/home/alice")
+        );
+        assert_eq!(
+            resolve_user_home_from(
+                Some(OsString::new()),
+                Some(OsString::from(r"C:\Users\alice")),
+                Some(OsString::from("C:")),
+                Some(OsString::from(r"\Users\fallback")),
+            ),
+            PathBuf::from(r"C:\Users\alice")
+        );
+        assert_eq!(
+            resolve_user_home_from(
+                None,
+                None,
+                Some(OsString::from("D:")),
+                Some(OsString::from(r"\Users\bob")),
+            ),
+            PathBuf::from(r"D:\Users\bob")
+        );
+        assert_eq!(
+            resolve_user_home_from(None, None, None, None),
+            PathBuf::from(".")
+        );
+    }
+
+    #[test]
+    fn pathext_binary_resolution_prefers_windows_shims_over_extensionless_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("npm");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::write(bin_dir.join("codex-acp"), "#!/bin/sh\n").unwrap();
+        fs::write(bin_dir.join("codex-acp.cmd"), "@echo off\r\n").unwrap();
+        fs::write(bin_dir.join("grok.exe"), b"MZ").unwrap();
+
+        let resolved_cmd = resolve_binary_in_dirs_with_pathext(
+            "codex-acp",
+            std::slice::from_ref(&bin_dir),
+            Some(".COM;.EXE;.BAT;.CMD"),
+            |p| p.is_file(),
+        );
+        assert_eq!(resolved_cmd, Some(bin_dir.join("codex-acp.cmd")));
+
+        let resolved_exe = resolve_binary_in_dirs_with_pathext(
+            "grok",
+            std::slice::from_ref(&bin_dir),
+            None,
+            |p| p.is_file(),
+        );
+        assert_eq!(resolved_exe, Some(bin_dir.join("grok.exe")));
+
+        // Explicit extension is respected without appending another suffix.
+        let resolved_explicit = resolve_binary_in_dirs_with_pathext(
+            "grok.exe",
+            std::slice::from_ref(&bin_dir),
+            None,
+            |p| p.is_file(),
+        );
+        assert_eq!(resolved_explicit, Some(bin_dir.join("grok.exe")));
     }
 }

@@ -138,8 +138,18 @@ fn is_protected_home_scan(tool_name: &str) -> bool {
     })
 }
 
+fn is_absolute_or_unsafe_rel(rel: &str) -> bool {
+    let bytes = rel.as_bytes();
+    let has_windows_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    rel.contains("..")
+        || rel.starts_with('/')
+        || rel.starts_with('\\')
+        || has_windows_drive
+        || Path::new(rel).is_absolute()
+}
+
 pub fn evaluate_permission(tool_name: &str, target_rel_path: Option<&str>, auto_approve: bool) -> Option<PermissionDecision> {
-    if target_rel_path.is_some_and(|rel| rel.contains("..") || rel.starts_with('/')) || is_protected_home_scan(tool_name) {
+    if target_rel_path.is_some_and(is_absolute_or_unsafe_rel) || is_protected_home_scan(tool_name) {
         return Some(PermissionDecision::Deny);
     }
     if READ_ONLY_TOOLS.contains(&bare_mcp_tool_name(tool_name, READ_ONLY_TOOLS)) {
@@ -356,6 +366,124 @@ fn unregister_signal_pgid(pgid: i32) {
     }
 }
 
+#[cfg(windows)]
+mod win_jobs {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
+
+    /// Owned Win32 Job Object handle configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+    pub(super) struct WinJobHandle(HANDLE);
+
+    // SAFETY: Win32 kernel HANDLEs are process-wide tokens safe to move across threads.
+    unsafe impl Send for WinJobHandle {}
+
+    impl WinJobHandle {
+        pub(super) fn terminate_and_close(self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is an owned Job Object handle; terminating it kills the assigned
+                // child and all descendants before `Drop` closes the handle.
+                unsafe {
+                    let _ = TerminateJobObject(self.0, 1);
+                }
+            }
+        }
+    }
+
+    impl Drop for WinJobHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is uniquely owned by this `WinJobHandle`.
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+                self.0 = std::ptr::null_mut();
+            }
+        }
+    }
+
+    static ACTIVE_JOBS: OnceLock<Mutex<HashMap<u32, WinJobHandle>>> = OnceLock::new();
+
+    fn jobs() -> &'static Mutex<HashMap<u32, WinJobHandle>> {
+        ACTIVE_JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn create_kill_on_close_job_for_pid(pid: u32) -> Option<WinJobHandle> {
+        // SAFETY: Null attributes and null name create an unnamed Job Object.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return None;
+        }
+        let handle = WinJobHandle(job);
+        // SAFETY: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION` is a plain C struct safe to zero-init.
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: `info` is valid for `JobObjectExtendedLimitInformation`.
+        let set_ok = unsafe {
+            SetInformationJobObject(
+                handle.0,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if set_ok == 0 {
+            return None;
+        }
+        // SAFETY: Opens a handle with permissions needed by `AssignProcessToJobObject`.
+        let proc_handle = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
+        if proc_handle.is_null() {
+            return None;
+        }
+        // SAFETY: Both handles are valid; `proc_handle` is closed immediately after assignment.
+        let assigned = unsafe { AssignProcessToJobObject(handle.0, proc_handle) };
+        unsafe {
+            let _ = CloseHandle(proc_handle);
+        }
+        (assigned != 0).then_some(handle)
+    }
+
+    pub(super) fn register_pid(pid: u32) {
+        if let Some(job) = create_kill_on_close_job_for_pid(pid) {
+            let mut guard = jobs().lock().unwrap_or_else(|e| e.into_inner());
+            guard.insert(pid, job);
+        }
+    }
+
+    pub(super) fn terminate_pid(pid: u32) {
+        let removed = {
+            let mut guard = jobs().lock().unwrap_or_else(|e| e.into_inner());
+            guard.remove(&pid)
+        };
+        if let Some(job) = removed {
+            job.terminate_and_close();
+        }
+    }
+
+    pub(super) fn unregister_pid(pid: u32) {
+        let mut guard = jobs().lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&pid);
+    }
+
+    pub(super) fn terminate_all() {
+        let all: Vec<WinJobHandle> = {
+            let mut guard = jobs().lock().unwrap_or_else(|e| e.into_inner());
+            guard.drain().map(|(_, job)| job).collect()
+        };
+        for job in all {
+            job.terminate_and_close();
+        }
+    }
+}
+
 pub(crate) fn is_shutting_down() -> bool {
     SHUTTING_DOWN.load(Ordering::Acquire)
 }
@@ -368,6 +496,8 @@ fn register_child_pgid_in(flag: &AtomicBool, pgids: &Mutex<HashSet<i32>>, pid: u
         drop(guard);
         #[cfg(unix)]
         kill_process_group(pgid);
+        #[cfg(windows)]
+        win_jobs::terminate_pid(pid);
         return;
     }
     guard.insert(pgid);
@@ -392,7 +522,16 @@ fn shutdown_children_in(flag: &AtomicBool, pgids: &Mutex<HashSet<i32>>, clear_wa
     for pgid in remaining {
         kill_process_group(pgid);
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        for pgid in remaining {
+            if let Ok(pid) = u32::try_from(pgid) {
+                win_jobs::terminate_pid(pid);
+            }
+        }
+        win_jobs::terminate_all();
+    }
+    #[cfg(all(not(unix), not(windows)))]
     let _ = remaining;
 }
 
@@ -401,6 +540,8 @@ pub(crate) fn register_child_pgid(pid: u32) {
     if let Ok(pgid) = i32::try_from(pid) {
         if pgid > 0 { register_signal_pgid(pgid); }
     }
+    #[cfg(windows)]
+    win_jobs::register_pid(pid);
     register_child_pgid_in(&SHUTTING_DOWN, active_child_pgids(), pid);
 }
 
@@ -409,6 +550,8 @@ pub(crate) fn unregister_child_pgid(pid: u32) {
     if let Ok(pgid) = i32::try_from(pid) {
         if pgid > 0 { unregister_signal_pgid(pgid); }
     }
+    #[cfg(windows)]
+    win_jobs::unregister_pid(pid);
     unregister_child_pgid_in(active_child_pgids(), pid);
 }
 
@@ -426,6 +569,8 @@ pub(crate) fn kill_child_tree(child: &mut Child) {
     if let Ok(pgid) = i32::try_from(pid) {
         kill_process_group(pgid);
     }
+    #[cfg(windows)]
+    win_jobs::terminate_pid(pid);
     let _ = child.kill();
     unregister_child_pgid(pid);
 }
@@ -677,7 +822,7 @@ fn apply_antigravity_profile_isolation(cmd: &mut Command, harness: &CustomAcpHar
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) fn spawn_harness_process(harness: &CustomAcpHarness, work_dir: &Path, stderr: Stdio, effort: Option<&str>) -> Result<Child, String> {
     spawn_harness_process_with_options(harness, work_dir, stderr, &SpawnHarnessOptions { effort, ..SpawnHarnessOptions::default() })
 }
@@ -689,15 +834,15 @@ pub(crate) fn spawn_harness_process_with_options(harness: &CustomAcpHarness, wor
     let path = harness_path(harness);
     let program = resolve_binary_in_paths(&harness.command, path)
         .ok_or_else(|| format!("ACP command is missing or not executable: {}", harness.command))?;
-    let mut cmd = Command::new(program);
-    #[cfg(unix)]
-    { use std::os::unix::process::CommandExt; cmd.process_group(0); }
     let spawn_args = if is_grok_harness(harness) {
         grok_runtime_args(harness, options)
     } else {
         harness.args.clone()
     };
-    cmd.args(&spawn_args).envs(&harness.env).env("PATH", augmented_path_env(path))
+    let mut cmd = crate::paths::configure_command_for_program(&program, &spawn_args);
+    #[cfg(unix)]
+    { use std::os::unix::process::CommandExt; cmd.process_group(0); }
+    cmd.envs(&harness.env).env("PATH", augmented_path_env(path))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr);
     if work_dir.is_dir() { cmd.current_dir(work_dir); }
     if is_codex_harness(harness) { apply_codex_runtime_config(&mut cmd, harness, options); }
@@ -716,15 +861,22 @@ pub(crate) fn mcp_servers_for(harness: &CustomAcpHarness, settings: &LaneSetting
 }
 
 fn render_command() -> Option<String> {
-    const SCRIPT: &str = include_str!("../../../scripts/render-design-frame.sh");
-    if !Path::new(crate::frame_server::CHROME_BINARY_PATH).is_file() { return None; }
-    let dir = crate::paths::resolve_cache_root().join("agent-tools");
-    let helper = dir.join("render-design-frame.sh");
-    fs::create_dir_all(&dir).ok()?;
-    if fs::read(&helper).ok().as_deref() != Some(SCRIPT.as_bytes()) {
-        crate::atomic_write_file(&helper, SCRIPT, "frame renderer").ok()?;
+    #[cfg(not(unix))]
+    {
+        None
     }
-    Some(format!("sh '{}'", helper.to_str()?.replace('\'', "'\"'\"'")))
+    #[cfg(unix)]
+    {
+        const SCRIPT: &str = include_str!("../../../scripts/render-design-frame.sh");
+        crate::frame_server::find_chromium_binary()?;
+        let dir = crate::paths::resolve_cache_root().join("agent-tools");
+        let helper = dir.join("render-design-frame.sh");
+        fs::create_dir_all(&dir).ok()?;
+        if fs::read(&helper).ok().as_deref() != Some(SCRIPT.as_bytes()) {
+            crate::atomic_write_file(&helper, SCRIPT, "frame renderer").ok()?;
+        }
+        Some(format!("sh '{}'", helper.to_str()?.replace('\'', "'\"'\"'")))
+    }
 }
 
 pub(crate) fn builtin_url_for(work_dir: &Path) -> Option<String> {
@@ -1323,6 +1475,7 @@ mod tests {
         assert!(respond_permission(&turns, "turn", "q", AllowOnce).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn cancellation_wakes_a_pending_permission_and_kills_the_child() {
         let turn_id = "cancel-turn";
@@ -1343,6 +1496,9 @@ mod tests {
     fn permission_policy_allows_shared_system_when_auto_approve_on() {
         assert_eq!(evaluate_permission("get_context", None, false), Some(PermissionDecision::AllowOnce));
         assert_eq!(evaluate_permission("write_design_files", Some("../secrets.json"), true), Some(PermissionDecision::Deny));
+        assert_eq!(evaluate_permission("write_design_files", Some("/etc/passwd"), true), Some(PermissionDecision::Deny));
+        assert_eq!(evaluate_permission("write_design_files", Some(r"C:\Users\secret.txt"), true), Some(PermissionDecision::Deny));
+        assert_eq!(evaluate_permission("write_design_files", Some(r"\\server\share\secret.txt"), true), Some(PermissionDecision::Deny));
         assert_eq!(evaluate_permission("write_design_files", Some("_system/tokens.css"), true), Some(PermissionDecision::AllowOnce));
         assert_eq!(evaluate_permission("write_design_files", Some("_system/tokens.css"), false), None);
     }
@@ -1362,8 +1518,10 @@ mod tests {
         assert_eq!(codex_reasoning_effort("default"), None);
         assert_eq!(normalize_prefixed_model("openai/openai/gpt-5-mini", "openai/"), "openai/gpt-5-mini");
 
-        let dir = tempfile::tempdir().unwrap();
-        let script = r#"
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let script = r#"
 printf '\033[2m2026-12-04T09:32:34Z\033[0m \033[31mERROR\033[0m codex_models_manager::cache: failed to load models cache\n' >&2
 read -r init
 echo '{"id":1,"result":{"protocolVersion":1}}'
@@ -1373,42 +1531,44 @@ read -r prompt
 echo '{"method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Model metadata for `gpt-5-mini` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.Clean reply."}}}}'
 echo '{"id":3,"result":{"stopReason":"end_turn"}}'
 "#;
-        let settings = LaneSettings {
-            custom_harnesses: vec![CustomAcpHarness {
-                id: "stderr-fixture".into(), label: "Stderr Fixture".into(),
-                command: "/bin/sh".into(), args: vec!["-c".into(), script.into()],
-                inject_mcp: false, ..CustomAcpHarness::default()
-            }],
-            ..LaneSettings::default()
-        };
-        let turns = Arc::new(Mutex::new(HashMap::new()));
-        let turn_id = "turn-stderr-clean".to_string();
-        turns.lock().unwrap().insert(turn_id.clone(), test_runtime("stderr-fixture", "Hello"));
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        spawn_acp_turn_thread(
-            Arc::clone(&turns),
-            AcpTurnConfig {
-                turn_id: turn_id.clone(), slug: "demo".into(), chat_id: "chat-1".into(),
-                harness: "stderr-fixture".into(), prompt: "Hello".into(),
-                selection: AcpSelection::default(), transcript: None, handoff_summary: None, restart_session: false,
-                auto_approve: true, settings, settings_generation: 0, project_dir: dir.path().to_path_buf(),
-            },
-            false,
-            move |_| { let _ = done_tx.send(()); },
-        );
-        done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        let guard = turns.lock().unwrap();
-        let rt = &guard[&turn_id];
-        assert_eq!(rt.status, AcpTurnStatus::Completed);
-        assert!(!rt.events.iter().any(|ev| ev.kind == AcpEventKind::Error), "{:?}", rt.events);
-        let text: String = rt.events.iter().filter(|ev| ev.kind == AcpEventKind::Text).map(|ev| ev.message.as_str()).collect();
-        assert_eq!(text, "Clean reply.");
-        let stderr_diag = rt.events.iter()
-            .find(|ev| ev.kind == AcpEventKind::Status && ev.tool_name.as_deref() == Some("stderr"))
-            .expect("stderr should be captured in hidden diagnostics");
-        assert!(!stderr_diag.message.contains('\x1b'));
+            let settings = LaneSettings {
+                custom_harnesses: vec![CustomAcpHarness {
+                    id: "stderr-fixture".into(), label: "Stderr Fixture".into(),
+                    command: "/bin/sh".into(), args: vec!["-c".into(), script.into()],
+                    inject_mcp: false, ..CustomAcpHarness::default()
+                }],
+                ..LaneSettings::default()
+            };
+            let turns = Arc::new(Mutex::new(HashMap::new()));
+            let turn_id = "turn-stderr-clean".to_string();
+            turns.lock().unwrap().insert(turn_id.clone(), test_runtime("stderr-fixture", "Hello"));
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            spawn_acp_turn_thread(
+                Arc::clone(&turns),
+                AcpTurnConfig {
+                    turn_id: turn_id.clone(), slug: "demo".into(), chat_id: "chat-1".into(),
+                    harness: "stderr-fixture".into(), prompt: "Hello".into(),
+                    selection: AcpSelection::default(), transcript: None, handoff_summary: None, restart_session: false,
+                    auto_approve: true, settings, settings_generation: 0, project_dir: dir.path().to_path_buf(),
+                },
+                false,
+                move |_| { let _ = done_tx.send(()); },
+            );
+            done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let guard = turns.lock().unwrap();
+            let rt = &guard[&turn_id];
+            assert_eq!(rt.status, AcpTurnStatus::Completed);
+            assert!(!rt.events.iter().any(|ev| ev.kind == AcpEventKind::Error), "{:?}", rt.events);
+            let text: String = rt.events.iter().filter(|ev| ev.kind == AcpEventKind::Text).map(|ev| ev.message.as_str()).collect();
+            assert_eq!(text, "Clean reply.");
+            let stderr_diag = rt.events.iter()
+                .find(|ev| ev.kind == AcpEventKind::Status && ev.tool_name.as_deref() == Some("stderr"))
+                .expect("stderr should be captured in hidden diagnostics");
+            assert!(!stderr_diag.message.contains('\x1b'));
+        }
     }
 
+    #[cfg(unix)]
     #[test]
     fn antigravity_prompt_supersede_steering_works_end_to_end() {
         let dir = tempfile::tempdir().unwrap();

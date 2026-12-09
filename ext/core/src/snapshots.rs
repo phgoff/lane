@@ -1401,7 +1401,8 @@ pub fn schedule_canvas_capture(
     revision: String,
     theme: String,
 ) -> Result<String, String> {
-    if !cfg!(target_os = "macos") {
+    #[cfg(not(target_os = "macos"))]
+    if frame_server::find_chromium_binary().is_none() {
         return Ok(String::new());
     }
     let origin = origin.ok_or("Frame server unavailable")?;
@@ -1440,7 +1441,8 @@ pub fn schedule_race_canvas_capture(
     origin: Option<String>,
     req: RaceCaptureRequest,
 ) -> Result<String, String> {
-    if !cfg!(target_os = "macos") {
+    #[cfg(not(target_os = "macos"))]
+    if frame_server::find_chromium_binary().is_none() {
         return Ok(String::new());
     }
     let origin = origin.ok_or("Frame server unavailable")?;
@@ -1475,8 +1477,19 @@ pub fn schedule_race_canvas_capture(
     })
 }
 
-/// Captures a 2x Retina PNG for an arbitrary local loopback URL using the offscreen WKWebView host.
-/// Returns `None` on non-macOS targets or when capture is unavailable (e.g. headless unit tests).
+#[cfg(any(not(target_os = "macos"), test))]
+fn url_with_theme(url: &str, theme: &str) -> String {
+    let trimmed = theme.trim();
+    if !matches!(trimmed, "light" | "dark") || url.contains("theme=") {
+        return url.to_string();
+    }
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}theme={trimmed}")
+}
+
+/// Captures a PNG for an arbitrary local loopback URL using WKWebView on macOS
+/// or headless Chromium on Windows and Linux.
+/// Returns `None` when capture is unavailable (e.g. headless unit tests without a browser).
 pub fn capture_url_to_png_bytes(
     id: &str,
     url: &str,
@@ -1531,8 +1544,11 @@ pub fn capture_url_to_png_bytes(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (id, url, theme, width, height);
-        None
+        let _ = id;
+        let target_url = url_with_theme(url, theme);
+        let w = u32::try_from(width.max(1)).unwrap_or(1280);
+        let h = u32::try_from(height.max(1)).unwrap_or(800);
+        frame_server::render_url_to_png_with_chromium(&target_url, w, h).ok()
     }
 }
 
@@ -1742,15 +1758,19 @@ mod native_ffi {
     pub(super) type TiledCapture = (Vec<u8>, Vec<(usize, Vec<u8>)>);
     pub(super) type OverviewCallback<'a> = &'a mut dyn FnMut(&[u8]);
     pub(super) fn capture_canvas_tiled_with_progress(
-        _: &str,
-        _: &str,
-        _: &str,
-        _: &str,
-        _: i32,
-        _: i32,
-        _: Option<OverviewCallback<'_>>,
+        id: &str,
+        url: &str,
+        _rev: &str,
+        theme: &str,
+        w: i32,
+        h: i32,
+        mut on_overview: Option<OverviewCallback<'_>>,
     ) -> Option<TiledCapture> {
-        None
+        let png = super::capture_url_to_png_bytes(id, url, theme, w, h)?;
+        if let Some(cb) = on_overview.as_deref_mut() {
+            cb(&png);
+        }
+        Some((png, Vec::new()))
     }
     pub fn extract_video_frame_jpeg(_: &str, _: f64) -> Option<Vec<u8>> {
         None
@@ -2356,5 +2376,25 @@ mod tests {
         pause_flag.store(false, Ordering::Release);
         pool.notify_resume();
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn url_with_theme_appends_only_valid_missing_theme() {
+        assert_eq!(
+            url_with_theme("http://127.0.0.1:4300/design-files/a/pages/home.html", "dark"),
+            "http://127.0.0.1:4300/design-files/a/pages/home.html?theme=dark"
+        );
+        assert_eq!(
+            url_with_theme("http://127.0.0.1:4300/design-files/a/pages/home.html?v=2", "light"),
+            "http://127.0.0.1:4300/design-files/a/pages/home.html?v=2&theme=light"
+        );
+        assert_eq!(
+            url_with_theme("http://127.0.0.1:4300/design-files/a/pages/home.html?theme=dark", "light"),
+            "http://127.0.0.1:4300/design-files/a/pages/home.html?theme=dark"
+        );
+        assert_eq!(
+            url_with_theme("http://127.0.0.1:4300/design-files/a/pages/home.html", ""),
+            "http://127.0.0.1:4300/design-files/a/pages/home.html"
+        );
     }
 }

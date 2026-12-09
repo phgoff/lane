@@ -294,7 +294,7 @@ fn check_inline_scripts_batch(
     inputs: &[ScriptCheckInput],
 ) -> std::collections::BTreeMap<usize, String> {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let mut errors = std::collections::BTreeMap::new();
     if inputs.is_empty() {
@@ -318,8 +318,12 @@ for (const item of items) {
 }
 process.stdout.write(JSON.stringify(errs));"#;
 
-    let Ok(mut child) = Command::new("node")
-        .args(["-e", SCRIPT])
+    let Some(node_bin) = crate::paths::resolve_binary_in_paths("node", None) else {
+        return errors;
+    };
+    let mut cmd = crate::paths::configure_command_for_program(&node_bin, &["-e", SCRIPT]);
+    let Ok(mut child) = cmd
+        .env("PATH", crate::paths::augmented_path_env(None))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

@@ -1,12 +1,13 @@
 use crate::paths::{
-    augmented_path_env, is_registry_id, resolve_binary_in_paths, McpServerConfig, McpTransport,
+    augmented_path_env, configure_command_for_program, is_registry_id, resolve_binary_in_paths,
+    McpServerConfig, McpTransport,
 };
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -131,14 +132,14 @@ impl StdioMcpSession {
         let path = env.and_then(|vars| vars.get("PATH")).map(String::as_str);
         let resolved = resolve_binary_in_paths(program, path)
             .ok_or_else(|| format!("MCP command is missing or not executable: {program}"))?;
-        let mut cmd = Command::new(resolved);
+        let mut cmd =
+            configure_command_for_program(&resolved, server.args.as_deref().unwrap_or_default());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
             cmd.process_group(0);
         }
-        cmd.args(server.args.as_deref().unwrap_or_default())
-            .envs(env.into_iter().flatten())
+        cmd.envs(env.into_iter().flatten())
             .env("PATH", augmented_path_env(path))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -467,6 +468,7 @@ fn list_advertised_tools(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn stdio_draft_requires_initialization_before_reporting_success() {
         let server = McpServerConfig {

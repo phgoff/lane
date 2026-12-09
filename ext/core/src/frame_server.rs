@@ -1,7 +1,7 @@
 use crate::paths::project_dir_for_slug;
 use crate::schema::DesignDevice;
 use crate::snapshots;
-use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS, NON_ALPHANUMERIC};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -55,8 +55,183 @@ const PICKER_BRIDGE_SCRIPT: &str = concat!(
     "</script>\n"
 );
 
-pub(crate) const CHROME_BINARY_PATH: &str =
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+#[cfg(target_os = "macos")]
+const MACOS_CHROMIUM_CANDIDATES: &[&str] = &[
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+    "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+];
+
+/// Locates a Chrome, Chromium, Edge, or Brave executable across macOS, Linux, and Windows.
+/// Honors `LANE_CHROME_BIN` first when set.
+pub(crate) fn find_chromium_binary() -> Option<PathBuf> {
+    if let Ok(raw) = std::env::var("LANE_CHROME_BIN") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let expanded = crate::paths::expand_home(trimmed, &crate::paths::user_home());
+            if expanded.is_file() {
+                return Some(expanded);
+            }
+            if let Some(found) = crate::paths::resolve_binary_in_paths(trimmed, None) {
+                return Some(found);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        for candidate in MACOS_CHROMIUM_CANDIDATES {
+            let path = PathBuf::from(candidate);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for name in [
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+            "microsoft-edge",
+            "microsoft-edge-stable",
+            "brave-browser",
+        ] {
+            if let Some(found) = crate::paths::resolve_binary_in_paths(name, None) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    #[cfg(windows)]
+    {
+        let home = crate::paths::user_home();
+        let mut bases: Vec<PathBuf> = Vec::new();
+        for key in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
+            if let Some(val) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+                bases.push(PathBuf::from(val));
+            }
+        }
+        for fallback in [
+            PathBuf::from(r"C:\Program Files"),
+            PathBuf::from(r"C:\Program Files (x86)"),
+            home.join("AppData").join("Local"),
+        ] {
+            if !bases.contains(&fallback) {
+                bases.push(fallback);
+            }
+        }
+        let rels = [
+            r"Google\Chrome\Application\chrome.exe",
+            r"Microsoft\Edge\Application\msedge.exe",
+            r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"Chromium\Application\chrome.exe",
+        ];
+        for base in &bases {
+            for rel in &rels {
+                let candidate = base.join(rel);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        for name in ["chrome", "msedge", "chromium", "brave"] {
+            if let Some(found) = crate::paths::resolve_binary_in_paths(name, None) {
+                return Some(found);
+            }
+        }
+        None
+    }
+}
+
+const FILE_URL_PATH_ENCODE_SET: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}')
+    .add(b'[')
+    .add(b']');
+
+/// Converts a filesystem path into a properly encoded `file://` URL on Unix and Windows.
+pub(crate) fn path_to_file_url(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let normalized = stripped.replace('\\', "/");
+    let encoded = utf8_percent_encode(&normalized, FILE_URL_PATH_ENCODE_SET);
+    if normalized.starts_with('/') {
+        format!("file://{encoded}")
+    } else {
+        format!("file:///{encoded}")
+    }
+}
+
+/// Renders a local `http://` or `file://` URL to PNG bytes using headless Chrome/Chromium/Edge.
+pub(crate) fn render_url_to_png_with_chromium(
+    url: &str,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, String> {
+    let chrome = find_chromium_binary().ok_or_else(|| {
+        "PNG capture requires Chrome, Chromium, or Edge (or set LANE_CHROME_BIN)".to_string()
+    })?;
+    let tmp_dir = tempfile::Builder::new()
+        .prefix("dl-chrome-")
+        .tempdir()
+        .map_err(|e| format!("Failed creating temp screenshot dir: {e}"))?;
+    let shot_path = tmp_dir.path().join("chrome-frame.png");
+    let profile_dir = tmp_dir.path().join("profile");
+    let w = width.clamp(320, 4096);
+    let h = height.clamp(320, 4096);
+    let mut cmd = std::process::Command::new(&chrome);
+    crate::paths::apply_no_window(&mut cmd);
+    cmd.args([
+        "--headless=new",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-background-networking",
+        "--disable-extensions",
+    ])
+    .arg(format!("--user-data-dir={}", profile_dir.display()))
+    .arg(format!("--window-size={w},{h}"))
+    .arg(format!("--screenshot={}", shot_path.display()))
+    .arg(url)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::piped());
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("LANE_CHROME_NO_SANDBOX").is_some() {
+        cmd.arg("--no-sandbox");
+    }
+    let out = cmd
+        .output()
+        .map_err(|err| format!("Failed to run Chromium ({}): {err}", chrome.display()))?;
+    if !out.status.success() {
+        return Err(format!(
+            "Chromium screenshot failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    let bytes = fs::read(&shot_path)
+        .map_err(|err| format!("Chromium did not produce a readable PNG screenshot: {err}"))?;
+    if bytes.is_empty() {
+        return Err("Chromium produced an empty PNG screenshot".into());
+    }
+    Ok(bytes)
+}
 
 pub fn content_type_for(path: &Path) -> &'static str {
     match path
@@ -647,6 +822,7 @@ pub fn export_frame_png_in_dir(
     Ok(target.to_string_lossy().into_owned())
 }
 
+#[cfg(target_os = "macos")]
 const QUICK_LOOK: &str = "/usr/bin/qlmanage";
 
 pub fn render_frame_png(
@@ -673,54 +849,37 @@ pub fn render_frame_png(
         let tmp_html = tmp_dir.join("frame.html");
         fs::write(&tmp_html, &html).map_err(|e| format!("Failed writing temp export HTML: {e}"))?;
 
-        // Prefer headless Chrome when available so complex/tall HTML frames render at exact
-        // viewport dimensions with web fonts and JS instead of Quick Look's square thumbnails.
-        if Path::new(CHROME_BINARY_PATH).is_file() {
-            let shot_path = tmp_dir.join("chrome-frame.png");
-            let profile_dir = tmp_dir.join("profile");
-            let w = width.clamp(320, 4096);
-            let h = height.clamp(320, 4096);
-            let url = format!("file://{}", tmp_html.display());
-            if let Ok(out) = std::process::Command::new(CHROME_BINARY_PATH)
-                .args([
-                    "--headless=new",
-                    "--disable-gpu",
-                    "--hide-scrollbars",
-                    "--no-first-run",
-                    "--disable-background-networking",
-                ])
-                .arg(format!("--user-data-dir={}", profile_dir.display()))
-                .arg(format!("--window-size={w},{h}"))
-                .arg(format!("--screenshot={}", shot_path.display()))
-                .arg(&url)
-                .output()
-            {
-                if out.status.success() {
-                    if let Ok(bytes) = fs::read(&shot_path) {
-                        if !bytes.is_empty() {
-                            return Ok(bytes);
-                        }
-                    }
-                }
-            }
+        // Prefer headless Chromium when available so complex/tall HTML frames render at exact
+        // viewport dimensions with web fonts and JS across macOS, Linux, and Windows.
+        let url = path_to_file_url(&tmp_html);
+        let chrome_result = render_url_to_png_with_chromium(&url, width, height);
+        if let Ok(bytes) = chrome_result {
+            return Ok(bytes);
         }
 
-        let size_px = width.max(height).clamp(256, 4096);
-        let output = std::process::Command::new(QUICK_LOOK)
-            .args(["-t", "-s", &size_px.to_string(), "-o"])
-            .arg(&tmp_dir)
-            .arg(&tmp_html)
-            .output()
-            .map_err(|err| format!("PNG export requires macOS qlmanage: {err}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "qlmanage failed ({}): {}",
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ));
+        #[cfg(target_os = "macos")]
+        {
+            let size_px = width.max(height).clamp(256, 4096);
+            let output = std::process::Command::new(QUICK_LOOK)
+                .args(["-t", "-s", &size_px.to_string(), "-o"])
+                .arg(&tmp_dir)
+                .arg(&tmp_html)
+                .output()
+                .map_err(|err| format!("PNG export requires Chrome/Chromium or macOS qlmanage: {err}"))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "qlmanage failed ({}): {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ));
+            }
+            fs::read(tmp_dir.join("frame.html.png"))
+                .map_err(|err| format!("Quick Look did not produce a readable PNG thumbnail: {err}"))
         }
-        fs::read(tmp_dir.join("frame.html.png"))
-            .map_err(|err| format!("Quick Look did not produce a readable PNG thumbnail: {err}"))
+        #[cfg(not(target_os = "macos"))]
+        {
+            chrome_result
+        }
     })();
 
     let _ = fs::remove_dir_all(&tmp_dir);
@@ -1495,8 +1654,12 @@ fn push_unique_path(roots: &mut Vec<PathBuf>, candidate: PathBuf) {
 
 pub(crate) fn parse_colon_separated_roots(raw: &str, home: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    for entry in raw.split(':').map(str::trim).filter(|s| !s.is_empty()) {
-        push_unique_path(&mut roots, crate::paths::expand_home(entry, home));
+    for entry in std::env::split_paths(raw) {
+        let entry_str = entry.to_string_lossy();
+        let trimmed = entry_str.trim();
+        if !trimmed.is_empty() {
+            push_unique_path(&mut roots, crate::paths::expand_home(trimmed, home));
+        }
     }
     roots
 }
@@ -1535,14 +1698,17 @@ pub(crate) fn relativize_plugin_asset_path_with_roots(
     roots: &[PathBuf],
 ) -> Option<String> {
     let trimmed = raw_path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains('\\') {
+    if trimmed.is_empty() || trimmed.contains('\0') {
         return None;
     }
     let path = Path::new(trimmed);
     if !is_allowed_plugin_image_ext(path) {
         return None;
     }
-    if !trimmed.starts_with('/') {
+    if !path.is_absolute() {
+        if trimmed.contains('\\') {
+            return None;
+        }
         let cleaned = trimmed.trim_start_matches("./");
         return (!cleaned.is_empty() && !cleaned.split('/').any(|seg| seg == ".."))
             .then(|| cleaned.to_string());
@@ -2145,8 +2311,9 @@ mod tests {
         .unwrap();
 
         let harness = r#"
+const fs = require("node:fs");
 const vm = require("node:vm");
-const [pathname, scriptBody] = JSON.parse(process.argv[1]);
+const [pathname, scriptBody] = JSON.parse(fs.readFileSync(0, "utf8"));
 const listeners = new Map();
 const posted = [];
 const rafQueue = [];
@@ -2286,10 +2453,18 @@ process.stdout.write(JSON.stringify({
             let script_body = &after[..end];
 
             let arg = serde_json::json!([path, script_body]).to_string();
-            let out = std::process::Command::new("node")
-                .args(["-e", harness, &arg])
-                .output()
+            let mut child = std::process::Command::new("node")
+                .args(["-e", harness])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
                 .expect("node must run bridge behavioral check");
+            if let Some(mut stdin) = child.stdin.take() {
+                use std::io::Write;
+                stdin.write_all(arg.as_bytes()).unwrap();
+            }
+            let out = child.wait_with_output().unwrap();
             assert!(
                 out.status.success(),
                 "bridge harness failed for {path}: {}",
@@ -3150,9 +3325,17 @@ process.stdout.write(JSON.stringify({ beforePause, pausedQueues, duringPause, af
         let home = dir.path().join("home");
         fs::create_dir_all(&home).unwrap();
 
+        let plugin_env = std::env::join_paths(["~/EnvPluginA", "~/EnvPluginB"])
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let allowed_env = std::env::join_paths(["~/AllowedA", "~/EnvPluginA"])
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let roots = resolve_plugin_asset_roots_with(
-            Some("~/EnvPluginA:~/EnvPluginB"),
-            Some("~/AllowedA:~/EnvPluginA"),
+            Some(&plugin_env),
+            Some(&allowed_env),
             &home,
         );
         assert_eq!(
@@ -3165,6 +3348,22 @@ process.stdout.write(JSON.stringify({ beforePause, pausedQueues, duringPause, af
         );
 
         assert!(resolve_plugin_asset_roots_with(None, None, &home).is_empty());
+    }
+
+    #[test]
+    fn path_to_file_url_encodes_unix_and_windows_paths() {
+        assert_eq!(
+            path_to_file_url(Path::new("/tmp/my frame/screen 1.html")),
+            "file:///tmp/my%20frame/screen%201.html"
+        );
+        assert_eq!(
+            path_to_file_url(Path::new(r"C:\Lane Test\Project One\frame.html")),
+            "file:///C:/Lane%20Test/Project%20One/frame.html"
+        );
+        assert_eq!(
+            path_to_file_url(Path::new(r"\\?\C:\LaneTest\Project\frame.html")),
+            "file:///C:/LaneTest/Project/frame.html"
+        );
     }
 
     #[test]

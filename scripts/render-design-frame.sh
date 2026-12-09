@@ -3,7 +3,38 @@ set -eu
 exec python3 - "$@" <<'PY'
 import argparse, base64, contextlib, json, math, os, pathlib, re, shutil, socket, struct, subprocess, sys, tempfile, time, urllib.parse, urllib.request
 
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+def find_chrome():
+    override = os.environ.get("LANE_CHROME_BIN", "").strip()
+    if override:
+        expanded = os.path.expanduser(override)
+        if os.access(expanded, os.X_OK):
+            return expanded
+        found = shutil.which(override)
+        if found:
+            return found
+    for candidate in (
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    ):
+        if os.access(candidate, os.X_OK):
+            return candidate
+    for name in (
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "microsoft-edge",
+        "microsoft-edge-stable",
+        "brave-browser",
+    ):
+        found = shutil.which(name)
+        if found:
+            return found
+    return ""
+
+CHROME = find_chrome()
 
 def bounded_int(lo, hi, msg, allow_auto=False):
     def parse(raw):
@@ -30,8 +61,8 @@ args = p.parse_args(sys.argv[1:])
 frame_path = os.path.abspath(args.frame)
 if not os.path.isfile(frame_path):
     print("Frame HTML does not exist.", file=sys.stderr); sys.exit(2)
-if not os.access(CHROME, os.X_OK):
-    print("Google Chrome is not installed.", file=sys.stderr); sys.exit(1)
+if not CHROME or not os.access(CHROME, os.X_OK):
+    print("Chrome or Chromium is not installed (or set LANE_CHROME_BIN).", file=sys.stderr); sys.exit(1)
 
 class SimpleWS:
     def __init__(self, ws_url):
@@ -99,12 +130,15 @@ profile_dir, log_path = os.path.join(output_dir, "profile"), os.path.join(output
 log_f = proc = ws = None
 try:
     log_f = open(log_path, "wb")
-    proc = subprocess.Popen(
-        [CHROME, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
-         "--disable-background-networking", "--disable-extensions", "--remote-debugging-port=0",
-         f"--user-data-dir={profile_dir}", f"--window-size={max(width, 500)},{min(max(req_height, 600), 4096)}", "about:blank"],
-        stdout=log_f, stderr=log_f,
-    )
+    chrome_cmd = [
+        CHROME, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run", "--no-default-browser-check",
+        "--disable-background-networking", "--disable-extensions", "--remote-debugging-port=0",
+        f"--user-data-dir={profile_dir}", f"--window-size={max(width, 500)},{min(max(req_height, 600), 4096)}",
+    ]
+    if sys.platform.startswith("linux") and os.environ.get("LANE_CHROME_NO_SANDBOX"):
+        chrome_cmd.append("--no-sandbox")
+    chrome_cmd.append("about:blank")
+    proc = subprocess.Popen(chrome_cmd, stdout=log_f, stderr=log_f)
     port, deadline = None, time.time() + 12.0
     while time.time() < deadline and proc.poll() is None:
         if m := re.search(r"DevTools listening on ws://127\.0\.0\.1:(\d+)/", pathlib.Path(log_path).read_text(errors="ignore")):

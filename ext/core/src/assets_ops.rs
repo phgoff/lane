@@ -1243,7 +1243,7 @@ fn allowed_external_asset_roots() -> Vec<std::path::PathBuf> {
 }
 
 fn read_reference(proj_dir: &Path, source_path: &str) -> Result<DynamicImage, String> {
-    let path = if source_path.starts_with('/') {
+    let path = if Path::new(source_path).is_absolute() {
         let candidate = fs::canonicalize(source_path)
             .map_err(|_| format!("Reference is not a file: {source_path}"))?;
         let allowed = allowed_external_asset_roots()
@@ -1297,8 +1297,13 @@ fn resolve_studio_cutout_script(
 }
 
 fn find_studio_cutout_runner() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
-    let python = home.join(".local/share/lane/vision-venv/bin/python");
+    let home = paths::user_home();
+    let venv = home.join(".local/share/lane/vision-venv");
+    let python = if cfg!(windows) {
+        venv.join("Scripts").join("python.exe")
+    } else {
+        venv.join("bin").join("python")
+    };
     if !python.is_file() {
         return None;
     }
@@ -1344,6 +1349,7 @@ fn run_studio_cutout_tool(image: &mut RgbaImage, upscale: u32, upscale_only: boo
         return false;
     }
     let mut cmd = Command::new(&python);
+    paths::apply_no_window(&mut cmd);
     cmd.arg(&script)
         .arg(&tmp_in)
         .arg(&tmp_out)
@@ -2622,10 +2628,16 @@ mod tests {
         fs::create_dir_all(&env_dir_a).unwrap();
         fs::create_dir_all(&env_dir_b).unwrap();
 
-        let roots = collect_external_asset_roots_with(
-            Some("~/env-assets-a:~/env-assets-b:~/env-assets-a:~/missing-dir"),
-            &home,
-        );
+        let allowed_env = std::env::join_paths([
+            "~/env-assets-a",
+            "~/env-assets-b",
+            "~/env-assets-a",
+            "~/missing-dir",
+        ])
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+        let roots = collect_external_asset_roots_with(Some(&allowed_env), &home);
         assert_eq!(
             roots,
             vec![

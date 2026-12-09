@@ -1137,6 +1137,14 @@
   window.addEventListener("scroll", syncSelectedBox, true);
   window.addEventListener("resize", () => { syncSelectedBox(); if (initialLayersEmitted) scheduleEmitLayers(180); });
 
+  // Prevent WebView2 / WebKitGTK from navigating away when OS files are dragged onto a frame.
+  const isFileDrag = (e) => {
+    const types = e?.dataTransfer?.types;
+    return Boolean(types && (typeof types.includes === "function" ? types.includes("Files") : Array.from(types).includes("Files")));
+  };
+  window.addEventListener("dragover", (e) => { if (isFileDrag(e)) e.preventDefault(); }, false);
+  window.addEventListener("drop", (e) => { if (isFileDrag(e)) e.preventDefault(); }, false);
+
   const onDomReady = () => {
     emitPreviewStates();
     if (document.readyState === "complete") scheduleEmitLayers(120);

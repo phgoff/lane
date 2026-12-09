@@ -55,7 +55,11 @@ fn wrapper_spec(id: &str) -> Option<WrapperSpec> {
         "grok" => Some(WrapperSpec {
             alt_commands: &[],
             base_cli: None,
-            install_hint: Some("curl -fsSL https://grok.com/product/build/install.sh | bash"),
+            install_hint: if cfg!(windows) {
+                Some("Install Grok Build from https://grok.com/product/build")
+            } else {
+                Some("curl -fsSL https://grok.com/product/build/install.sh | bash")
+            },
         }),
         _ => None,
     }
@@ -1047,10 +1051,12 @@ mod tests {
         assert_eq!(info.command, "/nonexistent/grok-missing-bin agent stdio");
         assert!(!info.available);
         assert_eq!(info.base_cli_available, None);
-        assert_eq!(
-            info.install_hint.as_deref(),
+        let expected_hint = if cfg!(windows) {
+            Some("Install Grok Build from https://grok.com/product/build")
+        } else {
             Some("curl -fsSL https://grok.com/product/build/install.sh | bash")
-        );
+        };
+        assert_eq!(info.install_hint.as_deref(), expected_hint);
     }
 
     #[test]
@@ -1127,6 +1133,7 @@ mod tests {
         assert_eq!(fallback.current_model, "claude/default");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_probe_finishing_after_settings_change_cannot_replace_the_new_catalog() {
         const CHILD: &str = "LANE_TEST_CATALOG_RACE";

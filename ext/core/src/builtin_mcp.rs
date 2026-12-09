@@ -905,7 +905,7 @@ fn get_design_screenshot(
     )?;
     if key.is_empty() {
         return Err(
-            "No current PNG is cached. Retry when the frame stops changing, or open the frame in Lane on macOS with the requested theme and try again."
+            "No current PNG is cached. Retry when the frame stops changing, or ensure Chrome/Chromium/Edge is installed or open the frame in Lane with the requested theme and try again."
                 .into(),
         );
     }
