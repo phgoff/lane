@@ -26,7 +26,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.job || 'auto' }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -53,7 +53,7 @@ jobs:
 
       - uses: dorny/paths-filter@v4
         id: filter
-        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        if: github.event_name == 'pull_request'
         with:
           filters: |
             full:
@@ -106,7 +106,7 @@ jobs:
             set_out run_macos "$([ "$job" = "macos" ] || [ "$job" = "all" ] && echo true || echo false)"
             set_out run_linux_package "$([ "$job" = "linux-package" ] || [ "$job" = "all" ] && echo true || echo false)"
             set_out run_windows "$([ "$job" = "windows" ] || [ "$job" = "all" ] && echo true || echo false)"
-          elif [ "$event" = "merge_group" ] || [ "${{ steps.filter.outputs.full }}" = "true" ]; then
+          elif [ "$event" = "push" ] || [ "$event" = "merge_group" ] || [ "${{ steps.filter.outputs.full }}" = "true" ]; then
             set_out run_static true
             set_out run_rust true
             set_out run_models true
