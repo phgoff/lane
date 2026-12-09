@@ -92,6 +92,7 @@ const DEFAULT_SETTINGS: LaneSettings = {
   autoCheckUpdates: true,
   updateChannel: "stable",
   skippedUpdateVersion: "",
+  figmaToken: "",
 };
 
 const AI_ASSET_PROVIDERS: SelectItem[] = [
@@ -1587,6 +1588,35 @@ export function SettingsDialog() {
                               value={draft().autoCompact !== false}
                               onChange={(autoCompact) => patchDraft({ autoCompact })}
                             />
+                          </View>
+                        </View>
+                      </View>
+                      <View class="gap-2">
+                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Integrations</Text>
+                        <View class={SETTINGS_CARD}>
+                          <View class="gap-2 py-3">
+                            <View class="flex-row items-center justify-between gap-2">
+                              <View class="flex-1 min-w-0 gap-0.5">
+                                <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">Figma personal access token</Text>
+                                <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">Used when importing frames by Figma URL. Leave empty to use paste SVG or JSON offline.</Text>
+                              </View>
+                              <If when={Boolean((draft().figmaToken ?? "").trim())}>
+                                <UiButton
+                                  label="Clear"
+                                  size="sm"
+                                  variant="ghost"
+                                  onPress={() => patchDraft({ figmaToken: "" })}
+                                />
+                              </If>
+                            </View>
+                            <View testID="settings-figma-token-input">
+                              <UiInput
+                                accessibilityLabel="Figma personal access token"
+                                value={draft().figmaToken ?? ""}
+                                onChange={(figmaToken) => patchDraft({ figmaToken })}
+                                placeholder="figd_…"
+                              />
+                            </View>
                           </View>
                         </View>
                       </View>

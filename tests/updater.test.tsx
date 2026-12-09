@@ -55,6 +55,7 @@ function makeTestSettings(overrides: Partial<LaneSettings> = {}): LaneSettings {
     autoCheckUpdates: true,
     updateChannel: "stable",
     skippedUpdateVersion: "",
+    figmaToken: "",
     ...overrides,
   };
 }

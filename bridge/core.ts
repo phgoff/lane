@@ -523,6 +523,7 @@ export function nativeGetSettings(): LaneSettings {
     autoCheckUpdates: readOptionalBool(raw, "autoCheckUpdates", true),
     updateChannel: channel === "nightly" ? "nightly" : "stable",
     skippedUpdateVersion: readOptionalString(raw, "skippedUpdateVersion", ""),
+    figmaToken: readOptionalString(raw, "figmaToken", ""),
   };
 }
 
@@ -541,6 +542,7 @@ export function nativeSaveSettings(
       autoCheckUpdates: readOptionalBool(saved, "autoCheckUpdates", settings.autoCheckUpdates),
       updateChannel: channel === "nightly" ? "nightly" : "stable",
       skippedUpdateVersion: readOptionalString(saved, "skippedUpdateVersion", settings.skippedUpdateVersion),
+      figmaToken: readOptionalString(saved, "figmaToken", settings.figmaToken ?? ""),
     };
   });
 }

@@ -14,8 +14,11 @@ mod checkpoints;
 mod comments;
 mod db;
 mod dtcg;
+mod export_ops;
+mod figma;
 mod frame_server;
 mod html_export;
+mod import_ops;
 mod kits;
 mod mcp;
 mod oplog;
@@ -36,6 +39,8 @@ use acp::{
 use audit::AuditReport;
 use checkpoints::{replace_files, text_change, CheckpointStore, FileChanges, ProjectSnapshot, DESIGN_MD};
 use comments::PersistedComment;
+use export_ops::{ExportPreviewResult, MultiExportResult};
+use figma::{DesignImportResult, FigmaPreviewResult};
 use html_export::HtmlExportResult;
 use kits::{DesignKitSummary, KitInstallResult, SystemBoardStatus};
 use mcp::McpToolInfo;
@@ -978,6 +983,169 @@ end run
             width,
             height,
         )
+    }
+
+    /// Saves or clears the user's Figma Personal Access Token in Lane settings.
+    pub fn set_figma_token(token: String) -> Result<bool, String> {
+        let trimmed = token.trim().to_string();
+        acp::update_preferences(|settings| {
+            let changed = settings.figma_token != trimmed;
+            settings.figma_token = trimmed;
+            changed
+        })?;
+        Ok(true)
+    }
+
+    /// Previews top-level frames from a live Figma file/node URL using the REST API.
+    pub async fn figma_preview_url(
+        url_or_key: String,
+        token: Option<String>,
+    ) -> Result<FigmaPreviewResult, String> {
+        blocking(move || figma::fetch_figma_file_preview(&url_or_key, token.as_deref()))
+            .await
+            .map_err(|err| format!("Figma preview failed: {err}"))?
+    }
+
+    /// Imports selected frames (and optional color tokens) from a live Figma URL without holding the state lock during network I/O.
+    pub async fn figma_import_url(
+        slug: String,
+        page_id: String,
+        url_or_key: String,
+        token: Option<String>,
+        node_ids: Vec<String>,
+        sync_tokens: bool,
+    ) -> Result<DesignImportResult, String> {
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        let fetch_ids = node_ids.clone();
+        let payload = blocking(move || {
+            figma::fetch_figma_import_payload(&url_or_key, token.as_deref(), &fetch_ids)
+        })
+        .await
+        .map_err(|err| format!("Figma import failed: {err}"))??;
+
+        let mut guard = writable_state(&slug)?;
+        let (changes, result) =
+            figma::build_figma_payload_changes(&dir, &page_id, &payload, &node_ids, sync_tokens)?;
+        apply_delta_changes(&mut guard, &dir, true, changes)?;
+        record_project_op(
+            &dir,
+            oplog::Kind::Manifest,
+            &format!("Imported {} frame(s) from Figma", result.frames.len()),
+        );
+        Ok(result)
+    }
+
+    /// Previews frames from an offline pasted or loaded Figma JSON payload.
+    pub fn figma_preview_json(json_str: String) -> Result<FigmaPreviewResult, String> {
+        figma::preview_figma_json(&json_str)
+    }
+
+    /// Imports selected frames (and optional color tokens) from offline Figma JSON with an atomic undo checkpoint.
+    pub fn figma_import_json(
+        slug: String,
+        page_id: String,
+        json_str: String,
+        node_ids: Vec<String>,
+        sync_tokens: bool,
+    ) -> Result<DesignImportResult, String> {
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        let mut guard = writable_state(&slug)?;
+        let (changes, result) =
+            figma::build_figma_json_changes(&dir, &page_id, &json_str, &node_ids, sync_tokens)?;
+        apply_delta_changes(&mut guard, &dir, true, changes)?;
+        record_project_op(
+            &dir,
+            oplog::Kind::Manifest,
+            &format!("Imported {} frame(s) from Figma JSON", result.frames.len()),
+        );
+        Ok(result)
+    }
+
+    /// Imports local SVG, HTML, Figma JSON, DTCG/Tokens Studio JSON, or CSS token files into a project with an atomic undo checkpoint.
+    pub fn import_files(
+        slug: String,
+        page_id: String,
+        paths: Vec<String>,
+    ) -> Result<DesignImportResult, String> {
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        let mut guard = writable_state(&slug)?;
+        let (changes, result) = import_ops::build_import_files_changes(&dir, &page_id, &paths)?;
+        apply_delta_changes(&mut guard, &dir, true, changes)?;
+        record_project_op(&dir, oplog::Kind::Manifest, "Imported design files");
+        Ok(result)
+    }
+
+    /// Imports pasted SVG, HTML, Figma JSON, DTCG JSON, or CSS tokens markup into a project with an atomic undo checkpoint.
+    pub fn import_markup(
+        slug: String,
+        page_id: String,
+        title: String,
+        kind: String,
+        content: String,
+    ) -> Result<DesignImportResult, String> {
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        let mut guard = writable_state(&slug)?;
+        let (changes, result) =
+            import_ops::build_import_markup_changes(&dir, &page_id, &title, &kind, &content)?;
+        apply_delta_changes(&mut guard, &dir, true, changes)?;
+        record_project_op(&dir, oplog::Kind::Manifest, "Imported design markup");
+        Ok(result)
+    }
+
+    /// Generates frame code or Figma-pasteable pure vector SVG for preview/copy (`figma-svg`, `react-tailwind`, `swiftui`, `html`).
+    pub fn export_frame_code(
+        slug: String,
+        frame_id: String,
+        format: String,
+        theme: String,
+    ) -> Result<ExportPreviewResult, String> {
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        let _guard = state().lock().map_err(|_| "Core state lock poisoned")?;
+        let project = checkpoints::read_manifest_only(&dir)?;
+        let frame = project
+            .frames
+            .iter()
+            .find(|f| f.id == frame_id)
+            .ok_or_else(|| format!("Unknown frame `{frame_id}`"))?;
+        export_ops::export_frame_code_in_dir(&dir, frame, &format, &theme)
+    }
+
+    /// Generates project design tokens in `css`, `tailwind`, `dtcg`, `swiftui`, or `figma-variables` format.
+    pub fn export_tokens_code(slug: String, format: String) -> Result<ExportPreviewResult, String> {
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        let _guard = state().lock().map_err(|_| "Core state lock poisoned")?;
+        export_ops::export_tokens_code_in_dir(&dir, &format)
+    }
+
+    /// Atomically writes exported text content to `dest_path` (creating parent directories if needed).
+    pub fn export_write_text(dest_path: String, content: String) -> Result<String, String> {
+        export_ops::write_exported_text(&dest_path, &content)
+    }
+
+    /// Exports multiple frames into `dest_dir` in `figma-svg`, `react-tailwind`, `swiftui`, `html`, or `png` format.
+    pub fn export_frames_batch(
+        slug: String,
+        frame_ids: Vec<String>,
+        format: String,
+        theme: String,
+        dest_dir: String,
+    ) -> Result<MultiExportResult, String> {
+        if frame_ids.is_empty() {
+            return Err("Select at least one frame to export.".into());
+        }
+        let dir = paths::project_dir_for_slug(&paths::resolve_design_root(), &slug)?;
+        let _guard = state().lock().map_err(|_| "Core state lock poisoned")?;
+        let project = checkpoints::read_manifest_only(&dir)?;
+        let mut frames = Vec::with_capacity(frame_ids.len());
+        for id in &frame_ids {
+            let frame = project
+                .frames
+                .iter()
+                .find(|f| &f.id == id)
+                .ok_or_else(|| format!("Unknown frame `{id}`"))?;
+            frames.push(frame.clone());
+        }
+        export_ops::export_frames_batch_in_dir(&dir, &slug, &frames, &format, &theme, &dest_dir)
     }
 
     /// Returns the PNG thumbnail keys cached for this project.

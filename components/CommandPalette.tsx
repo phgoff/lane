@@ -24,8 +24,12 @@ import {
   toggleLeftSidebar,
   toggleRaceBoard,
   activeFrameId,
+  buildFrameCodeExport,
+  copyExportedCode,
   exportWorkspaceHtml,
   exportFrameToPng,
+  requestExportDialog,
+  requestImportDialog,
   toggleRightInspector,
   undoProject,
 } from "../store";
@@ -121,6 +125,43 @@ export function CommandPalette(props: { slug: string }) {
       keywords: ["update", "version", "upgrade", "release", "nightly"],
     },
     {
+      id: "import-figma",
+      label: "Import from Figma…",
+      group: "Import",
+      keywords: ["figma", "url", "design", "frames", "import"],
+    },
+    {
+      id: "import-paste",
+      label: "Import SVG, HTML, or Figma JSON…",
+      group: "Import",
+      keywords: ["paste", "svg", "html", "json", "tokens", "import"],
+    },
+    {
+      id: "import-files",
+      label: "Import local files or tokens…",
+      group: "Import",
+      keywords: ["file", "html", "svg", "css", "dtcg", "tokens", "import"],
+    },
+    {
+      id: "export-studio",
+      label: "Export frames, code, or tokens…",
+      group: "Export",
+      keywords: ["export", "html", "figma", "svg", "react", "tailwind", "swiftui", "tokens", "png"],
+    },
+    {
+      id: "copy-for-figma",
+      label: "Copy frame for Figma (SVG)",
+      group: "Export",
+      disabled: !activeFrameId(),
+      keywords: ["figma", "svg", "copy", "vector", "paste"],
+    },
+    {
+      id: "export-tokens",
+      label: "Export design tokens…",
+      group: "Export",
+      keywords: ["tokens", "css", "tailwind", "swiftui", "dtcg", "figma", "variables"],
+    },
+    {
       id: "export-html",
       label: "Export HTML",
       group: "Export",
@@ -175,6 +216,21 @@ export function CommandPalette(props: { slug: string }) {
       openSettingsDialog("updates");
       void checkForAppUpdates({ quiet: false });
     },
+    "import-figma": () => requestImportDialog("figma"),
+    "import-paste": () => requestImportDialog("paste"),
+    "import-files": () => requestImportDialog("files"),
+    "export-studio": () => requestExportDialog("html"),
+    "copy-for-figma": () => {
+      const fid = activeFrameId();
+      if (!fid) return;
+      const preview = buildFrameCodeExport(props.slug, fid, "figma-svg", currentThemePreviewMode());
+      if (preview.ok) {
+        void copyExportedCode(preview.data.code, "Figma SVG");
+      } else {
+        showToast(preview.error, "error");
+      }
+    },
+    "export-tokens": () => requestExportDialog("tokens"),
     "export-html": () => exportWorkspaceHtml(props.slug),
     "export-prototype": () => exportWorkspaceHtml(props.slug, true),
     "export-png": () => {

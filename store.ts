@@ -1,4 +1,5 @@
 export * from "./store/agent";
+export * from "./store/io";
 export * from "./store/projects";
 export * from "./store/skills";
 export * from "./store/studio";

@@ -41,6 +41,10 @@ export type CanvasMode =
 export type WorkspaceOverlay =
   | { kind: "none" } | { kind: "palette" } | { kind: "race" } | { kind: "compare"; refId: string | null };
 
+export type WorkspaceDialogRequest =
+  | { kind: "import"; tab?: "figma" | "paste" | "files"; seq: number }
+  | { kind: "export"; format?: "html" | "figma-svg" | "react-tailwind" | "swiftui" | "tokens" | "png"; seq: number };
+
 export type SettingsTab =
   | "general"
   | "agents"
@@ -107,6 +111,8 @@ const leftSidebarWidthSignal = signal(480);
 const rightInspectorWidthSignal = signal(284);
 const showChatDrawer = signal(true);
 const overlaySignal = signal<WorkspaceOverlay>({ kind: "none" });
+const workspaceDialogRequestSignal = signal<WorkspaceDialogRequest | null>(null);
+let nextWorkspaceDialogSeq = 1;
 const showSettingsDialog = signal(false);
 const settingsTabSignal = signal<SettingsTab>("general");
 const selectedCommentIdSignal = signal<string | null>(null);
@@ -402,6 +408,20 @@ export const setRightInspectorWidth = (w: number) => setClamped(rightInspectorWi
 const closeOverlay = (kind: "palette" | "race" | "compare") => overlaySignal.update((o) => (o.kind === kind ? { kind: "none" } : o));
 const toggleOverlay = (kind: "palette" | "race") => overlaySignal.update((o) => (o.kind === kind ? { kind: "none" } : { kind }));
 export const workspaceOverlayState = () => overlaySignal();
+export const workspaceDialogRequest = () => workspaceDialogRequestSignal();
+export function requestImportDialog(tab?: "figma" | "paste" | "files"): void {
+  overlaySignal.set({ kind: "none" });
+  workspaceDialogRequestSignal.set({ kind: "import", tab, seq: nextWorkspaceDialogSeq++ });
+}
+export function requestExportDialog(
+  format?: "html" | "figma-svg" | "react-tailwind" | "swiftui" | "tokens" | "png",
+): void {
+  overlaySignal.set({ kind: "none" });
+  workspaceDialogRequestSignal.set({ kind: "export", format, seq: nextWorkspaceDialogSeq++ });
+}
+export function clearWorkspaceDialogRequest(seq?: number): void {
+  workspaceDialogRequestSignal.update((cur) => (cur && (seq === undefined || cur.seq === seq) ? null : cur));
+}
 export const isCommandPaletteOpen = () => overlaySignal().kind === "palette";
 export const isRaceBoardOpen = () => overlaySignal().kind === "race";
 export const isCompareModalOpen = () => overlaySignal().kind === "compare";

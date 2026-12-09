@@ -6,6 +6,8 @@ import {
   INSPECTOR_SHORTCUTS,
   openSettingsDialog,
   refreshProjectsFromCore,
+  requestExportDialog,
+  requestImportDialog,
   setInspectorTab,
   toggleChatDrawer,
   toggleCommandPalette,
@@ -62,6 +64,23 @@ function buildFileMenu(mac: boolean): MenuItem {
         label: "Reload Projects",
         shortcut: "mod+shift+r",
         onSelect: () => refreshProjectsFromCore(),
+      },
+      { type: "separator" },
+      {
+        label: "Import…",
+        onSelect: () => {
+          if (nav.routes().at(-1)?.name === "workspace") {
+            requestImportDialog("figma");
+          }
+        },
+      },
+      {
+        label: "Export…",
+        onSelect: () => {
+          if (nav.routes().at(-1)?.name === "workspace") {
+            requestExportDialog("html");
+          }
+        },
       },
       { type: "separator" },
       {

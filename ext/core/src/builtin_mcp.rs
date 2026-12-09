@@ -3,17 +3,18 @@ use crate::assets_ops::{
     self, CompileAssetPromptRequest, CropAssetRequest, GenerateAssetRequest,
 };
 use crate::checkpoints::{
-    replace_files, safe_path, text_change, FileChanges, ProjectSnapshot, DESIGN_MD, TOKENS_CSS,
+    replace_files, safe_path, text_change, FileChanges, ProjectSnapshot, DESIGN_MD,
 };
+#[cfg(test)]
+use crate::checkpoints::TOKENS_CSS;
 use crate::schema::{self, DesignDevice, DesignFrame, DesignProject, FrameStatus, WriteLockState};
-use crate::{audit, comments, dtcg, frame_server, paths, snapshots, state, studio};
+use crate::{audit, comments, dtcg, export_ops, frame_server, paths, snapshots, state, studio};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -659,13 +660,6 @@ fn optional_text(dir: &Path, file: &str) -> Result<Option<String>, String> {
     }
 }
 
-fn tokens_css(dir: &Path) -> Result<String, String> {
-    match optional_text(dir, TOKENS_CSS)? {
-        Some(css) => Ok(css),
-        None => studio::compiled_project_css(dir),
-    }
-}
-
 fn implementation_checklist(framework: Option<Framework>) -> [&'static str; 4] {
     let native = match framework {
         Some(Framework::Swiftui) => {
@@ -720,124 +714,13 @@ fn get_design_spec(root: &Path, route: &[String], args: DesignSpecArgs) -> Resul
         "frameRevision": frame_server::frame_revision_in_dir(dir, &frame.file)?,
         "frame": frame_spec,
         "resolvedHtml": resolved_html,
-        "tokensCss": tokens_css(dir)?,
+        "tokensCss": export_ops::tokens_css(dir)?,
         "systemCss": optional_text(dir, "_system/system.css")?.unwrap_or_default(),
         "tokens": {"light": tokens.light, "dark": tokens.dark},
         "designMd": design_md.unwrap_or_default(),
         "comments": comments,
         "implementationChecklist": implementation_checklist(args.target_framework)
     }))
-}
-
-fn tailwind_tokens(css: &str, tokens: &dtcg::ResolvedTokens) -> String {
-    fn declarations(out: &mut String, tokens: &dtcg::Tokens) {
-        for (name, value) in tokens {
-            writeln!(out, "  --{name}: {value};").unwrap();
-        }
-    }
-    let mut code = String::from(
-        "@import \"tailwindcss\";\n\n@custom-variant dark (&:where(.dark, .dark *));\n\n@theme {\n",
-    );
-    declarations(&mut code, &tokens.light);
-    code.push_str("}\n\n.dark {\n");
-    declarations(&mut code, &tokens.dark);
-    code.push_str("}\n\n");
-    code.push_str(css);
-    code
-}
-
-fn swift_color(css: &str, hex: Option<&String>) -> Option<String> {
-    let (opaque, alpha) = css.rsplit_once(" / ").map_or((css, "1"), |(color, alpha)| {
-        (color, alpha.trim_end_matches(')'))
-    });
-    if let Some(parts) = opaque.strip_prefix("color(") {
-        let mut fields = parts.trim_end_matches(')').split_whitespace();
-        let space = match fields.next()? {
-            "srgb" => Some(".sRGB"),
-            "srgb-linear" => Some(".sRGBLinear"),
-            "display-p3" => Some(".displayP3"),
-            _ => None,
-        };
-        if let Some(space) = space {
-            let mut channel = || {
-                fields
-                    .next()
-                    .map(|value| if value == "none" { "0" } else { value })
-            };
-            let (red, green, blue) = (channel()?, channel()?, channel()?);
-            return Some(format!(
-                "Color({space}, red: {red}, green: {green}, blue: {blue}, opacity: {alpha})"
-            ));
-        }
-    }
-    let (red, green, blue) = studio::parse_hex(css).or_else(|| studio::parse_hex(hex?))?;
-    Some(format!(
-        "Color(.sRGB, red: {red}.0 / 255, green: {green}.0 / 255, blue: {blue}.0 / 255, opacity: {alpha})"
-    ))
-}
-
-fn swift_points(value: &str) -> Option<f64> {
-    let points = if let Some(rem) = value.strip_suffix("rem") {
-        rem.parse::<f64>().ok()? * 16.0
-    } else {
-        value.strip_suffix("px").unwrap_or(value).parse().ok()?
-    };
-    points.is_finite().then_some(points)
-}
-
-fn swift_token_name(token: &str, used: &mut HashSet<String>) -> String {
-    let mut parts = token.split(['-', '_']).filter(|part| !part.is_empty());
-    let mut base = parts.next().unwrap_or("token").to_owned();
-    for part in parts {
-        base.push_str(&part[..1].to_ascii_uppercase());
-        base.push_str(&part[1..]);
-    }
-    let mut name = base.clone();
-    let mut suffix = 2;
-    while !used.insert(name.clone()) {
-        name = format!("{base}{suffix}");
-        suffix += 1;
-    }
-    name
-}
-
-fn swiftui_tokens(tokens: &dtcg::ResolvedTokens) -> Result<String, String> {
-    let mut code = String::from("import SwiftUI\n\nenum DesignTokens {\n");
-    let mut used = HashSet::new();
-    let names: std::collections::BTreeMap<_, _> = tokens
-        .light
-        .keys()
-        .chain(tokens.dark.keys())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .map(|token| (token, swift_token_name(token, &mut used)))
-        .collect();
-    for (theme, styles, colors) in [
-        ("Light", &tokens.light, &tokens.light_colors),
-        ("Dark", &tokens.dark, &tokens.dark_colors),
-    ] {
-        writeln!(code, "    enum {theme} {{").unwrap();
-        for (token, value) in styles {
-            let name = &names[token];
-            if let Some(role) = token.strip_prefix("color-") {
-                let color = swift_color(value, colors.get(role)).ok_or_else(|| {
-                    format!(
-                        "{theme} token --{token} needs an sRGB fallback for SwiftUI. Export CSS or DTCG for the original color."
-                    )
-                })?;
-                writeln!(code, "        static let {name} = {color}").unwrap();
-            } else if let Some(points) = ["spacing-", "space-", "radius-"]
-                .iter()
-                .find(|prefix| token.starts_with(*prefix))
-                .and_then(|_| swift_points(value))
-            {
-                writeln!(code, "        static let {name}: CGFloat = {points}").unwrap();
-            }
-        }
-        code.push_str("    }\n");
-    }
-    code.push_str("}\n");
-    Ok(code)
 }
 
 fn get_design_tokens(
@@ -850,7 +733,7 @@ fn get_design_tokens(
     let dir = &target.dir;
     let slug = target.slug;
     if matches!(args.format, TokenFormat::Css) {
-        return Ok(json!({"project": slug, "format": "css", "code": tokens_css(dir)?}));
+        return Ok(json!({"project": slug, "format": "css", "code": export_ops::tokens_css(dir)?}));
     }
     let doc = studio::token_document(dir)?;
     if matches!(args.format, TokenFormat::Dtcg) {
@@ -858,8 +741,11 @@ fn get_design_tokens(
     }
     let tokens = dtcg::resolve_tokens(&doc)?;
     let (format, code) = match args.format {
-        TokenFormat::Tailwind => ("tailwind", tailwind_tokens(&tokens_css(dir)?, &tokens)),
-        TokenFormat::Swiftui => ("swiftui", swiftui_tokens(&tokens)?),
+        TokenFormat::Tailwind => (
+            "tailwind",
+            export_ops::tailwind_tokens(&export_ops::tokens_css(dir)?, &tokens),
+        ),
+        TokenFormat::Swiftui => ("swiftui", export_ops::swiftui_tokens(&tokens)?),
         TokenFormat::Css | TokenFormat::Dtcg => unreachable!("handled before token resolution"),
     };
     Ok(json!({"project": slug, "format": format, "code": code}))

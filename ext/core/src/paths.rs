@@ -176,6 +176,8 @@ pub struct LaneSettings {
     pub fal_model: String,
     pub gemini_api_key: String,
     pub gemini_model: String,
+    #[serde(default)]
+    pub figma_token: String,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
     #[serde(default = "default_update_channel")]
@@ -215,6 +217,7 @@ impl Default for LaneSettings {
             fal_model: String::new(),
             gemini_api_key: String::new(),
             gemini_model: String::new(),
+            figma_token: String::new(),
             auto_check_updates: true,
             update_channel: default_update_channel(),
             skipped_update_version: String::new(),
@@ -895,6 +898,7 @@ mod tests {
         assert!(settings.fal_model.is_empty());
         assert!(settings.gemini_api_key.is_empty());
         assert!(settings.gemini_model.is_empty());
+        assert!(settings.figma_token.is_empty());
         assert!(settings.disabled_harnesses.is_empty());
         assert!(settings.custom_harnesses[0].enabled);
     }

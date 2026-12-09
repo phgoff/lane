@@ -30,13 +30,14 @@ import { SidebarResizeHandle } from "../components/SidebarResizeHandle";
 import { SquadPickerPopover } from "../components/SquadPickerPopover";
 import { computeCanvasBounds, createWorkspaceCamera, syncFrameWebViewConfig, type WorkspaceCamera } from "../components/workspace-camera";
 import { createWorkspaceExportDialog, WorkspaceExportDialog } from "../components/WorkspaceExportDialog";
+import { createWorkspaceImportDialog, WorkspaceImportDialog } from "../components/WorkspaceImportDialog";
 import { WorkspaceInspectorPane, type WorkspaceCommentFilter } from "../components/WorkspaceInspectorPane";
 import { nav } from "../nav";
 import {
   activeAcpHarness, activeAgentCanvasActivity, activeAgentModelLabel, activeCommentId, activeFrameId as currentFrameId,
   activeInspectorTab, activePageId as currentPageId, activeReferencePreview, activeWorkingFrameIds,
   addCanvasPage, addComment, addFrame, beginLayerSelection, canRedo, canUndo,
-  canvasReferenceDropPath, canvasSelectionRevision, closeCompareModal, closeRaceBoard,
+  canvasReferenceDropPath, canvasSelectionRevision, clearWorkspaceDialogRequest, closeCompareModal, closeRaceBoard,
   closeReferencePreview, closeSettingsDialog, commentsForProject, copiedFramePresentations,
   copyFramesToClipboard, createMultiDropPlacer, currentCanvasTool as selectedTool, currentPickedElement, currentToast,
   currentZoom, cutFramesToClipboard, DEFAULT_REFERENCE_SIZE, deleteCanvasPage, deleteFrame,
@@ -53,6 +54,7 @@ import {
   setCanvasTool, setDomInlineEditing, setPendingCommentPin, setPickedElement, setUiInputFocused,
   showToast, squadPlayerForFrame, syncProjectRevision, syncZoomFromScroll, toggleChatDrawer, toggleDeviceChrome,
   toggleRaceBoard, toggleRightInspector, undoProject, updateCanvasReference, updateFrame, visibleCursorTargetsForFrame,
+  workspaceDialogRequest,
 } from "../store";
 import { canvasClipboard } from "../store/clipboard";
 import { refreshSnapshotsForProject } from "../store/index";
@@ -180,6 +182,7 @@ export interface WindowsWebViewOverlayFlags {
   settingsOpen: boolean;
   commandPaletteOpen: boolean;
   exportOpen: boolean;
+  importOpen?: boolean;
   raceBoardOpen: boolean;
   livePreviewOpen: boolean;
   compareRefOpen: boolean;
@@ -199,6 +202,7 @@ export function shouldSuppressLiveWebViews(
     flags.settingsOpen ||
     flags.commandPaletteOpen ||
     flags.exportOpen ||
+    Boolean(flags.importOpen) ||
     flags.raceBoardOpen ||
     flags.livePreviewOpen ||
     flags.compareRefOpen ||
@@ -229,7 +233,7 @@ function resolveDropOrigin(
   )) ?? init;
 }
 
-function WorkspaceHeader(props: { slug: string; leftWidth: number; onOpenExportHtml: () => void; onDismissOverlays: () => void; pageControl: JSX.Element }) {
+function WorkspaceHeader(props: { slug: string; leftWidth: number; onOpenImport: () => void; onOpenExportHtml: () => void; onDismissOverlays: () => void; pageControl: JSX.Element }) {
   return (
     <View onPressDown={props.onDismissOverlays} class="h-9 shrink-0 flex-row items-center border-b border-hairline bg-background">
       <If when={isChatDrawerOpen()}>
@@ -252,7 +256,8 @@ function WorkspaceHeader(props: { slug: string; leftWidth: number; onOpenExportH
           <UiDivider vertical />
           <UiIconButton testID="tool-play" icon="Play" accessibilityLabel="Preview (P)" tooltip="Preview (P)" onPress={() => setCanvasTool("play")} />
           <UiIconButton testID="tool-race" icon="GitCompare" accessibilityLabel="Race" tooltip={isRaceBoardOpen() ? undefined : `Race Board (${formatShortcut("mod+r")})`} active={isRaceBoardOpen()} onPress={toggleRaceBoard} />
-          <UiIconButton testID="export-html-toolbar" icon="Download" accessibilityLabel="Export HTML" tooltip="Export selected frames as HTML" disabled={!currentFrameId() && currentFrameIds().length === 0} onPress={props.onOpenExportHtml} />
+          <UiIconButton testID="import-toolbar" icon="Upload" accessibilityLabel="Import" tooltip="Import from Figma, SVG, HTML, or tokens" onPress={props.onOpenImport} />
+          <UiIconButton testID="export-html-toolbar" icon="Download" accessibilityLabel="Export" tooltip="Export HTML, Figma SVG, code, or tokens" onPress={props.onOpenExportHtml} />
           <UiDivider vertical />
           <UiIconButton testID="open-settings-btn" icon="Sliders" accessibilityLabel="Settings" tooltip={`Settings (${formatShortcut("mod+,")})`} onPress={openSettingsDialog} />
           <UiIconButton icon={colorScheme() === "dark" ? "Sun" : "Moon"} accessibilityLabel={colorScheme() === "dark" ? "Light" : "Dark"} tooltip={colorScheme() === "dark" ? "Switch to Light" : "Switch to Dark"} onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")} />
@@ -460,7 +465,10 @@ function WindowsWebView2Banner(props: { visible: () => boolean; onDismiss: () =>
 function WorkspaceOverlays(props: {
   slug: string; foreground: () => boolean; leftWidth: () => number; totalFrameCount: () => number;
   currentTool: () => string; sampleWebViewAvailable: () => boolean; popover: Signal<ActivePopover>;
-  exportDialog: ReturnType<typeof createWorkspaceExportDialog>; canvasRaceLayouts: () => CanvasRaceLayout[]; camera: WorkspaceCamera;
+  exportDialog: ReturnType<typeof createWorkspaceExportDialog>;
+  importDialog: ReturnType<typeof createWorkspaceImportDialog>;
+  activePageId: () => string;
+  canvasRaceLayouts: () => CanvasRaceLayout[]; camera: WorkspaceCamera;
 }) {
   return (
     <>
@@ -484,6 +492,7 @@ function WorkspaceOverlays(props: {
       <ReferencePreviewModal open={props.foreground()} />
       <If when={props.foreground() && isCompareModalOpen()}><CompareReferenceModal slug={props.slug} /></If>
       <If when={props.foreground() && props.exportDialog.open()}><WorkspaceExportDialog slug={props.slug} dialog={props.exportDialog} /></If>
+      <If when={props.foreground() && props.importDialog.open()}><WorkspaceImportDialog slug={props.slug} pageId={props.activePageId()} dialog={props.importDialog} /></If>
       <If when={props.totalFrameCount() > 0}><LivePreviewOverlay slug={props.slug} visible={props.foreground() && props.currentTool() === "play"} sampleWebViewAvailable={props.sampleWebViewAvailable()} /></If>
       <If when={currentToast()}>
         {(toast) => (
@@ -555,6 +564,20 @@ export function ProjectWorkspace(props: { slug: string }) {
   const failedRefImages = signal<Record<string, string>>({});
   const refImageSizes = signal<Record<string, { src: string; size: PixelSize }>>({});
   const exportDialog = createWorkspaceExportDialog(() => props.slug);
+  const importDialog = createWorkspaceImportDialog(() => props.slug, activePageId);
+  effect(() => {
+    if (!foreground()) return;
+    const req = workspaceDialogRequest();
+    if (!req) return;
+    clearWorkspaceDialogRequest(req.seq);
+    if (req.kind === "import") {
+      exportDialog.close();
+      importDialog.show(req.tab);
+    } else {
+      importDialog.close();
+      exportDialog.show(req.format);
+    }
+  });
   const webView2Unavailable = signal(false);
   const webView2NoticeDismissed = signal(false);
   const suppressLiveWebViews = computed(() => {
@@ -564,6 +587,7 @@ export function ProjectWorkspace(props: { slug: string }) {
       settingsOpen: isSettingsOpen(),
       commandPaletteOpen: isCommandPaletteOpen(),
       exportOpen: exportDialog.open(),
+      importOpen: importDialog.open(),
       raceBoardOpen: isRaceBoardOpen(),
       livePreviewOpen: currentCanvasTool() === "play",
       compareRefOpen: isCompareModalOpen(),
@@ -932,6 +956,7 @@ export function ProjectWorkspace(props: { slug: string }) {
 
   // 4-layer deterministic Escape: Modals -> InlineEdit/Popovers -> CommentPins/Tools -> DOM edit/Selection
   const dismissModalLayer = () => {
+    if (importDialog.open()) { importDialog.close(); return true; }
     if (exportDialog.open()) { exportDialog.close(); return true; }
     if (isSettingsOpen()) { closeSettingsDialog(); return true; }
     if (activeReferencePreview()) { closeReferencePreview(); return true; }
@@ -1084,7 +1109,9 @@ export function ProjectWorkspace(props: { slug: string }) {
       >
         <If when={currentCanvasTool() !== "play"}>
           <WorkspaceHeader
-            slug={props.slug} leftWidth={effectiveLeftWidth()} onOpenExportHtml={exportDialog.show}
+            slug={props.slug} leftWidth={effectiveLeftWidth()}
+            onOpenImport={() => { exportDialog.close(); importDialog.show("figma"); }}
+            onOpenExportHtml={() => { importDialog.close(); exportDialog.show(); }}
             pageControl={
               <WorkspacePageMenu
                 slug={props.slug} pages={() => project()?.pages ?? []} allFrames={() => project()?.frames ?? []}
@@ -1348,7 +1375,7 @@ export function ProjectWorkspace(props: { slug: string }) {
           slug={props.slug} foreground={foreground} leftWidth={effectiveLeftWidth}
           totalFrameCount={() => project()?.frames.length ?? 0}
           currentTool={currentCanvasTool} sampleWebViewAvailable={sampleWebViewAvailable}
-          popover={activePopover} exportDialog={exportDialog} canvasRaceLayouts={canvasRaceLayouts} camera={camera}
+          popover={activePopover} exportDialog={exportDialog} importDialog={importDialog} activePageId={activePageId} canvasRaceLayouts={canvasRaceLayouts} camera={camera}
         />
       </View>
     </NavPage>
