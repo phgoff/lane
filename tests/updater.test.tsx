@@ -7,6 +7,7 @@ import {
   checkForAppUpdates,
   downloadAppUpdate,
   formatUpdateBytes,
+  formatUpdateError,
   isUpdaterSupported,
   resetUpdaterStateForTests,
   restartToApplyUpdate,
@@ -61,13 +62,13 @@ function makeTestSettings(overrides: Partial<LaneSettings> = {}): LaneSettings {
 const PACKAGED_APP_INFO = {
   id: "dev.lane.app",
   name: "Lane",
-  version: "1.0.0",
+  version: "0.1.0",
   build: 1,
   development: false,
 };
 
 const PACKAGED_SHELL_INFO = {
-  version: "1.0.0",
+  version: "0.1.0",
   build: 1,
   nshVersion: "0.9.0",
   packages: false,
@@ -352,21 +353,21 @@ test("store/updater enforces dev/local-nightly guards, quiet skip/error rules, a
   try {
     // Development build is never eligible for in-app updates.
     setUpdaterAdapterForTests({
-      appInfo: () => ({ id: "dev.lane.app", name: "Lane", version: "1.0.0", build: 1, development: true }),
-      shellInfo: () => ({ version: "1.0.0", build: 1, nshVersion: "0.9.0", packages: false }),
+      appInfo: () => ({ id: "dev.lane.app", name: "Lane", version: "0.1.0", build: 1, development: true }),
+      shellInfo: () => ({ version: "0.1.0", build: 1, nshVersion: "0.9.0", packages: false }),
     });
     expect(isUpdaterSupported()).toBe(false);
 
     // Local Nightly sandbox (dev.lane.app.nightly) is protected from overwriting with prod.
     setUpdaterAdapterForTests({
-      appInfo: () => ({ id: "dev.lane.app.nightly", name: "Lane Nightly", version: "1.0.0", build: 1, development: false }),
-      shellInfo: () => ({ version: "1.0.0", build: 1, nshVersion: "0.9.0", packages: false }),
+      appInfo: () => ({ id: "dev.lane.app.nightly", name: "Lane Nightly", version: "0.1.0", build: 1, development: false }),
+      shellInfo: () => ({ version: "0.1.0", build: 1, nshVersion: "0.9.0", packages: false }),
     });
     expect(isUpdaterSupported()).toBe(false);
 
     // Null shell version (unpackaged run) is unsupported.
     setUpdaterAdapterForTests({
-      appInfo: () => ({ id: "dev.lane.app", name: "Lane", version: "1.0.0", build: 1, development: false }),
+      appInfo: () => ({ id: "dev.lane.app", name: "Lane", version: "0.1.0", build: 1, development: false }),
       shellInfo: () => ({ version: null, build: null, nshVersion: "0.9.0", packages: false }),
     });
     expect(isUpdaterSupported()).toBe(false);
@@ -374,16 +375,16 @@ test("store/updater enforces dev/local-nightly guards, quiet skip/error rules, a
     // Production packaged build supports updates, quiet check swallows offline error, manual check surfaces it.
     let failCheck = true;
     const sampleUpdate = {
-      version: "1.4.0",
+      version: "0.2.0",
       notes: "Release notes",
-      url: "https://github.com/phgoff/lane/releases/tag/v1.4.0",
+      url: "https://github.com/phgoff/lane/releases/tag/v0.2.0",
       canInstall: true,
       shell: false,
     };
 
     setUpdaterAdapterForTests({
-      appInfo: () => ({ id: "dev.lane.app", name: "Lane", version: "1.0.0", build: 1, development: false }),
-      shellInfo: () => ({ version: "1.0.0", build: 1, nshVersion: "0.9.0", packages: false }),
+      appInfo: () => ({ id: "dev.lane.app", name: "Lane", version: "0.1.0", build: 1, development: false }),
+      shellInfo: () => ({ version: "0.1.0", build: 1, nshVersion: "0.9.0", packages: false }),
       getSettings: () => currentSettings,
       saveSettings: async (next) => {
         currentSettings = next;
@@ -427,8 +428,8 @@ test("store/updater enforces dev/local-nightly guards, quiet skip/error rules, a
 
     // Skipped version is suppressed on quiet check, shown on manual check.
     failCheck = false;
-    await skipUpdateVersion("1.4.0");
-    expect(currentSettings.skippedUpdateVersion).toBe("1.4.0");
+    await skipUpdateVersion("0.2.0");
+    expect(currentSettings.skippedUpdateVersion).toBe("0.2.0");
     await checkForAppUpdates({ quiet: true });
     expect(updateState().kind).toBe("idle");
 
@@ -454,4 +455,65 @@ test("store/updater enforces dev/local-nightly guards, quiet skip/error rules, a
     resetUpdaterStateForTests();
     setUpdaterAdapterForTests(null);
   }
+});
+
+test("Settings Updates shows v0.1.0 and friendly copy instead of raw release URLs on HTTP 404", async () => {
+  expect(
+    formatUpdateError(
+      new Error("https://github.com/phgoff/lane/releases/latest/download/latest.json: HTTP 404"),
+      "stable",
+    ),
+  ).toEqual({
+    title: "No updates published yet",
+    message: "No Stable release has been published yet.",
+    noRelease: true,
+  });
+  expect(
+    formatUpdateError(
+      new Error("https://github.com/phgoff/lane/releases/download/nightly/latest.json: HTTP 404"),
+      "nightly",
+    ),
+  ).toEqual({
+    title: "No updates published yet",
+    message: "No Nightly release has been published yet.",
+    noRelease: true,
+  });
+  expect(formatUpdateError(new Error("dns lookup failed"), "stable")).toEqual({
+    title: "Couldn't reach update server",
+    message: "Check your internet connection and try again.",
+    noRelease: false,
+  });
+  expect(
+    formatUpdateError(new Error("https://github.com/phgoff/lane/releases/latest.json: HTTP 500"), "stable"),
+  ).toEqual({
+    title: "Update check failed",
+    message: "HTTP 500",
+    noRelease: false,
+  });
+
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    clock: {},
+    modules: {
+      ...DESKTOP_OPTS.modules,
+      nsh: {
+        appInfo: PACKAGED_APP_INFO,
+      },
+      "nsh/updater": {
+        shellInfo: PACKAGED_SHELL_INFO,
+        checkForUpdate: () => {
+          throw new Error("https://github.com/phgoff/lane/releases/latest/download/latest.json: HTTP 404");
+        },
+      },
+    },
+  });
+
+  await app.press("id:open-settings-btn");
+  await app.press("id:settings-tab-updates");
+  await app.waitFor("text:Lane v0.1.0 (build 1)");
+  await app.press("id:updates-check-btn");
+  await app.waitFor("text:No updates published yet");
+  expect(app.shows("text:No Stable release has been published yet.")).toBe(true);
+  expect(app.shows("id:updates-retry-btn")).toBe(true);
+  expect(app.texts().some((text) => text.includes("https://") || text.includes("HTTP 404"))).toBe(false);
 });

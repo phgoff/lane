@@ -29,7 +29,7 @@ export type UpdateState =
   | { kind: "available"; update: AppUpdate; channel: UpdateChannel }
   | { kind: "downloading"; update: AppUpdate; channel: UpdateChannel; received: number; total: number | null }
   | { kind: "ready"; update: AppUpdate; channel: UpdateChannel; installOnQuitArmed: boolean }
-  | { kind: "error"; message: string; channel: UpdateChannel };
+  | { kind: "error"; title?: string; message: string; noRelease?: boolean; channel: UpdateChannel };
 
 export interface AppVersionInfo {
   version: string;
@@ -83,6 +83,12 @@ export function formatUpdateBytes(bytes: number): string {
   return `${kb} KB`;
 }
 
+export interface FormattedUpdateError {
+  title: string;
+  message: string;
+  noRelease: boolean;
+}
+
 function describeUpdateError(err: unknown): string {
   if (err instanceof Error && err.message.trim()) return err.message.trim();
   if (typeof err === "string" && err.trim()) return err.trim();
@@ -91,6 +97,50 @@ function describeUpdateError(err: unknown): string {
     if (typeof msg === "string" && msg.trim()) return msg.trim();
   }
   return "Unexpected update error";
+}
+
+function stripUpdateUrls(raw: string): string {
+  return raw
+    .replace(/^https?:\/\/\S+:\s*/i, "")
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function formatUpdateError(
+  err: unknown,
+  channel: UpdateChannel,
+  fallbackTitle = "Update check failed",
+): FormattedUpdateError {
+  const raw = describeUpdateError(err);
+  if (/\b(?:HTTP\s*)?404\b|\bnot found\b/i.test(raw)) {
+    const channelLabel = channel === "nightly" ? "Nightly" : "Stable";
+    return {
+      title: "No updates published yet",
+      message: `No ${channelLabel} release has been published yet.`,
+      noRelease: true,
+    };
+  }
+  if (/\b(?:HTTP\s*)?(?:401|403)\b|unauthorized|forbidden/i.test(raw)) {
+    return {
+      title: "Unable to access update feed",
+      message: "The release feed is private or requires access permissions.",
+      noRelease: false,
+    };
+  }
+  if (/(?:failed to connect|dns|timed out|timeout|network|econnrefused|enotfound|unreachable|connection reset|socket)/i.test(raw)) {
+    return {
+      title: "Couldn't reach update server",
+      message: "Check your internet connection and try again.",
+      noRelease: false,
+    };
+  }
+  const cleaned = stripUpdateUrls(raw);
+  return {
+    title: fallbackTitle,
+    message: cleaned || "Unexpected update error.",
+    noRelease: false,
+  };
 }
 
 function createAbortError(): Error {
@@ -217,7 +267,7 @@ export function currentAppVersionInfo(): AppVersionInfo {
   const app = resolveAppInfo();
   const shell = resolveShellInfo();
   return {
-    version: app.version ?? shell.version ?? "1.0.0",
+    version: app.version ?? shell.version ?? "0.1.0",
     build: app.build ?? shell.build ?? null,
     nshVersion: shell.nshVersion || "0.9.0",
     os: platform.os,
@@ -237,6 +287,27 @@ function showUnsupportedToast(): void {
     return;
   }
   showToast("Updates unavailable in this build", "info");
+}
+
+function setUpdateErrorState(
+  err: unknown,
+  channel: UpdateChannel,
+  fallbackTitle: string,
+  allowCalmNoReleaseToast = false,
+): void {
+  const formatted = formatUpdateError(err, channel, fallbackTitle);
+  updateStateSignal.set({
+    kind: "error",
+    title: formatted.title,
+    message: formatted.message,
+    noRelease: formatted.noRelease,
+    channel,
+  });
+  if (allowCalmNoReleaseToast && formatted.noRelease) {
+    showToast(formatted.message, "info");
+    return;
+  }
+  showToast(`${formatted.title}: ${formatted.message}`, "error");
 }
 
 function shouldSkipQuietCheck(
@@ -294,9 +365,7 @@ export async function checkForAppUpdates(options?: {
       updateStateSignal.set(current.kind === "checking" ? { kind: "idle" } : current);
       return null;
     }
-    const message = describeUpdateError(err);
-    updateStateSignal.set({ kind: "error", message, channel });
-    showToast(`Update check failed: ${message}`, "error");
+    setUpdateErrorState(err, channel, "Update check failed", true);
     return null;
   } finally {
     inFlight = false;
@@ -344,9 +413,7 @@ export async function downloadAppUpdate(): Promise<void> {
       updateStateSignal.set({ kind: "available", update, channel });
       showToast("Update download cancelled", "info");
     } else {
-      const message = describeUpdateError(err);
-      updateStateSignal.set({ kind: "error", message, channel });
-      showToast(`Update download failed: ${message}`, "error");
+      setUpdateErrorState(err, channel, "Update download failed");
     }
   } finally {
     if (activeDownloadController === controller) activeDownloadController = null;
@@ -369,9 +436,7 @@ export async function restartToApplyUpdate(): Promise<void> {
     callShutdownCore();
     await callInstallAndRestart();
   } catch (err) {
-    const message = describeUpdateError(err);
-    updateStateSignal.set({ kind: "error", message, channel: state.channel });
-    showToast(`Could not install update: ${message}`, "error");
+    setUpdateErrorState(err, state.channel, "Could not install update");
   } finally {
     inFlight = false;
   }

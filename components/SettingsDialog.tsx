@@ -863,7 +863,9 @@ function SoftwareUpdateStateBody(props: {
         {(s) => (
           <View class="min-h-12 flex-row items-center justify-between gap-3 py-3">
             <View class="flex-1 min-w-0 flex-row items-center gap-2.5">
-              <UiIcon name="CheckCircle2" size={15} tone="live" />
+              <View class="size-7 shrink-0 items-center justify-center rounded-lg bg-live/10">
+                <UiIcon name="CheckCircle2" size={14} tone="live" />
+              </View>
               <View class="flex-1 min-w-0 gap-0.5">
                 <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">
                   Lane is up to date
@@ -888,8 +890,10 @@ function SoftwareUpdateStateBody(props: {
         {(s) => (
           <View class="gap-3 py-3">
             <View class="flex-row items-center justify-between gap-2">
-              <View class="flex-row items-center gap-2 min-w-0">
-                <UiIcon name="Download" size={14} tone="accent" />
+              <View class="flex-row items-center gap-2.5 min-w-0">
+                <View class="size-7 shrink-0 items-center justify-center rounded-lg bg-accent/10">
+                  <UiIcon name="Download" size={14} tone="accent" />
+                </View>
                 <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) tabular-nums font-[${token("weight-emphasis")}]`}>
                   {`Lane v${s().update.version} is available`}
                 </Text>
@@ -971,8 +975,10 @@ function SoftwareUpdateStateBody(props: {
       <If when={readyState()}>
         {(s) => (
           <View class="gap-3 py-3">
-            <View class="flex-row items-center gap-2">
-              <UiIcon name="CheckCircle2" size={15} tone="live" />
+            <View class="flex-row items-center gap-2.5">
+              <View class="size-7 shrink-0 items-center justify-center rounded-lg bg-live/10">
+                <UiIcon name="CheckCircle2" size={14} tone="live" />
+              </View>
               <View class="flex-1 min-w-0 gap-0.5">
                 <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) tabular-nums font-[${token("weight-emphasis")}]`}>
                   {`Lane v${s().update.version} is ready to install`}
@@ -1010,27 +1016,35 @@ function SoftwareUpdateStateBody(props: {
 
       <If when={errorState()}>
         {(s) => (
-          <View class="gap-2.5 py-3">
-            <View class="flex-row items-start gap-2">
-              <UiIcon name="AlertTriangle" size={14} tone="destructive" />
+          <View class="min-h-12 flex-row items-center justify-between gap-3 py-3">
+            <View class="flex-1 min-w-0 flex-row items-center gap-2.5">
+              <View
+                class={`size-7 shrink-0 items-center justify-center rounded-lg ${
+                  s().noRelease ? "bg-field" : "bg-destructive/10"
+                }`}
+              >
+                <UiIcon
+                  name={s().noRelease ? "Info" : "AlertTriangle"}
+                  size={14}
+                  tone={s().noRelease ? "icon-muted" : "destructive"}
+                />
+              </View>
               <View class="flex-1 min-w-0 gap-0.5">
                 <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>
-                  Update check failed
+                  {s().title ?? "Update check failed"}
                 </Text>
-                <Text class="text-destructive text-(--type-control-size)/(--type-control-leading)">
+                <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
                   {s().message}
                 </Text>
               </View>
             </View>
-            <View class="flex-row justify-end">
-              <UiButton
-                testID="updates-retry-btn"
-                label="Retry"
-                icon="RefreshCw"
-                size="sm"
-                onPress={props.onCheck}
-              />
-            </View>
+            <UiButton
+              testID="updates-retry-btn"
+              label="Retry"
+              icon="RefreshCw"
+              size="sm"
+              onPress={props.onCheck}
+            />
           </View>
         )}
       </If>

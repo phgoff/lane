@@ -1,7 +1,7 @@
 {
   "name": "Lane",
   "id": "dev.lane.app",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "build": 1,
   "icon": "assets/icon.png",
   "theme": "./theme.json",

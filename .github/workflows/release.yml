@@ -17,7 +17,7 @@ on:
           - nightly
           - stable
       version:
-        description: 'Optional version override (e.g. 1.0.1 for stable)'
+        description: 'Optional version override (e.g. 0.1.1 for stable)'
         required: false
         type: string
 
