@@ -90,6 +90,11 @@ jobs:
           echo "is_nightly=${IS_NIGHTLY}" >> "$GITHUB_OUTPUT"
           echo "Resolved release: channel=${CHANNEL} tag=${TAG} version=${VERSION} build=${BUILD} is_nightly=${IS_NIGHTLY}"
 
+      - name: Install Linux system libraries (wayland-client for rfd/ashpd)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -131,7 +136,7 @@ jobs:
   package:
     name: Package (${{ matrix.label }})
     needs: [verify]
-    timeout-minutes: 35
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -271,6 +276,7 @@ jobs:
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
           $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Force -Path "dist" | Out-Null
 
           nsh package --target windows --app-version "$env:VER" --build "$env:BUILD"

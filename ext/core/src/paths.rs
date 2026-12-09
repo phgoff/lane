@@ -493,6 +493,7 @@ fn write_settings_to_path(path: &Path, settings: &LaneSettings) -> Result<(), St
     validate_settings(settings)?;
     let json = serde_json::to_string_pretty(settings)
         .map_err(|err| format!("Could not encode settings: {err}"))?;
+    #[allow(unused_mut)]
     let mut options = fs::OpenOptions::new();
     #[cfg(unix)]
     {

@@ -115,6 +115,11 @@ jobs:
         with:
           filter: blob:none
 
+      - name: Install Linux system libraries (wayland-client for rfd/ashpd)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -175,6 +180,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           filter: blob:none
+
+      - name: Install Linux system libraries (wayland-client for rfd/ashpd)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -330,7 +340,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.full == 'true' || needs.changes.outputs.native_package == 'true'
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -347,7 +357,11 @@ jobs:
 
       - uses: actions/cache@v4
         with:
-          path: .nsh/rust/target
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            .nsh/rust/target
           key: nsh-windows-rust-target-${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
           restore-keys: |
             nsh-windows-rust-target-
@@ -355,6 +369,8 @@ jobs:
       - name: Install latest stable nsh CLI (0.9.0+)
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           irm https://nsh.dev/install.ps1 | iex
           foreach ($dir in @(
             "$env:USERPROFILE\.local\bin",
@@ -372,6 +388,8 @@ jobs:
       - name: Run Windows Rust tests, clippy, nsh check/build & package
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo test --locked --manifest-path ext/core/Cargo.toml
           cargo clippy --locked --manifest-path ext/core/Cargo.toml --all-targets -- -D warnings
           nsh check

@@ -2114,6 +2114,7 @@ fn write_runtime_discovery_file(path: &Path, pid: u32, port: u16, origin: &str) 
     };
     let json = serde_json::to_string_pretty(&record)
         .map_err(|e| format!("Serialize studio runtime file: {e}"))?;
+    #[allow(unused_mut)]
     let mut options = fs::OpenOptions::new();
     #[cfg(unix)]
     {

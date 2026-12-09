@@ -1043,7 +1043,16 @@ pub fn open_snapshot(path: &Path) -> io::Result<File> {
         Err(_) => true,
     };
     if stale {
-        let _ = file.set_modified(now);
+        #[cfg(windows)]
+        {
+            if let Ok(rw) = fs::OpenOptions::new().write(true).open(path) {
+                let _ = rw.set_modified(now);
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = file.set_modified(now);
+        }
     }
     Ok(file)
 }
@@ -1764,10 +1773,10 @@ mod native_ffi {
         theme: &str,
         w: i32,
         h: i32,
-        mut on_overview: Option<OverviewCallback<'_>>,
+        on_overview: Option<OverviewCallback<'_>>,
     ) -> Option<TiledCapture> {
         let png = super::capture_url_to_png_bytes(id, url, theme, w, h)?;
-        if let Some(cb) = on_overview.as_deref_mut() {
+        if let Some(cb) = on_overview {
             cb(&png);
         }
         Some((png, Vec::new()))
@@ -2026,7 +2035,9 @@ mod tests {
         save_with_quota(root, "two", "unused", &png, quota).unwrap();
         for (slug, key, seconds) in [("one", "used", 1), ("two", "unused", 2)] {
             let path = resolve_snapshot_path(root, slug, key).unwrap();
-            File::open(path)
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
                 .unwrap()
                 .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
                 .unwrap();
