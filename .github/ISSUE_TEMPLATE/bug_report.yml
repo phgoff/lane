@@ -1,0 +1,55 @@
+name: Bug report
+description: Report a crash, broken behavior, or visual regression in Lane
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: OS and architecture
+      options:
+        - macOS (Apple Silicon / arm64)
+        - Windows (x86_64)
+        - Linux (x86_64)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lane version and channel
+      placeholder: e.g. v0.1.0 (Stable) or nightly (Nightly)
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: ACP agent (if relevant)
+      placeholder: e.g. Antigravity, Claude Code, Codex, Grok Build, OpenCode, Pi, or none
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Lane
+        2. Run action ...
+        3. Observe error
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs actual behavior
+      placeholder: Describe what you expected to happen and what actually happened.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Optional error output, crash logs, or screenshots.
+    validations:
+      required: false
