@@ -1461,6 +1461,7 @@ static CVReturn cvDisplayLinkCallback(
     __weak NSWindow *_observedWindow;
     __weak NSView *_observedHost;
     NSString *_hostTestId;
+    NSString *_lastSceneJson;
 
     // Perf telemetry (protected by _perfLock because GPU completion & presented handlers run on Metal threads)
     os_unfair_lock _perfLock;
@@ -2571,9 +2572,12 @@ static CVReturn cvDisplayLinkCallback(
 
 - (void)setSceneJson:(NSString *)json cacheRoot:(NSString *)cacheRoot slug:(NSString *)slug {
     if (_tornDown) return;
-    if (_observedHost.superview) {
-        unregisterCanvasWebViewDrags(_observedHost.superview);
+    BOOL metaSame = ((cacheRoot.length == 0) || [_cacheRoot isEqualToString:cacheRoot])
+        && ((slug.length == 0) || [_slug isEqualToString:slug]);
+    if (metaSame && _lastSceneJson && json && [_lastSceneJson isEqualToString:json]) {
+        return;
     }
+    _lastSceneJson = [json copy];
     if (cacheRoot.length > 0) _cacheRoot = [cacheRoot copy];
     if (slug.length > 0) _slug = [slug copy];
     if (!json.length) {

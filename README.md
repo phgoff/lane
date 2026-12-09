@@ -2,6 +2,8 @@
 
 Native desktop multi-agent visual design IDE for macOS, Windows, and Linux built with Rust (`ext/core`), [Native Shell (`nsh`)](https://nsh.dev/), and the Agent Client Protocol (ACP) — no Electron or Node runtime.
 
+![Lane workspace showing multi-agent Squad, live Web & iOS frames, and Dark theme inspector](assets/readme-hero.png)
+
 ## Built-in ACP agents
 
 | Agent | Command |

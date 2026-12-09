@@ -644,13 +644,6 @@ pub fn login_shell_path() -> String {
     resolved
 }
 
-pub fn refresh_login_shell_path() {
-    let resolved = resolve_login_shell_path_uncached().unwrap_or_default();
-    if let Ok(mut guard) = SHELL_PATH.lock() {
-        *guard = Some(resolved);
-    }
-}
-
 /// GUI launches can have a reduced PATH, especially on macOS and Linux desktop sessions.
 fn candidate_bin_dirs(path: Option<&str>) -> Vec<PathBuf> {
     let home = user_home();

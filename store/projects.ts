@@ -270,7 +270,15 @@ export function invalidateProjectCaches(slug: string): void {
   bumpProjectFilePreviews(slug);
 }
 
+const lastRevisionSyncAt: Record<string, number> = {};
+const REVISION_SYNC_COALESCE_MS = 250;
+
 export function syncProjectRevision(slug: string): boolean {
+  const now = Date.now();
+  if (lastRevisions[slug] && now - (lastRevisionSyncAt[slug] ?? 0) < REVISION_SYNC_COALESCE_MS) {
+    return false;
+  }
+  lastRevisionSyncAt[slug] = now;
   try {
     const rev = nativeProjectRevision(slug);
     if (!rev) return false;

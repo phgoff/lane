@@ -18,6 +18,15 @@ const MAX_IN_FLIGHT_RACE_TURNS: usize = 4;
 const BASELINE_FILE: &str = "_baseline.json";
 static ACTIVE_RUNS: LazyLock<Mutex<HashMap<PathBuf, RaceSession>>> = LazyLock::new(Mutex::default);
 
+struct CachedCompletedRace {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    session: RaceSession,
+}
+
+static COMPLETED_RACE_CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedCompletedRace>>> =
+    LazyLock::new(Mutex::default);
+
 struct RaceTurnLimiter {
     permits: Mutex<usize>,
     wake: Condvar,
@@ -274,11 +283,38 @@ pub fn list_races_in_dir(proj_dir: &Path) -> Vec<RaceSession> {
             if session.status == "completed" && atomic_write_json(&meta, session).is_ok() {
                 active.remove(&dir);
             }
-        } else if let Ok(mut session) = read_race(&meta) {
-            if settle_interrupted(&mut session) {
-                let _ = atomic_write_json(&meta, &session);
+        } else {
+            let stamp = fs::metadata(&meta)
+                .ok()
+                .map(|m| (m.modified().ok(), m.len()));
+            if let Some((modified, len)) = stamp {
+                if let Ok(cache) = COMPLETED_RACE_CACHE.lock() {
+                    if let Some(hit) = cache.get(&meta) {
+                        if hit.modified == modified && hit.len == len {
+                            sessions.push(hit.session.clone());
+                            continue;
+                        }
+                    }
+                }
             }
-            sessions.push(session);
+            if let Ok(mut session) = read_race(&meta) {
+                if settle_interrupted(&mut session) {
+                    let _ = atomic_write_json(&meta, &session);
+                }
+                if let Ok(m) = fs::metadata(&meta) {
+                    if let Ok(mut cache) = COMPLETED_RACE_CACHE.lock() {
+                        cache.insert(
+                            meta,
+                            CachedCompletedRace {
+                                modified: m.modified().ok(),
+                                len: m.len(),
+                                session: session.clone(),
+                            },
+                        );
+                    }
+                }
+                sessions.push(session);
+            }
         }
     }
     sessions.sort_by(|a, b| {

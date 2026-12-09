@@ -449,7 +449,7 @@ export function NativeCanvasSurface(props: {
     const draggedRace = props.draggedRaceId?.() ?? null;
     const chrome = isDeviceChromeEnabled();
     const theme = colorScheme();
-    void snapshotEpochForProject(props.slug);
+    if (races.length > 0) void snapshotEpochForProject(props.slug);
     void currentPreviewRevision();
     const labelColor = token("muted-foreground");
     const labelAccentColor = token("accent");

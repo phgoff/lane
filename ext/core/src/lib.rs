@@ -12,6 +12,7 @@ mod canvas_host;
 mod canvas_scene;
 mod checkpoints;
 mod comments;
+mod db;
 mod dtcg;
 mod frame_server;
 mod html_export;
@@ -208,52 +209,6 @@ pub(crate) fn atomic_write_file_with_options(
         return Err(format!("Replace {label} failed: {e}"));
     }
     Ok(())
-}
-
-const CHAT_HISTORY_VERSION: u32 = 1;
-
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ChatHistory {
-    sessions: Vec<serde_json::Value>,
-    active_session_id: Option<String>,
-}
-
-#[derive(serde::Deserialize, serde::Serialize)]
-struct ChatHistoryFile {
-    version: u32,
-    #[serde(flatten)]
-    history: ChatHistory,
-}
-
-fn chat_history_path(cache_root: &Path, slug: &str) -> Result<PathBuf, String> {
-    Ok(paths::project_dir_for_slug(&cache_root.join("design"), slug)?.join("chat-history.json"))
-}
-
-fn load_chat_history_file(path: &Path) -> Result<Option<ChatHistory>, String> {
-    let raw = match fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(format!("Read chat history failed: {err}")),
-    };
-    let stored: ChatHistoryFile =
-        serde_json::from_str(&raw).map_err(|e| format!("Invalid chat history: {e}"))?;
-    if stored.version != CHAT_HISTORY_VERSION {
-        return Err(format!(
-            "Unsupported chat history version: {}",
-            stored.version
-        ));
-    }
-    Ok(Some(stored.history))
-}
-
-fn save_chat_history_file(path: &Path, history: ChatHistory) -> Result<(), String> {
-    let stored = ChatHistoryFile {
-        version: CHAT_HISTORY_VERSION,
-        history,
-    };
-    let body = serde_json::to_string(&stored).map_err(|e| e.to_string())?;
-    atomic_write_file(path, &format!("{body}\n"), "chat history")
 }
 
 fn project_revision_in_dir(proj_dir: &Path) -> String {
@@ -623,8 +578,9 @@ impl DesignCore {
         Ok(origin)
     }
 
-    /// Terminates all tracked child processes, cancels active turns, and stops the loopback frame server.
+    /// Terminates all tracked child processes, cancels active turns, flushes durable SQLite state, and stops the loopback frame server.
     pub fn shutdown() {
+        db::flush_all();
         acp_process::shutdown_all_children();
         let turn_handles: Vec<_> = {
             let guard = turns_store().lock().unwrap_or_else(|e| e.into_inner());
@@ -1596,20 +1552,25 @@ end run
         serde_json::to_string(&doc).map_err(|e| format!("Failed to serialize skill document: {e}"))
     }
 
-    /// Reads the saved chat sessions and active session ID from the project cache.
+    /// Reads the saved chat sessions and active session ID from durable SQLite (`state.db`), auto-migrating legacy cache JSON.
     pub fn load_chat_history(slug: String) -> Result<Option<String>, String> {
-        let path = chat_history_path(&paths::resolve_cache_root(), &slug)?;
-        load_chat_history_file(&path)?
-            .map(|history| serde_json::to_string(&history).map_err(|e| e.to_string()))
-            .transpose()
+        db::load_chat_history_json(&slug)
     }
 
-    /// Atomically replaces the versioned chat history for the project.
+    /// Incrementally saves the project's chat history into durable SQLite (`state.db`) on a background writer thread.
     pub fn save_chat_history(slug: String, history_json: String) -> Result<(), String> {
-        let path = chat_history_path(&paths::resolve_cache_root(), &slug)?;
-        let history = serde_json::from_str(&history_json)
-            .map_err(|e| format!("Invalid chat history: {e}"))?;
-        save_chat_history_file(&path, history)
+        db::save_chat_history_json(&slug, history_json)
+    }
+
+    /// Searches saved chat history across all projects (or one project) via SQLite FTS5.
+    pub fn search_chat_history(
+        query: String,
+        slug: Option<String>,
+        limit: Option<i32>,
+    ) -> Result<String, String> {
+        let clean_slug = slug.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let max_hits = limit.unwrap_or(20).clamp(1, 100) as usize;
+        db::search_chat_history_json(&query, clean_slug, max_hits)
     }
 
     /// Starts an asynchronous ACP turn in the project's directory, acquiring the project
@@ -2337,8 +2298,9 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let path = chat_history_path(&root, "demo").unwrap();
-        assert!(load_chat_history_file(&path).unwrap().is_none());
+        let db_path = root.join("state.db");
+        let cache_root = root.join("cache");
+        assert!(db::load_chat_history_json_at(&db_path, &cache_root, "demo").unwrap().is_none());
         let first = serde_json::json!({
             "sessions": [{
                 "id": "chat-1",
@@ -2347,32 +2309,27 @@ mod tests {
             }],
             "activeSessionId": "chat-1"
         });
-        save_chat_history_file(&path, serde_json::from_value(first.clone()).unwrap()).unwrap();
-        let loaded = load_chat_history_file(&path).unwrap().unwrap();
-        assert_eq!(serde_json::to_value(loaded).unwrap(), first);
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&path).unwrap()).unwrap()
-                ["version"],
-            1
-        );
-        let other = chat_history_path(&root, "other").unwrap();
-        assert!(load_chat_history_file(&other).unwrap().is_none());
-
-        save_chat_history_file(
-            &path,
-            ChatHistory {
-                sessions: vec![],
-                active_session_id: None,
-            },
+        db::save_chat_history_json_at(&db_path, "demo", first.to_string()).unwrap();
+        let loaded: serde_json::Value = serde_json::from_str(
+            &db::load_chat_history_json_at(&db_path, &cache_root, "demo").unwrap().unwrap(),
         )
         .unwrap();
-        assert!(load_chat_history_file(&path)
-            .unwrap()
-            .unwrap()
-            .sessions
-            .is_empty());
-        assert!(chat_history_path(&root, "../other").is_err());
-        fs::remove_dir_all(root).unwrap();
+        assert_eq!(loaded, first);
+        assert!(db::load_chat_history_json_at(&db_path, &cache_root, "other").unwrap().is_none());
+
+        db::save_chat_history_json_at(
+            &db_path,
+            "demo",
+            serde_json::json!({ "sessions": [], "activeSessionId": null }).to_string(),
+        )
+        .unwrap();
+        let emptied: serde_json::Value = serde_json::from_str(
+            &db::load_chat_history_json_at(&db_path, &cache_root, "demo").unwrap().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(emptied["sessions"].as_array().unwrap().len(), 0);
+        assert!(db::load_chat_history_json_at(&db_path, &cache_root, "../other").is_err());
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

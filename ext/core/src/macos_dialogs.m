@@ -147,15 +147,18 @@ static void runCanvasWebViewDragCleanup(void) {
     maybeWriteDragAudit();
 }
 
+static uint64_t gDragCleanupGen = 0;
+
 void prepare_canvas_file_drops(void) {
     void (^run)(void) = ^{
+        uint64_t gen = ++gDragCleanupGen;
         runCanvasWebViewDragCleanup();
-        // NSH mounts WKWebView asynchronously on a later frame (`start_later`); sweep again once live.
+        // NSH mounts WKWebView asynchronously on a later frame (`start_later`); coalesce follow-up sweeps.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(60 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-            runCanvasWebViewDragCleanup();
+            if (gDragCleanupGen == gen) runCanvasWebViewDragCleanup();
         });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(250 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
-            runCanvasWebViewDragCleanup();
+            if (gDragCleanupGen == gen) runCanvasWebViewDragCleanup();
         });
     };
     if (NSThread.isMainThread) run();
@@ -396,13 +399,34 @@ static void ensureComposerHighlightObserver(void) {
     });
 }
 
+static __weak NSTextView *gCachedComposerTextView = nil;
+static NSString *gCachedComposerViewId = nil;
+
 static BOOL attachAndStyleComposer(NSString *viewId, NSColor *accent, NSColor *base) {
     if (!NSApp) return NO;
     ensureComposerHighlightObserver();
-    NSView *host = findVisibleViewInAppWindows(viewId);
-    NSTextView *tv = findFirstTextView(host);
-    if (!tv) return NO;
-    NSColor *resolvedBase = base ?: objc_getAssociatedObject(tv, &kComposerBaseKey) ?: tv.textColor ?: NSColor.labelColor;
+    NSTextView *tv = nil;
+    if (gCachedComposerTextView
+        && gCachedComposerViewId
+        && [gCachedComposerViewId isEqualToString:viewId]
+        && gCachedComposerTextView.window != nil
+        && gCachedComposerTextView.window.isVisible) {
+        tv = gCachedComposerTextView;
+    } else {
+        NSView *host = findVisibleViewInAppWindows(viewId);
+        tv = findFirstTextView(host);
+        if (!tv) return NO;
+        gCachedComposerTextView = tv;
+        gCachedComposerViewId = [viewId copy];
+    }
+    NSColor *prevAccent = objc_getAssociatedObject(tv, &kComposerAccentKey);
+    NSColor *prevBase = objc_getAssociatedObject(tv, &kComposerBaseKey);
+    NSColor *resolvedBase = base ?: prevBase ?: tv.textColor ?: NSColor.labelColor;
+    BOOL alreadyBound = (tv.textStorage && gComposerStorageMap && [gComposerStorageMap objectForKey:tv.textStorage] == tv);
+    BOOL colorsSame = prevAccent && prevBase && [prevAccent isEqual:accent] && [prevBase isEqual:resolvedBase];
+    if (alreadyBound && colorsSame) {
+        return YES;
+    }
     objc_setAssociatedObject(tv, &kComposerAccentKey, accent, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     objc_setAssociatedObject(tv, &kComposerBaseKey, resolvedBase, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (tv.textStorage && gComposerStorageMap) {

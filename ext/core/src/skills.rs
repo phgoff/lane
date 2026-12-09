@@ -5,11 +5,13 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub const MAX_SKILL_BODY_BYTES: usize = 24 * 1024;
 const HEADER_READ_LIMIT: usize = 8 * 1024;
-const CACHE_TTL: Duration = Duration::from_secs(10);
+const PROJECT_CACHE_TTL: Duration = Duration::from_secs(10);
+const PERSONAL_CACHE_TTL: Duration = Duration::from_secs(60);
+const MIN_MISS_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_SCAN_DEPTH: usize = 2;
 const MAX_DESCRIPTION_CHARS: usize = 280;
 
@@ -47,8 +49,30 @@ struct CacheEntry {
     skills: Vec<SkillSummary>,
 }
 
+struct PersonalCacheEntry {
+    home: PathBuf,
+    cached_at: Instant,
+    skills: Vec<SkillSummary>,
+}
+
+struct ParsedSummaryEntry {
+    modified: Option<SystemTime>,
+    len: u64,
+    summary: SkillSummary,
+}
+
 fn skills_cache() -> &'static Mutex<HashMap<String, CacheEntry>> {
     static CACHE: OnceLock<Mutex<HashMap<String, CacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn personal_skills_cache() -> &'static Mutex<Option<PersonalCacheEntry>> {
+    static CACHE: OnceLock<Mutex<Option<PersonalCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn parsed_summary_cache() -> &'static Mutex<HashMap<PathBuf, ParsedSummaryEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, ParsedSummaryEntry>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -107,12 +131,54 @@ pub fn list_skills_for_project(project_slug: &str) -> Vec<SkillSummary> {
     list_skills_for_project_with_cache(project_slug, true)
 }
 
+fn discover_personal_skills_cached(home: &Path, use_cache: bool) -> Vec<SkillSummary> {
+    if use_cache {
+        if let Ok(guard) = personal_skills_cache().lock() {
+            if let Some(entry) = guard.as_ref() {
+                if entry.home == home && entry.cached_at.elapsed() < PERSONAL_CACHE_TTL {
+                    return entry.skills.clone();
+                }
+            }
+        }
+    }
+    let personal_roots = default_skill_roots(None, home);
+    let skills = discover_skills_in_roots(&personal_roots);
+    if let Ok(mut guard) = personal_skills_cache().lock() {
+        *guard = Some(PersonalCacheEntry {
+            home: home.to_path_buf(),
+            cached_at: Instant::now(),
+            skills: skills.clone(),
+        });
+    }
+    skills
+}
+
+fn merge_project_and_personal_skills(
+    project_skills: Vec<SkillSummary>,
+    personal_skills: Vec<SkillSummary>,
+) -> Vec<SkillSummary> {
+    let mut seen_names: HashSet<String> = HashSet::with_capacity(project_skills.len() + personal_skills.len());
+    let mut merged = Vec::with_capacity(project_skills.len() + personal_skills.len());
+    for skill in project_skills.into_iter().chain(personal_skills) {
+        if seen_names.insert(skill.name.to_ascii_lowercase()) {
+            merged.push(skill);
+        }
+    }
+    merged.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    merged
+}
+
 fn list_skills_for_project_with_cache(project_slug: &str, use_cache: bool) -> Vec<SkillSummary> {
     let cache_key = project_slug.trim().to_string();
     if use_cache {
         if let Ok(guard) = skills_cache().lock() {
             if let Some(entry) = guard.get(&cache_key) {
-                if entry.cached_at.elapsed() < CACHE_TTL {
+                if entry.cached_at.elapsed() < PROJECT_CACHE_TTL {
                     return entry.skills.clone();
                 }
             }
@@ -121,8 +187,16 @@ fn list_skills_for_project_with_cache(project_slug: &str, use_cache: bool) -> Ve
 
     let project_dir = resolve_project_dir_opt(&cache_key);
     let home = paths::user_home();
-    let roots = default_skill_roots(project_dir.as_deref(), &home);
-    let skills = discover_skills_in_roots(&roots);
+    let project_skills = match project_dir {
+        Some(dir) => discover_skills_in_roots(&[SkillRoot {
+            dir: dir.join(".agents").join("skills"),
+            scope: "project",
+            source: "project",
+        }]),
+        None => Vec::new(),
+    };
+    let personal_skills = discover_personal_skills_cached(&home, use_cache);
+    let skills = merge_project_and_personal_skills(project_skills, personal_skills);
 
     if let Ok(mut guard) = skills_cache().lock() {
         guard.insert(
@@ -196,29 +270,44 @@ fn scan_root_dir(
     entries.sort_by(|a, b| a.0.cmp(&b.0));
 
     for (folder_name, path) in entries {
-        // Follows symlinks; broken symlinks return Err and are silently ignored.
-        let Ok(meta) = fs::metadata(&path) else {
+        let Ok(sym_meta) = fs::symlink_metadata(&path) else {
             continue;
+        };
+        let is_symlink = sym_meta.file_type().is_symlink();
+        let meta = if is_symlink {
+            let Ok(m) = fs::metadata(&path) else {
+                continue;
+            };
+            m
+        } else {
+            sym_meta
         };
         if !meta.is_dir() {
             continue;
         }
-        if let Ok(canon) = fs::canonicalize(&path) {
-            if !visited_dirs.insert(canon) {
-                continue;
-            }
+        let visit_key = if is_symlink {
+            fs::canonicalize(&path).unwrap_or_else(|_| path.clone())
+        } else {
+            path.clone()
+        };
+        if !visited_dirs.insert(visit_key) {
+            continue;
         }
 
         let skill_md = path.join("SKILL.md");
-        if skill_md.metadata().is_ok_and(|m| m.is_file()) {
-            if let Some(summary) = parse_skill_summary(&skill_md, &folder_name, scope, source) {
-                let key = summary.name.to_ascii_lowercase();
-                if seen_names.insert(key) {
-                    results.push(summary);
+        if let Ok(md_meta) = skill_md.metadata() {
+            if md_meta.is_file() {
+                if let Some(summary) =
+                    parse_skill_summary(&skill_md, &md_meta, is_symlink, &folder_name, scope, source)
+                {
+                    let key = summary.name.to_ascii_lowercase();
+                    if seen_names.insert(key) {
+                        results.push(summary);
+                    }
                 }
+                // Do not descend into subdirs of a skill directory (scripts/, references/, etc.).
+                continue;
             }
-            // Do not descend into subdirs of a skill directory (scripts/, references/, etc.).
-            continue;
         }
 
         if depth < MAX_SCAN_DEPTH {
@@ -245,10 +334,26 @@ fn read_prefix_utf8(path: &Path, limit: usize) -> Option<String> {
 
 fn parse_skill_summary(
     skill_md: &Path,
+    md_meta: &fs::Metadata,
+    dir_is_symlink: bool,
     folder_name: &str,
     scope: &str,
     source: &str,
 ) -> Option<SkillSummary> {
+    let modified = md_meta.modified().ok();
+    let len = md_meta.len();
+    if let Ok(guard) = parsed_summary_cache().lock() {
+        if let Some(cached) = guard.get(skill_md) {
+            if cached.modified == modified
+                && cached.len == len
+                && cached.summary.scope == scope
+                && cached.summary.source == source
+            {
+                return Some(cached.summary.clone());
+            }
+        }
+    }
+
     let raw = read_prefix_utf8(skill_md, HEADER_READ_LIMIT)?;
     let (fm_name, fm_desc, body) = parse_frontmatter_and_body(&raw);
     let name = fm_name
@@ -257,18 +362,34 @@ fn parse_skill_summary(
     let description = fm_desc
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| extract_fallback_description(body));
-    let abs_path = fs::canonicalize(skill_md)
-        .unwrap_or_else(|_| skill_md.to_path_buf())
-        .to_string_lossy()
-        .into_owned();
+    let md_is_symlink = dir_is_symlink
+        || fs::symlink_metadata(skill_md).is_ok_and(|m| m.file_type().is_symlink());
+    let abs_path = if md_is_symlink {
+        fs::canonicalize(skill_md).unwrap_or_else(|_| skill_md.to_path_buf())
+    } else {
+        skill_md.to_path_buf()
+    }
+    .to_string_lossy()
+    .into_owned();
 
-    Some(SkillSummary {
+    let summary = SkillSummary {
         name: name.trim().to_string(),
         description: truncate_chars(&collapse_whitespace(&description), MAX_DESCRIPTION_CHARS),
         scope: scope.to_string(),
         source: source.to_string(),
         path: abs_path,
-    })
+    };
+    if let Ok(mut guard) = parsed_summary_cache().lock() {
+        guard.insert(
+            skill_md.to_path_buf(),
+            ParsedSummaryEntry {
+                modified,
+                len,
+                summary: summary.clone(),
+            },
+        );
+    }
+    Some(summary)
 }
 
 #[cfg(test)]
@@ -288,7 +409,16 @@ pub fn read_skill_for_project(
     if let Ok(doc) = read_skill_from_catalog(path_or_name, &skills) {
         return Ok(doc);
     }
-    // Refresh cache once in case the skill was added within the cache TTL.
+    // Avoid full personal-root recrawls on unknown `$tokens` if we just scanned within 5s.
+    let cache_key = project_slug.trim();
+    let cache_is_fresh = skills_cache().lock().is_ok_and(|guard| {
+        guard
+            .get(cache_key)
+            .is_some_and(|entry| entry.cached_at.elapsed() < MIN_MISS_REFRESH_INTERVAL)
+    });
+    if cache_is_fresh {
+        return read_skill_from_catalog(path_or_name, &skills);
+    }
     let fresh = list_skills_for_project_with_cache(project_slug, false);
     read_skill_from_catalog(path_or_name, &fresh)
 }

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
@@ -65,31 +65,39 @@ fn wrapper_spec(id: &str) -> Option<WrapperSpec> {
     }
 }
 
-fn standard_harnesses() -> impl Iterator<Item = CustomAcpHarness> {
+fn standard_harnesses_with_resolved() -> impl Iterator<Item = (CustomAcpHarness, Option<PathBuf>)> {
     STANDARD_HARNESSES
         .into_iter()
         .map(|(id, label, command, args, inject_mcp)| {
             let mut resolved_cmd = command.to_string();
-            if resolve_binary_in_paths(command, None).is_none() {
+            let mut resolved_path = resolve_binary_in_paths(command, None);
+            if resolved_path.is_none() {
                 if let Some(spec) = wrapper_spec(id) {
-                    if let Some(alt) = spec
-                        .alt_commands
-                        .iter()
-                        .find(|cand| resolve_binary_in_paths(cand, None).is_some())
-                    {
-                        resolved_cmd = (*alt).to_string();
+                    for cand in spec.alt_commands {
+                        if let Some(found) = resolve_binary_in_paths(cand, None) {
+                            resolved_cmd = (*cand).to_string();
+                            resolved_path = Some(found);
+                            break;
+                        }
                     }
                 }
             }
-            CustomAcpHarness {
-                id: id.into(),
-                label: label.into(),
-                command: resolved_cmd,
-                args: args.iter().map(|arg| (*arg).into()).collect(),
-                inject_mcp,
-                ..CustomAcpHarness::default()
-            }
+            (
+                CustomAcpHarness {
+                    id: id.into(),
+                    label: label.into(),
+                    command: resolved_cmd,
+                    args: args.iter().map(|arg| (*arg).into()).collect(),
+                    inject_mcp,
+                    ..CustomAcpHarness::default()
+                },
+                resolved_path,
+            )
         })
+}
+
+fn standard_harnesses() -> impl Iterator<Item = CustomAcpHarness> {
+    standard_harnesses_with_resolved().map(|(harness, _)| harness)
 }
 
 pub fn is_standard_harness(id: &str) -> bool {
@@ -115,10 +123,18 @@ pub(crate) fn harness_path(harness: &CustomAcpHarness) -> Option<&str> {
     harness.env.get("PATH").map(String::as_str)
 }
 
-fn harness_info(harness: CustomAcpHarness, custom: bool, enabled: bool) -> AcpHarnessInfo {
+fn harness_info(
+    harness: CustomAcpHarness,
+    custom: bool,
+    enabled: bool,
+    pre_resolved: Option<Option<PathBuf>>,
+) -> AcpHarnessInfo {
     let path_override = harness_path(&harness);
-    let resolved_path = resolve_binary_in_paths(&harness.command, path_override)
-        .map(|p| p.to_string_lossy().into_owned());
+    let resolved_path = match pre_resolved {
+        Some(found) => found,
+        None => resolve_binary_in_paths(&harness.command, path_override),
+    }
+    .map(|p| p.to_string_lossy().into_owned());
     let (base_cli_available, install_hint) = if !custom && resolved_path.is_none() {
         if let Some(spec) = wrapper_spec(&harness.id) {
             if let Some(base_cli) = spec.base_cli {
@@ -160,13 +176,12 @@ fn harness_info(harness: CustomAcpHarness, custom: bool, enabled: bool) -> AcpHa
 }
 
 pub fn list_harnesses() -> Vec<AcpHarnessInfo> {
-    crate::paths::refresh_login_shell_path();
     let settings = crate::acp::cached_settings().unwrap_or_default();
     let disabled = &settings.disabled_harnesses;
-    standard_harnesses()
-        .map(|harness| {
+    standard_harnesses_with_resolved()
+        .map(|(harness, resolved)| {
             let enabled = !disabled.iter().any(|id| id == &harness.id);
-            harness_info(harness, false, enabled)
+            harness_info(harness, false, enabled, Some(resolved))
         })
         .chain(
             settings
@@ -174,7 +189,7 @@ pub fn list_harnesses() -> Vec<AcpHarnessInfo> {
                 .into_iter()
                 .map(|harness| {
                     let enabled = harness.enabled && !disabled.iter().any(|id| id == &harness.id);
-                    harness_info(harness, true, enabled)
+                    harness_info(harness, true, enabled, None)
                 }),
         )
         .collect()
@@ -262,7 +277,28 @@ fn harness_command_key(harness: &CustomAcpHarness) -> String {
     format!("{:x}", Sha256::digest(config.to_string().as_bytes()))
 }
 
+struct MemDiskCatalogCache {
+    path: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    cache: DiskCatalogCache,
+}
+
+static DISK_CATALOG_MEM_CACHE: std::sync::RwLock<Option<MemDiskCatalogCache>> =
+    std::sync::RwLock::new(None);
+
 fn read_disk_catalog_cache_from(path: &Path) -> DiskCatalogCache {
+    let meta = fs::metadata(path).ok();
+    let stamp = meta.as_ref().map(|m| (m.modified().ok(), m.len()));
+    if let Some((modified, len)) = stamp {
+        if let Ok(guard) = DISK_CATALOG_MEM_CACHE.read() {
+            if let Some(entry) = guard.as_ref() {
+                if entry.path == path && entry.modified == modified && entry.len == len {
+                    return entry.cache.clone();
+                }
+            }
+        }
+    }
     let Ok(raw) = fs::read_to_string(path) else {
         return DiskCatalogCache {
             version: CATALOG_DISK_CACHE_VERSION,
@@ -280,6 +316,16 @@ fn read_disk_catalog_cache_from(path: &Path) -> DiskCatalogCache {
             version: CATALOG_DISK_CACHE_VERSION,
             entries: HashMap::new(),
         };
+    }
+    if let Some((modified, len)) = stamp {
+        if let Ok(mut guard) = DISK_CATALOG_MEM_CACHE.write() {
+            *guard = Some(MemDiskCatalogCache {
+                path: path.to_path_buf(),
+                modified,
+                len,
+                cache: parsed.clone(),
+            });
+        }
     }
     parsed
 }
@@ -1047,7 +1093,7 @@ mod tests {
         // Point command at a guaranteed-missing path so install_hint is verified deterministically
         // even on machines where `grok` is installed in `~/.local/bin`.
         grok.command = "/nonexistent/grok-missing-bin".into();
-        let info = harness_info(grok, false, true);
+        let info = harness_info(grok, false, true, None);
         assert_eq!(info.command, "/nonexistent/grok-missing-bin agent stdio");
         assert!(!info.available);
         assert_eq!(info.base_cli_available, None);
