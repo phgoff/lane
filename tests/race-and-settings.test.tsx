@@ -366,11 +366,17 @@ test("Settings AI Assets tab reveals providers on demand and Esc closes Settings
   await app.press("role:button[Add xAI]");
   await app.waitFor("label:xAI API key");
   await app.press("role:button[Remove xAI]");
+  expect(app.shows("label:xAI API key")).toBe(true);
+  await app.press("role:button[Cancel Remove xAI]");
+  expect(app.shows("label:xAI API key")).toBe(true);
+  await app.press("role:button[Remove xAI]");
+  await app.press("role:button[Confirm Remove xAI]");
   await app.waitFor("label:xAI API key", { state: "gone" });
 
   await app.press("role:button[Add fal.ai]");
   await app.waitFor("label:fal.ai API key");
   await app.press("role:button[Remove fal.ai]");
+  await app.press("role:button[Confirm Remove fal.ai]");
   await app.waitFor("label:fal.ai API key", { state: "gone" });
 
   await app.keyboard.press("escape");
@@ -546,4 +552,66 @@ test("Settings MCP tab exposes Connect IDE copy actions and comments Fix all aut
   await app.waitFor("Fixed the header spacing and dark mode contrast.");
   await app.waitFor("Open (0)");
   await app.waitFor("Resolved (1)");
+});
+
+test("Settings custom agent and MCP server delete buttons require inline confirmation", async () => {
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    modules: {
+      "lane/core": {
+        ...CORE_MODULE_STUBS,
+        "DesignCore.getSettings": {
+          ...CORE_MODULE_STUBS["DesignCore.getSettings"],
+          customHarnesses: [
+            {
+              id: "custom-alpha",
+              label: "Alpha Agent",
+              command: "alpha-acp",
+              args: [],
+              env: {},
+              injectMcp: true,
+              enabled: true,
+              defaultModel: "alpha/model-mini",
+              icon: "terminal",
+              modelPrefix: "alpha/",
+            },
+          ],
+          mcpServers: [
+            {
+              id: "sample-mcp",
+              name: "Sample Server",
+              transport: "stdio",
+              command: "node",
+              args: ["server.js"],
+              url: "",
+              headers: {},
+              env: {},
+              enabled: true,
+            },
+          ],
+        },
+      },
+    },
+  });
+
+  await app.press("id:open-settings-btn");
+  await app.press("id:settings-tab-agents");
+  await app.waitFor("id:settings-custom-agent-custom-alpha");
+  await app.press("id:settings-custom-agent-delete-custom-alpha");
+  expect(app.shows("id:settings-custom-agent-custom-alpha")).toBe(true);
+  await app.press("role:button[Cancel Delete Alpha Agent]");
+  expect(app.shows("id:settings-custom-agent-custom-alpha")).toBe(true);
+  await app.press("id:settings-custom-agent-delete-custom-alpha");
+  await app.press("id:settings-custom-agent-confirm-delete-custom-alpha");
+  await app.waitFor("id:settings-custom-agent-custom-alpha", { state: "gone" });
+
+  await app.press("id:settings-tab-mcp");
+  await app.waitFor("id:settings-mcp-delete-sample-mcp");
+  await app.press("id:settings-mcp-delete-sample-mcp");
+  expect(app.shows("id:settings-mcp-confirm-delete-sample-mcp")).toBe(true);
+  await app.press("role:button[Cancel Delete Sample Server]");
+  expect(app.shows("id:settings-mcp-delete-sample-mcp")).toBe(true);
+  await app.press("id:settings-mcp-delete-sample-mcp");
+  await app.press("id:settings-mcp-confirm-delete-sample-mcp");
+  await app.waitFor("id:settings-mcp-delete-sample-mcp", { state: "gone" });
 });

@@ -696,45 +696,56 @@ impl DesignCore {
     /// Opens the native Save dialog off the main thread. An empty result means the user cancelled.
     pub async fn pick_save_path(default_name: String, default_dir: String) -> Result<String, String> {
         blocking(move || -> Result<String, String> {
+            let resolved_dir = resolve_picker_dir(&default_dir, &paths::user_home());
             #[cfg(target_os = "macos")]
             {
-                const SCRIPT: &str = r#"
-on run argv
-    set defaultName to item 1 of argv
-    set defaultDir to item 2 of argv
-    try
-        if defaultDir is "" then
-            return POSIX path of (choose file name with prompt "Export HTML" default name defaultName)
-        end if
-        return POSIX path of (choose file name with prompt "Export HTML" default name defaultName default location (POSIX file defaultDir))
-    on error messageText number errorNumber
-        if errorNumber is -128 then return ""
-        error messageText number errorNumber
-    end try
-end run
-"#;
-                let output = std::process::Command::new("/usr/bin/osascript")
-                    .args(["-e", SCRIPT, "--", &default_name, &default_dir])
-                    .output()
-                    .map_err(|err| format!("Open macOS Save dialog: {err}"))?;
-                if !output.status.success() {
-                    return Err(format!(
-                        "macOS Save dialog: {}",
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    ));
+                use std::ffi::{c_char, c_void, CString};
+
+                extern "C" {
+                    fn lane_pick_save_path(
+                        default_name_utf8: *const c_char,
+                        default_dir_utf8: *const c_char,
+                        ctx: *mut c_void,
+                        callback: extern "C" fn(*mut c_void, *const u8, usize),
+                    );
                 }
-                let path = String::from_utf8(output.stdout).map_err(|err| err.to_string())?;
-                Ok(path.strip_suffix('\n').unwrap_or(&path).to_owned())
+
+                extern "C" fn rx(ctx: *mut c_void, ptr: *const u8, len: usize) {
+                    if ctx.is_null() || ptr.is_null() || len == 0 {
+                        return;
+                    }
+                    // SAFETY: `ctx` points to our local `Vec<u8>` alive for the duration of `lane_pick_save_path`.
+                    let out = unsafe { &mut *(ctx as *mut Vec<u8>) };
+                    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+                    out.extend_from_slice(bytes);
+                }
+
+                let c_name = CString::new(default_name.trim().replace('\0', "")).unwrap_or_default();
+                let dir_str = resolved_dir
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let c_dir = CString::new(dir_str.replace('\0', "")).unwrap_or_default();
+                let mut raw = Vec::<u8>::new();
+                // SAFETY: C strings and `raw` stay valid until `lane_pick_save_path` returns.
+                unsafe {
+                    lane_pick_save_path(
+                        c_name.as_ptr(),
+                        c_dir.as_ptr(),
+                        (&raw mut raw).cast::<c_void>(),
+                        rx,
+                    );
+                }
+                if raw.is_empty() {
+                    return Ok(String::new());
+                }
+                String::from_utf8(raw).map_err(|err| format!("Decode selected save path: {err}"))
             }
             #[cfg(not(target_os = "macos"))]
             {
                 let mut dialog = rfd::FileDialog::new().set_title("Export");
-                let trimmed_dir = default_dir.trim();
-                if !trimmed_dir.is_empty() {
-                    let dir_path = paths::expand_home(trimmed_dir, &paths::user_home());
-                    if dir_path.is_dir() {
-                        dialog = dialog.set_directory(&dir_path);
-                    }
+                if let Some(dir_path) = resolved_dir {
+                    dialog = dialog.set_directory(&dir_path);
                 }
                 let trimmed_name = default_name.trim();
                 if !trimmed_name.is_empty() {
@@ -793,7 +804,10 @@ end run
 
             blocking(move || -> Result<Vec<String>, String> {
                 let c_prompt = CString::new(prompt.replace('\0', "")).unwrap_or_default();
-                let c_dir = CString::new(default_dir.replace('\0', "")).unwrap_or_default();
+                let dir_str = resolve_picker_dir(&default_dir, &paths::user_home())
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let c_dir = CString::new(dir_str.replace('\0', "")).unwrap_or_default();
                 let mut raw = Vec::<u8>::new();
                 // SAFETY: C strings and `raw` stay valid until `pick_open_files` returns.
                 unsafe {
@@ -849,13 +863,7 @@ end run
             } else {
                 prompt.trim().to_string()
             };
-            let trimmed_dir = default_dir.trim();
-            let resolved_dir = if trimmed_dir.is_empty() {
-                None
-            } else {
-                let candidate = paths::expand_home(trimmed_dir, &paths::user_home());
-                candidate.is_dir().then_some(candidate)
-            };
+            let resolved_dir = resolve_picker_dir(&default_dir, &paths::user_home());
             #[cfg(target_os = "macos")]
             {
                 const SCRIPT: &str = r#"
@@ -2599,10 +2607,40 @@ fn publish_project(
     Err("No available project slug".into())
 }
 
+fn resolve_picker_dir(default_dir: &str, home: &Path) -> Option<PathBuf> {
+    let trimmed = default_dir.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = paths::expand_home(trimmed, home);
+    candidate.is_dir().then_some(candidate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{Instant, SystemTime};
+
+    #[test]
+    fn resolve_picker_dir_expands_tilde_and_rejects_missing_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let downloads = tmp.path().join("Downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        assert_eq!(resolve_picker_dir("~/Downloads", tmp.path()), Some(downloads.clone()));
+        assert_eq!(resolve_picker_dir("  ~/Downloads  ", tmp.path()), Some(downloads));
+        assert_eq!(resolve_picker_dir("~/DoesNotExist", tmp.path()), None);
+        assert_eq!(resolve_picker_dir("   ", tmp.path()), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_autofill_heuristics_disabled_at_load() {
+        unsafe extern "C" {
+            fn lane_autofill_heuristics_disabled() -> bool;
+        }
+        // SAFETY: Reads volatile NSUserDefaults registered by the macos_dialogs.m constructor.
+        assert!(unsafe { lane_autofill_heuristics_disabled() });
+    }
 
     #[test]
     fn concurrent_review_writes_preserve_acknowledged_replies() {

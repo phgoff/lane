@@ -242,12 +242,16 @@ function createPreviewCamera(isVisible: () => boolean, activeFrame: () => Design
   let stageOrigin: Point = { x: 0, y: 44 };
   let lastPtr: Point | null = null;
   let dragAnchor: { x: number; y: number; panX: number; panY: number } | null = null;
+  let settleAnim: CompositeAnimation | null = null;
+  const stopSettle = () => { settleAnim?.stop(); settleAnim = null; };
+  cleanup(stopSettle);
   const live = { mode: "fit" as ZoomMode, customZoom: 1, scale: 1, panX: 0, panY: 0, tx: -10000, ty: 0, settledTx: -10000, settledTy: 0 };
 
   const hud = createThrottledPublisher(80, 100, (pct) => hudPct.set(pct));
   const geomNow = () => { const f = activeFrame(); return f ? outerGeometry(f, stageSize(), isVisible() && isDeviceChromeEnabled()) : null; };
 
   const commitSettled = () => {
+    stopSettle();
     idle.clear();
     if (!dragAnchor) link.stop();
     const g = untracked(geomNow), st = untracked(stageSize), ok = Boolean(g && st.width > 0);
@@ -272,7 +276,7 @@ function createPreviewCamera(isVisible: () => boolean, activeFrame: () => Design
 
   const idle = createGestureIdleWatcher(140, () => dragAnchor !== null, commitSettled);
   const link = createGestureDisplayLink((now) => { idle.poll(now); return idle.active || dragAnchor !== null; });
-  const touchGesture = () => { idle.bump(); link.ensure(); };
+  const touchGesture = () => { stopSettle(); idle.bump(); link.ensure(); };
 
   const apply = (mode: ZoomMode, custom: number, px: number, py: number, immediate = false) => {
     const g = untracked(geomNow), st = untracked(stageSize);
@@ -306,6 +310,26 @@ function createPreviewCamera(isVisible: () => boolean, activeFrame: () => Design
   };
 
   const setFit = () => { panTool.set(false); apply("fit", live.customZoom, 0, 0, true); };
+  const setFitSmooth = () => {
+    setFit();
+    if (reduceMotion()) return;
+    const g = untracked(geomNow), st = untracked(stageSize);
+    if (!g || st.width <= 0 || st.height <= 0) return;
+    const targetScale = live.scale;
+    const startScale = targetScale * 0.965;
+    const dx0 = (g.outerW * (targetScale - startScale)) / 2;
+    const dy0 = (g.outerH * (targetScale - startScale)) / 2;
+    stageDeltaX.set(dx0);
+    stageDeltaY.set(dy0);
+    stageScaleAnim.set(startScale);
+    const anim = Animated.parallel([
+      Animated.timing(stageDeltaX, { toValue: 0, duration: 180, easing: EASE_STD }),
+      Animated.timing(stageDeltaY, { toValue: 0, duration: 180, easing: EASE_STD }),
+      Animated.timing(stageScaleAnim, { toValue: targetScale, duration: 180, easing: EASE_STD }),
+    ], { stopTogether: true });
+    settleAnim = anim;
+    void anim.start(() => { if (settleAnim === anim) settleAnim = null; });
+  };
   const setFitWidth = () => { const p = anchorPan("fit-width", live.customZoom); apply("fit-width", live.customZoom, p.x, p.y, true); };
   const setCustom = (n: number) => {
     const c = clampPreviewZoom(n, untracked(geomNow)?.fitScale ?? MIN_ZOOM), p = anchorPan("custom", c);
@@ -384,13 +408,14 @@ function createPreviewCamera(isVisible: () => boolean, activeFrame: () => Design
       void stageRef?.measure().then((m) => { if (untracked(isVisible) && m?.pagePosition && m.pagePosition.x > -10000) stageOrigin = m.pagePosition; }).catch(() => {});
     },
     computeInitial, apply, reapply: () => apply(live.mode, live.customZoom, live.panX, live.panY, true),
-    setFit, setFitWidth, setCustom, stepZoom, handleWebViewCameraMessage,
+    setFit, setFitSmooth, setFitWidth, setCustom, stepZoom, handleWebViewCameraMessage,
     resetSession: (resetPan: boolean) => {
+      stopSettle();
       live.mode = "fit"; live.customZoom = 1; live.panX = 0; live.panY = 0;
       stageDeltaX.set(0); stageDeltaY.set(0); settled.set({ mode: "fit", customZoom: 1, scale: live.scale, pos: null });
       if (resetPan) panTool.set(false);
     },
-    resetOnExit: () => { panTool.set(false); spaceHeld.set(false); dragging.set(false); dragAnchor = null; idle.clear(); link.stop(); },
+    resetOnExit: () => { stopSettle(); panTool.set(false); spaceHeld.set(false); dragging.set(false); dragAnchor = null; idle.clear(); link.stop(); },
     panHandlers: (trackHover: boolean) => ({
       onWheel, onPinch,
       onPressDown: (e: { pagePosition: Point }) => startDrag(e.pagePosition),
@@ -677,7 +702,7 @@ function PreviewCustomSizeBar(props: {
   };
 
   return (
-    <View testID="preview-custom-size-bar" class="h-10 w-full shrink-0 flex-row items-center justify-center gap-2 border-b border-hairline bg-sidebar px-3">
+    <View testID="preview-custom-size-bar" class="h-10 absolute top-11 left-0 right-0 z-50 flex-row items-center justify-center gap-2 border-b border-hairline bg-sidebar/95 px-3 shadow-sm">
       <Text class={`text-muted-foreground ${CAP}`}>Viewport</Text>
       <Input
         testID="preview-custom-width-input"
@@ -765,7 +790,7 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
   const displayedFrame = signal<string | null>(null);
   const previewRefs = new Map<string, WebViewRef>();
   const transitions = createPreviewTransitions();
-  let wasVisible = false, lastDisplayedId: string | null = null, lastSlug = props.slug;
+  let wasVisible = false, skipNextReapply = false, lastDisplayedId: string | null = null, lastSlug = props.slug;
 
   const isVisible = () => props.visible !== false;
   const entry = () => projectBySlug(props.slug);
@@ -783,13 +808,22 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
   const cam = createPreviewCamera(isVisible, activeStageFrame, stageSize);
 
   const applyViewportOverride = (next: PreviewViewportOverride | null) => {
-    viewportOverride.set(next);
-    customSizeOpen.set(false);
-    cam.setFit();
+    const cur = currentFrame();
+    if (cur) previewRefs.get(cur.id)?.injectJavaScript("window.__lanePrepareViewportResize && window.__lanePrepareViewportResize();");
+    skipNextReapply = true;
+    try {
+      batch(() => {
+        viewportOverride.set(next);
+        customSizeOpen.set(false);
+        cam.setFitSmooth();
+      });
+    } finally {
+      skipNextReapply = false;
+    }
   };
 
   const resetOverlay = (resetPan: boolean) => {
-    wasVisible = false; lastDisplayedId = null;
+    wasVisible = false; skipNextReapply = false; lastDisplayedId = null;
     viewportOverride.set(null); customSizeOpen.set(false);
     transitions.clearHistory(); visitedFrameIds.set([]); displayedFrame.set(null); cam.resetSession(resetPan);
   };
@@ -845,6 +879,8 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
       wasVisible = true;
       const init = cam.computeInitial(f, st, chrome);
       cam.apply(init.mode, 1, init.panX, init.panY, true);
+    } else if (skipNextReapply) {
+      skipNextReapply = false;
     } else {
       cam.reapply();
     }
@@ -1064,21 +1100,13 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
             <UiButton label="Exit preview" icon="X" size="sm" variant="ghost" onPress={exitPreview} />
           </View>
         </View>
-        <If when={customSizeOpen() && Boolean(activeStageFrame())}>
-          <PreviewCustomSizeBar
-            baseFrame={baseStageFrame}
-            activeFrame={activeStageFrame}
-            onApply={applyViewportOverride}
-            onClose={() => customSizeOpen.set(false)}
-          />
-        </If>
       </If>
 
       <View
         testID={isVisible() ? "live-preview-stage-canvas" : "live-preview-stage-canvas-cached"}
         ref={cam.setStageRef}
         class="min-h-0 absolute bottom-0 w-full bg-canvas overflow-hidden"
-        style={{ top: customSizeOpen() ? 84 : 44, left: isVisible() ? 0 : -20000, cursor: stageCursor() }}
+        style={{ top: 44, left: isVisible() ? 0 : -20000, cursor: stageCursor() }}
         {...stageHandlers}
         onLayout={(e) => {
           const { width, height } = e.bounds.size;
@@ -1120,7 +1148,7 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
                         {(frame) => (
                           <PreviewFrameLayer
                             slug={props.slug} frame={frame()} viewportOverride={viewportOverride} frames={frames} isRust={isRust} isVisible={isVisible}
-                            isActive={() => currentFrame()?.id === frame().id} popoverOpen={() => openPopover() !== "none"} sampleWebViewAvailable={props.sampleWebViewAvailable}
+                            isActive={() => currentFrame()?.id === frame().id} popoverOpen={() => openPopover() !== "none" || customSizeOpen()} sampleWebViewAvailable={props.sampleWebViewAvailable}
                             stageSize={stageSize} visitedFrameIds={visitedFrameIds} displayedFrame={displayedFrame}
                             previewRefs={previewRefs} transitions={transitions} cam={cam}
                             previewTileCamera={previewTileCamera} candidate={candidate} webViewConfig={webViewConfig}
@@ -1138,6 +1166,15 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
           }}
         </If>
       </View>
+
+      <If when={isVisible() && customSizeOpen() && Boolean(activeStageFrame())}>
+        <PreviewCustomSizeBar
+          baseFrame={baseStageFrame}
+          activeFrame={activeStageFrame}
+          onApply={applyViewportOverride}
+          onClose={() => customSizeOpen.set(false)}
+        />
+      </If>
     </View>
   );
 }

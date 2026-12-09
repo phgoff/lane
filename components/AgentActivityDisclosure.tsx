@@ -148,29 +148,25 @@ function buildDisplayRows(rawSteps: TimelineStepItem[]): DisplayTimelineRow[] {
   return rows;
 }
 
-export function currentLiveStepSummary(steps: AgentActivityStep[]): { label: string; kind?: string } {
-  let latest: AgentActivityStep | undefined;
+export function currentLiveStepSummary(steps: AgentActivityStep[], compacting = false): { label: string; kind?: string } {
+  if (compacting) return { label: "Compacting context…", kind: "compaction" };
   for (let i = steps.length - 1; i >= 0; i--) {
     const step = steps[i];
-    if (!step || isNoiseStep(step)) continue;
-    if (!latest) latest = step;
-    if (step.status === "running") {
-      if (step.kind === "compaction") {
-        return { label: "Compacting context…", kind: "compaction" };
-      }
-      if (step.kind === "think") {
-        const preview = step.meta?.replace(/\s+/g, " ").trim();
-        return { label: preview ? preview.slice(0, 72) : "Thinking…", kind: "think" };
-      }
-      return { label: formatStepLabel(step.label), kind: step.kind };
+    if (!step || isNoiseStep(step) || step.status !== "running") continue;
+    if (step.kind === "compaction") {
+      return { label: "Compacting context…", kind: "compaction" };
     }
+    if (step.kind === "think") {
+      const preview = step.meta?.replace(/\s+/g, " ").trim();
+      return { label: preview ? preview.slice(0, 72) : "Thinking…", kind: "think" };
+    }
+    return { label: formatStepLabel(step.label), kind: step.kind };
   }
-  if (latest) return { label: latest.kind === "think" ? "Thinking…" : formatStepLabel(latest.label), kind: latest.kind };
   return { label: "Thinking…", kind: "think" };
 }
 
-export function LiveTurnStatusStrip(props: { steps: AgentActivityStep[]; durationMs: number }) {
-  const current = computed(() => currentLiveStepSummary(props.steps));
+export function LiveTurnStatusStrip(props: { steps: AgentActivityStep[]; durationMs: number; compacting?: boolean }) {
+  const current = computed(() => currentLiveStepSummary(props.steps, Boolean(props.compacting)));
   const dur = computed(() => formatActivityDuration(props.durationMs, true));
   return (
     <View testID="chat-live-status-strip" class="flex-row items-center gap-1.5 pt-0.5 min-w-0">

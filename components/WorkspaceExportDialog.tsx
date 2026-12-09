@@ -21,7 +21,7 @@ import {
   type ExportPreviewOutcome,
   type TokenExportFormat,
 } from "../store/io";
-import { openExportedInBrowser } from "../store/workspace-extras";
+import { openExportedInBrowser, pickLocalDirectory } from "../store/workspace-extras";
 import type { DesignFrame } from "../types";
 import { basenamePath, dirnamePath, UiButton, UiIcon, UiIconButton, type IconName } from "../ui";
 import { RepoSyncBar } from "./RepoSyncBar";
@@ -873,6 +873,13 @@ export function WorkspaceExportDialog(props: {
   const chooseFolder = () => {
     const cur = props.dialog.destination().trim();
     const trailingSep = /[\\/]$/.test(cur);
+    if (isBatchFolder()) {
+      const startDir = cur || undefined;
+      void pickLocalDirectory("Choose export folder", startDir ?? "").then((picked) => {
+        if (picked) props.dialog.setDestination(picked);
+      });
+      return;
+    }
     const fallbackName = basenamePath(
       defaultExportDestination(
         props.slug,

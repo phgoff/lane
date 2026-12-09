@@ -1,5 +1,5 @@
 import { glassStyle } from "./glass";
-import { type JSX, type MouseEvent, signal, Text, token, View } from "nsh";
+import { cleanup, type JSX, type MouseEvent, signal, Text, token, View } from "nsh";
 import { Button, Input, Popover, Select, Tooltip, type PopoverProps, type SelectProps } from "nsh/base";
 import { type IconName, type IconTone, UiIcon } from "./Icons";
 
@@ -243,6 +243,82 @@ export function UiIconButton(props: {
     >
       <UiIcon name={props.icon} size={props.size ?? 13.5} tone={iconTone()} />
     </Button>
+  );
+}
+
+export function UiConfirmDelete(props: {
+  accessibilityLabel: string;
+  confirmLabel?: string;
+  tooltip?: string;
+  size?: number;
+  compact?: boolean;
+  disabled?: boolean;
+  testID?: string;
+  confirmTestID?: string;
+  onArmedChange?: (armed: boolean) => void;
+  onConfirm: () => void;
+}) {
+  const armed = signal(false);
+  let disarmTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const clearTimer = () => {
+    if (disarmTimer !== undefined) clearTimeout(disarmTimer);
+    disarmTimer = undefined;
+  };
+  const setArmed = (next: boolean) => {
+    clearTimer();
+    armed.set(next);
+    props.onArmedChange?.(next);
+    if (next) {
+      disarmTimer = setTimeout(() => {
+        disarmTimer = undefined;
+        armed.set(false);
+        props.onArmedChange?.(false);
+      }, 5000);
+    }
+  };
+  cleanup(clearTimer);
+
+  const btnSize = () => (props.compact ? "size-5" : "size-6");
+  const iconSize = () => props.size ?? (props.compact ? 11 : 12.5);
+
+  return (
+    <If
+      when={armed()}
+      else={
+        <Button
+          testID={props.testID}
+          disabled={props.disabled}
+          accessibilityLabel={props.accessibilityLabel}
+          tooltip={toolTooltip(props.tooltip ?? "Delete")}
+          onPress={() => { if (!props.disabled) setArmed(true); }}
+          class={`${btnSize()} shrink-0 items-center justify-center rounded-md hover:bg-destructive/10 active:scale-[0.96] disabled:opacity-40 transition-transform duration-150`}
+        >
+          <UiIcon name="Trash2" size={iconSize()} tone="icon-muted" />
+        </Button>
+      }
+    >
+      <View class="shrink-0 flex-row items-center gap-1">
+        <Button
+          testID={props.confirmTestID}
+          accessibilityLabel={`Confirm ${props.accessibilityLabel}`}
+          onPress={() => { setArmed(false); props.onConfirm(); }}
+          class={`${props.compact ? "h-5 px-1.5" : "h-6 px-2"} shrink-0 items-center justify-center rounded-md corner-squircle bg-destructive active:opacity-85 active:scale-[0.97] transition-transform duration-150`}
+        >
+          <Text class="text-destructive-foreground text-(--type-caption-size)/(--type-caption-leading) font-medium line-clamp-1">
+            {props.confirmLabel ?? "Delete"}
+          </Text>
+        </Button>
+        <Button
+          accessibilityLabel={`Cancel ${props.accessibilityLabel}`}
+          tooltip={toolTooltip("Cancel")}
+          onPress={() => setArmed(false)}
+          class={`${btnSize()} shrink-0 items-center justify-center rounded-md hover:bg-field active:scale-[0.96] transition-transform duration-150`}
+        >
+          <UiIcon name="X" size={11} tone="icon-muted" />
+        </Button>
+      </View>
+    </If>
   );
 }
 

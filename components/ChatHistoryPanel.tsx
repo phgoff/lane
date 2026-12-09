@@ -2,7 +2,7 @@ import { computed, List, signal, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import { activeChatSessionId, chatSessionsForProject, deleteChatSession, renameChatSession, selectChatSession, toggleChatSessionArchived } from "../store";
 import type { ChatSession } from "../types";
-import { type IconName, UiButton, UiIcon, UiInput } from "../ui";
+import { type IconName, UiButton, UiConfirmDelete, UiIcon, UiInput } from "../ui";
 import { assertNever } from "../ui/activity-classifier";
 import { SUBTLE_SCROLLBAR_THEME } from "../ui/scrollbar";
 
@@ -14,7 +14,6 @@ interface SessionActionDef {
 const SESSION_ACTIONS: ReadonlyArray<SessionActionDef> = [
   { kind: "rename", icon: () => "Pencil", label: () => "Rename", hoverTone: "foreground" },
   { kind: "archive", icon: (s) => (s.archived ? "Undo2" : "Archive"), label: (s) => (s.archived ? "Restore" : "Archive"), hoverTone: "foreground" },
-  { kind: "delete", icon: () => "Trash2", label: (s) => `Delete ${s.title}`, hoverTone: "destructive" },
 ];
 
 const captionCls = "text-(--type-caption-size)/(--type-caption-leading)";
@@ -57,6 +56,7 @@ export function ChatHistoryPanel(props: { slug: string; onSelectSession: () => v
   const showArchived = signal(false);
   const renaming = signal<{ id: string; draft: string } | null>(null);
   const hovered = signal<{ id: string; action?: SessionHoverAction } | null>(null);
+  const armedDeleteId = signal<string | null>(null);
 
   const filteredSessions = computed(() => {
     const q = search().trim().toLowerCase();
@@ -116,6 +116,7 @@ export function ChatHistoryPanel(props: { slug: string; onSelectSession: () => v
             const isActive = () => activeChatSessionId(props.slug) === session().id;
             const isRenaming = () => renaming()?.id === session().id;
             const isHovered = () => hovered()?.id === session().id;
+            const isArmed = () => armedDeleteId() === session().id;
             return (
               <View
                 class="gap-1 px-2.5 py-2 rounded-lg corner-squircle"
@@ -131,7 +132,7 @@ export function ChatHistoryPanel(props: { slug: string; onSelectSession: () => v
                         <Text class={`min-w-0 w-full text-left text-foreground ${controlCls} line-clamp-1`}>{displaySessionTitle(session())}</Text>
                         <Text class={`text-left text-muted-foreground ${controlCls} line-clamp-1 tabular-nums`}>{sessionSubtitle(session())}</Text>
                       </Button>
-                      <View class="flex-row items-center gap-0.5 shrink-0 transition-opacity duration-150" classList={{ "opacity-100": isHovered() || isActive(), "opacity-0": !isHovered() && !isActive() }}>
+                      <View class="flex-row items-center gap-0.5 shrink-0 transition-opacity duration-150" classList={{ "opacity-100": isHovered() || isActive() || isArmed(), "opacity-0": !isHovered() && !isActive() && !isArmed() }}>
                         <Each of={SESSION_ACTIONS} key={(act) => act.kind}>
                           {(act) => {
                             const actionHovered = () => hovered()?.id === session().id && hovered()?.action === act().kind;
@@ -148,6 +149,16 @@ export function ChatHistoryPanel(props: { slug: string; onSelectSession: () => v
                             );
                           }}
                         </Each>
+                        <UiConfirmDelete
+                          accessibilityLabel={`Delete ${session().title}`}
+                          tooltip="Delete"
+                          size={11.5}
+                          onArmedChange={(next) => {
+                            if (next) armedDeleteId.set(session().id);
+                            else if (armedDeleteId() === session().id) armedDeleteId.set(null);
+                          }}
+                          onConfirm={() => runSessionAction("delete", session())}
+                        />
                       </View>
                     </View>
                   }

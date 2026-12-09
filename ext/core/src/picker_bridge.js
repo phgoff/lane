@@ -104,7 +104,7 @@
   const VALID_TRANSITIONS = new Set(["push", "pop", "sheet", "fade", "zoom"]);
 
   const replayRafs = new WeakMap();
-  let replayStyleEl = null;
+  let replayStyleEl = null, resizeQuietStyleEl = null, resizeQuietRaf = 0;
   const replayMotion = (scopeEl) => {
     const target = scopeEl instanceof Element ? scopeEl : document.documentElement;
     if (!target) return;
@@ -116,6 +116,39 @@
     target.classList.add("lane-replay-reset");
     void target.getBoundingClientRect();
     replayRafs.set(target, requestAnimationFrame(() => { replayRafs.delete(target); target.classList.remove("lane-replay-reset"); }));
+  };
+
+  // Prevent WKWebView LargeImageAsyncDecoding from painting blank gray placeholders when images resize.
+  const syncImageDecoding = () => {
+    const imgs = document.images;
+    if (!imgs || typeof imgs.length !== "number") return;
+    for (let i = 0; i < imgs.length; i++) {
+      const img = imgs[i];
+      if (!img) continue;
+      if (typeof img.hasAttribute === "function" && !img.hasAttribute("decoding")) {
+        img.decoding = "sync";
+        if (typeof img.setAttribute === "function") img.setAttribute("data-lane-auto-decoding", "1");
+      }
+      if (img.complete && img.naturalWidth > 0 && typeof img.decode === "function") {
+        void img.decode().catch(() => {});
+      }
+    }
+  };
+  const prepareViewportResize = () => {
+    syncImageDecoding();
+    const root = document.documentElement;
+    if (!root) return;
+    if (!resizeQuietStyleEl?.isConnected) {
+      resizeQuietStyleEl = mkUi("", document.head || root, ".lane-resize-quiet,.lane-resize-quiet *{transition:none!important;}", "style");
+    }
+    if (resizeQuietRaf) cancelAnimationFrame(resizeQuietRaf);
+    root.classList.add("lane-resize-quiet");
+    resizeQuietRaf = requestAnimationFrame(() => {
+      resizeQuietRaf = requestAnimationFrame(() => {
+        resizeQuietRaf = 0;
+        root.classList.remove("lane-resize-quiet");
+      });
+    });
   };
 
   const readPreviewStates = () => {
@@ -386,8 +419,12 @@
       else keptColorScheme = true;
     });
     clone.querySelectorAll("[contenteditable]").forEach((n) => n.removeAttribute("contenteditable"));
-    clone.classList.remove("lane-replay-reset");
-    clone.querySelectorAll(".lane-replay-reset").forEach((n) => n.classList.remove("lane-replay-reset"));
+    clone.classList.remove("lane-replay-reset", "lane-resize-quiet");
+    clone.querySelectorAll(".lane-replay-reset,.lane-resize-quiet").forEach((n) => n.classList.remove("lane-replay-reset", "lane-resize-quiet"));
+    clone.querySelectorAll("img[data-lane-auto-decoding]").forEach((img) => {
+      img.removeAttribute("decoding");
+      img.removeAttribute("data-lane-auto-decoding");
+    });
     return "<!doctype html>\n" + clone.outerHTML;
   };
 
@@ -1222,8 +1259,10 @@
     if (emitLayersTimer) clearTimeout(emitLayersTimer);
     emitLayersTimer = setTimeout(() => { emitLayersTimer = null; initialLayersEmitted = true; emitLayers(); }, delayMs);
   };
+  window.__lanePrepareViewportResize = prepareViewportResize;
+
   window.addEventListener("scroll", syncSelectedBox, true);
-  window.addEventListener("resize", () => { syncSelectedBox(); if (initialLayersEmitted) scheduleEmitLayers(180); });
+  window.addEventListener("resize", () => { syncImageDecoding(); syncSelectedBox(); if (initialLayersEmitted) scheduleEmitLayers(180); });
 
   // Prevent WebView2 / WebKitGTK from navigating away when OS files are dragged onto a frame.
   const isFileDrag = (e) => {
@@ -1234,9 +1273,10 @@
   window.addEventListener("drop", (e) => { if (isFileDrag(e)) e.preventDefault(); }, false);
 
   const onDomReady = () => {
+    syncImageDecoding();
     emitPreviewStates();
     if (document.readyState === "complete") scheduleEmitLayers(120);
-    else { window.addEventListener("load", () => scheduleEmitLayers(120), { once: true }); scheduleEmitLayers(400); }
+    else { window.addEventListener("load", () => { syncImageDecoding(); scheduleEmitLayers(120); }, { once: true }); scheduleEmitLayers(400); }
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", onDomReady, { once: true });
   else onDomReady();

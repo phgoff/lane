@@ -32,6 +32,7 @@ import { computeCanvasBounds, createWorkspaceCamera, syncFrameWebViewConfig, typ
 import { createWorkspaceExportDialog, WorkspaceExportDialog } from "../components/WorkspaceExportDialog";
 import { createWorkspaceImportDialog, WorkspaceImportDialog } from "../components/WorkspaceImportDialog";
 import { WorkspaceInspectorPane, type WorkspaceCommentFilter } from "../components/WorkspaceInspectorPane";
+import { WorkspaceToastBanner } from "../components/WorkspaceToast";
 import { nav } from "../nav";
 import {
   activeAcpHarness, activeAgentCanvasActivity, activeAgentModelLabel, activeCommentId, activeFrameId as currentFrameId,
@@ -550,24 +551,12 @@ function WorkspaceOverlays(props: {
       <If when={props.totalFrameCount() > 0}><LivePreviewOverlay slug={props.slug} visible={props.foreground() && props.currentTool() === "play"} sampleWebViewAvailable={props.sampleWebViewAvailable()} /></If>
       <If when={currentToast()}>
         {(toast) => (
-          <View class="absolute left-4 right-4 bottom-17 z-55 items-center" style={{ pointerEvents: "box-none" }}>
-            <View testID="workspace-toast" class="max-w-[380px] flex-row items-center gap-2 border py-1.5 pl-3 pr-1.5 rounded-xl corner-squircle shadow-md" style={glassStyle()}>
-              <If
-                when={toast().tone !== "info"}
-                else={
-                  <View class="shrink-0 size-3.5 rounded-full border border-muted-foreground/70 items-center justify-center">
-                    <Text class="text-muted-foreground text-[9px]/[10px] font-medium">i</Text>
-                  </View>
-                }
-              >
-                <View class="shrink-0">
-                  <UiIcon name={toast().tone === "error" ? "AlertTriangle" : "Check"} tone={toast().tone === "error" ? "destructive" : "foreground"} size={14} />
-                </View>
-              </If>
-              <Text accessibilityLiveRegion="polite" class={`min-w-0 shrink text-foreground ${CTRL} line-clamp-2`}>{toast().message}</Text>
-              <UiIconButton icon="X" size={11} class="size-6 shrink-0 rounded-lg corner-squircle" accessibilityLabel="Dismiss notification" onPress={dismissToast} />
-            </View>
-          </View>
+          <WorkspaceToastBanner
+            toast={toast()}
+            leftInset={props.currentTool() === "play" || !isChatDrawerOpen() ? 0 : leftSidebarWidth()}
+            rightInset={props.currentTool() === "play" || !isRightInspectorOpen() ? 0 : rightInspectorWidth()}
+            onDismiss={dismissToast}
+          />
         )}
       </If>
     </>

@@ -246,6 +246,66 @@ void pick_open_files(
     }
 }
 
+void lane_pick_save_path(
+    const char *default_name_utf8,
+    const char *default_dir_utf8,
+    void *ctx,
+    DialogCallback callback
+) {
+    if (!callback || NSThread.isMainThread) return;
+    NSString *defaultName = (default_name_utf8 && default_name_utf8[0])
+        ? [NSString stringWithUTF8String:default_name_utf8]
+        : nil;
+    NSString *dirText = (default_dir_utf8 && default_dir_utf8[0])
+        ? [NSString stringWithUTF8String:default_dir_utf8]
+        : nil;
+
+    __block NSData *resultUtf8 = nil;
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+
+    void (^present)(void) = ^{
+        if (!NSApp) {
+            dispatch_semaphore_signal(sem);
+            return;
+        }
+        NSSavePanel *panel = [NSSavePanel savePanel];
+        panel.canCreateDirectories = YES;
+        panel.showsTagField = NO;
+        panel.prompt = @"Choose";
+        if (defaultName.length > 0) {
+            panel.nameFieldStringValue = defaultName;
+        }
+        if (dirText.length > 0) {
+            BOOL isDir = NO;
+            if ([NSFileManager.defaultManager fileExistsAtPath:dirText isDirectory:&isDir] && isDir) {
+                panel.directoryURL = [NSURL fileURLWithPath:dirText isDirectory:YES];
+            }
+        }
+        void (^finish)(NSModalResponse) = ^(NSModalResponse response) {
+            if (response == NSModalResponseOK) {
+                NSURL *url = panel.URL;
+                if (url.isFileURL && url.path.length > 0) {
+                    resultUtf8 = [url.path dataUsingEncoding:NSUTF8StringEncoding];
+                }
+            }
+            dispatch_semaphore_signal(sem);
+        };
+        NSWindow *hostWindow = NSApp.keyWindow ?: NSApp.mainWindow;
+        if (hostWindow && hostWindow.isVisible && hostWindow.attachedSheet == nil) {
+            [panel beginSheetModalForWindow:hostWindow completionHandler:finish];
+        } else {
+            [panel beginWithCompletionHandler:finish];
+        }
+    };
+
+    dispatch_async(dispatch_get_main_queue(), present);
+    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+
+    if (resultUtf8.length > 0) {
+        callback(ctx, (const uint8_t *)resultUtf8.bytes, (size_t)resultUtf8.length);
+    }
+}
+
 static char kComposerAccentKey;
 static char kComposerBaseKey;
 static NSMapTable<NSTextStorage *, NSTextView *> *gComposerStorageMap = nil;
@@ -457,4 +517,27 @@ void style_composer_tokens(const char *view_id_utf8, const char *accent_hex_utf8
     };
     if (NSThread.isMainThread) apply();
     else dispatch_async(dispatch_get_main_queue(), apply);
+}
+
+__attribute__((constructor, used))
+static void laneDisableMacOSAutoFillHeuristics(void) {
+    @autoreleasepool {
+        // macOS 26/27 AppKit AutoFill heuristics spin up SafariPlatformSupport's
+        // SPRoundedWindow (level 101, 312x237) on first NSTextField focus and dismiss
+        // it one frame later, causing a visible white card flash over text inputs.
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{
+            @"NSAutoFillHeuristicControllerEnabled": @NO,
+            @"NSAutoFillHeuristicsEnabled": @NO,
+        }];
+    }
+}
+
+bool lane_autofill_heuristics_disabled(void) {
+    @autoreleasepool {
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        id controller = [defaults objectForKey:@"NSAutoFillHeuristicControllerEnabled"];
+        id heuristics = [defaults objectForKey:@"NSAutoFillHeuristicsEnabled"];
+        return controller != nil && ![defaults boolForKey:@"NSAutoFillHeuristicControllerEnabled"]
+            && heuristics != nil && ![defaults boolForKey:@"NSAutoFillHeuristicsEnabled"];
+    }
 }

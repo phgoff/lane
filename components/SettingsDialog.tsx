@@ -47,7 +47,7 @@ import {
   type UpdateChannel,
   type UpdateState,
 } from "../store";
-import { formatShortcut, HarnessIcon, toolTooltip, UiButton, UiIcon, UiIconButton, UiInput, UiSegmented, UiSelect } from "../ui";
+import { formatShortcut, HarnessIcon, toolTooltip, UiButton, UiConfirmDelete, UiIcon, UiIconButton, UiInput, UiSegmented, UiSelect } from "../ui";
 import { ThinkingOrb } from "../ui/ThinkingOrb";
 import { HARNESS_ICON_OPTIONS } from "../ui/Icons";
 
@@ -464,14 +464,13 @@ function CustomAgentRow(props: {
         >
           <UiIcon name="Pencil" size={12.5} tone="icon-muted" />
         </Button>
-        <Button
+        <UiConfirmDelete
+          testID={`settings-custom-agent-delete-${props.harness.id}`}
+          confirmTestID={`settings-custom-agent-confirm-delete-${props.harness.id}`}
           accessibilityLabel={`Delete ${props.harness.label}`}
-          tooltip={toolTooltip("Delete")}
-          onPress={props.onDelete}
-          class="size-6 items-center justify-center rounded-md hover:bg-destructive/10 active:scale-[0.96] transition-transform duration-150"
-        >
-          <UiIcon name="Trash2" size={12.5} tone="icon-muted" />
-        </Button>
+          tooltip="Delete"
+          onConfirm={props.onDelete}
+        />
       </View>
       <View class="h-3.5 w-px bg-hairline shrink-0" />
       <SettingsToggle
@@ -531,14 +530,13 @@ function McpServerRow(props: {
           >
             <UiIcon name="Pencil" size={12.5} tone="icon-muted" />
           </Button>
-          <Button
+          <UiConfirmDelete
+            testID={`settings-mcp-delete-${props.server.id}`}
+            confirmTestID={`settings-mcp-confirm-delete-${props.server.id}`}
             accessibilityLabel={`Delete ${props.server.name}`}
-            tooltip={toolTooltip("Delete")}
-            onPress={props.onDelete}
-            class="size-6 items-center justify-center rounded-md hover:bg-destructive/10 active:scale-[0.96] transition-transform duration-150"
-          >
-            <UiIcon name="Trash2" size={12.5} tone="icon-muted" />
-          </Button>
+            tooltip="Delete"
+            onConfirm={props.onDelete}
+          />
         </View>
         <View class="h-3.5 w-px bg-hairline shrink-0" />
         <SettingsToggle
@@ -590,14 +588,12 @@ function AiProviderCard(props: {
             </View>
           </If>
         </View>
-        <Button
+        <UiConfirmDelete
           accessibilityLabel={props.removeLabel}
-          tooltip={toolTooltip("Remove")}
-          onPress={props.onRemove}
-          class="size-6 items-center justify-center rounded-md hover:bg-destructive/10 active:scale-[0.96] transition-transform duration-150"
-        >
-          <UiIcon name="Trash2" size={12.5} tone="icon-muted" />
-        </Button>
+          confirmLabel="Remove"
+          tooltip="Remove"
+          onConfirm={props.onRemove}
+        />
       </View>
       <View class="flex-row gap-3 border-t border-hairline py-3">
         <SettingsField label="API key" class="flex-1 min-w-0">
