@@ -15,7 +15,7 @@
   },
   "updater": {
     "github": "phgoff/lane",
-    "publicKey": "464DWVe8cNI6eJQ03Mt3iGlgD3Of1zlSUSg6wJXXX4M=",
+    "publicKey": "nBTOWZj/SWsYSfQYbSW0PXSFXn9jrb+9LMzjjOGTOfQ=",
     "channels": {
       "nightly": "https://github.com/phgoff/lane/releases/download/nightly/latest.json"
     }

@@ -49,15 +49,16 @@ jobs:
       - uses: actions/checkout@v7
         with:
           filter: blob:none
+          fetch-depth: 0
 
       - uses: dorny/paths-filter@v4
         id: filter
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         with:
           filters: |
             full:
               - 'scripts/**'
-              - '.github/**'
+              - '.github/workflows/**'
               - 'nsh.json'
               - 'tsconfig.json'
               - 'ext/core/Cargo.*'
@@ -105,7 +106,7 @@ jobs:
             set_out run_macos "$([ "$job" = "macos" ] || [ "$job" = "all" ] && echo true || echo false)"
             set_out run_linux_package "$([ "$job" = "linux-package" ] || [ "$job" = "all" ] && echo true || echo false)"
             set_out run_windows "$([ "$job" = "windows" ] || [ "$job" = "all" ] && echo true || echo false)"
-          elif [ "$event" != "pull_request" ] || [ "${{ steps.filter.outputs.full }}" = "true" ]; then
+          elif [ "$event" = "merge_group" ] || [ "${{ steps.filter.outputs.full }}" = "true" ]; then
             set_out run_static true
             set_out run_rust true
             set_out run_models true
