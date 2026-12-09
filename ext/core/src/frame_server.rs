@@ -19,12 +19,12 @@ use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 
 /// Early `<head>` timer/rAF pause shim injected before any page `<script>` executes,
 /// so `setInterval` and `requestAnimationFrame` loops registered during HTML parse
-/// pause cleanly to 0% CPU during canvas pan/zoom or when covered by `DLVectorStage`.
+/// pause cleanly to 0% CPU during canvas pan/zoom or when covered by `VectorStage`.
 const EARLY_PAUSE_SHIM_SCRIPT: &str = concat!(
     "<script data-lane-bridge=\"early\">",
-    "(()=>{if(window.__dlPauseTimers)return;",
+    "(()=>{if(window.__lanePauseTimers)return;",
     "let p=false,nid=1,rid=1;",
-    "const prePauseInt=window.name===\"__dl_stage_paused__\";",
+    "const prePauseInt=window.name===\"__lane_stage_paused__\";",
     "const oRAF=window.requestAnimationFrame&&window.requestAnimationFrame.bind(window);",
     "const oCAF=window.cancelAnimationFrame&&window.cancelAnimationFrame.bind(window);",
     "const oSI=window.setInterval&&window.setInterval.bind(window);",
@@ -39,7 +39,7 @@ const EARLY_PAUSE_SHIM_SCRIPT: &str = concat!(
     "window.setInterval=(fn,ms,...args)=>{if(typeof fn!==\"function\")return oSI(fn,ms,...args);const id=nid++;const r={fn,ms,args,nativeId:(p||prePauseInt)?null:oSI(()=>fn(...args),ms)};ints.set(id,r);return id;};",
     "window.clearInterval=(id)=>{const r=ints.get(id);if(r){if(r.nativeId!=null)oCI(r.nativeId);ints.delete(id);return;}oCI(id);};",
     "}",
-    "window.__dlPauseTimers=(next)=>{const n=Boolean(next);if(n===p)return;p=n;",
+    "window.__lanePauseTimers=(next)=>{const n=Boolean(next);if(n===p)return;p=n;",
     "if(n){if(oCAF){for(const [id,r] of aRaf){oCAF(r.nativeId);pRaf.set(id,r.cb);}aRaf.clear();}",
     "if(oCI){for(const r of ints.values()){if(r.nativeId!=null){oCI(r.nativeId);r.nativeId=null;}}}}",
     "else{if(oRAF&&pRaf.size>0){const q=Array.from(pRaf.entries());pRaf.clear();for(const [id,cb] of q){schedRaf(id,cb);}}",
@@ -2540,12 +2540,12 @@ const flush = () => {
 };
 flush();
 const beforePause = { ticks, rafs, activeInts: intQueue.size, activeRafs: rafQueue.size };
-window.__dlPauseTimers(true);
+window.__lanePauseTimers(true);
 const pausedQueues = { activeInts: intQueue.size, activeRafs: rafQueue.size };
 flush();
 flush();
 const duringPause = { ticks, rafs };
-window.__dlPauseTimers(false);
+window.__lanePauseTimers(false);
 flush();
 const afterResume = { ticks, rafs };
 window.clearInterval(iv);

@@ -215,7 +215,7 @@ export function CanvasFrameArtboard(props: {
   const offsets = () => chromeOffsets(props.frame, isDeviceChromeEnabled());
   const metalCoversFrame = () => Boolean(props.metalBackdrop?.()) && !dragged() && !isUnpresentedCopy(props.frame);
   // Keep DeviceChromeShell outer/inner backdrops transparent whenever Metal paints them underneath
-  // so DLVectorStage (layered between Metal and canvas-world) shows through cleanly beneath iOS
+  // so VectorStage (layered between Metal and canvas-world) shows through cleanly beneath iOS
   // status bars, Dynamic Island, home indicators, comment pins, and selection rings with zero flash.
   const transparentSurface = () => metalCoversFrame();
   let applyingDelete = false;

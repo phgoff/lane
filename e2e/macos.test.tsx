@@ -1627,7 +1627,7 @@ test("Canvas maintains smooth pan and deep zoom frame pacing on heavy animated f
   await app.press("E2E Heavy Perf Canvas");
   await app.waitFor("id:canvas-viewport");
   await app.waitFor("id:inspector-layer-tree >> text:Heavy Hero 1");
-  // Wait for idle DLVectorStage shell pre-warm + initial frame snapshot settle
+  // Wait for idle VectorStage shell pre-warm + initial frame snapshot settle
   await app.wait(900);
 
   // Fast overview roundtrip pinch (~15% -> ~185% -> ~15%) with Heavy Hero 1 SELECTED,

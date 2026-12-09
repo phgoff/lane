@@ -1,4 +1,4 @@
-//! Native macOS `lane/canvas` NSH component backed by `DLMetalCanvasView` (`CAMetalLayer`).
+//! Native macOS `lane/canvas` NSH component backed by `MetalCanvasView` (`CAMetalLayer`).
 //!
 //! Registered in `ext/core/src/lib.rs` via:
 //! ```ignore
@@ -95,7 +95,7 @@ fn parse_rgb_fn(inner: &str) -> Option<u32> {
 #[cfg(target_os = "macos")]
 #[repr(C)]
 #[derive(Default)]
-struct DLMetalPerfStats {
+struct MetalPerfStats {
     frames_presented: u64,
     draw_calls: u64,
     visible_frames: u32,
@@ -115,10 +115,10 @@ struct DLMetalPerfStats {
 
 #[cfg(target_os = "macos")]
 extern "C" {
-    fn dl_metal_canvas_create() -> *mut c_void;
-    fn dl_metal_canvas_create_anchor() -> *mut c_void;
-    fn dl_metal_canvas_attach_host(view: *mut c_void, host_test_id_utf8: *const c_char);
-    fn dl_metal_canvas_set_camera(
+    fn metal_canvas_create() -> *mut c_void;
+    fn metal_canvas_create_anchor() -> *mut c_void;
+    fn metal_canvas_attach_host(view: *mut c_void, host_test_id_utf8: *const c_char);
+    fn metal_canvas_set_camera(
         view: *mut c_void,
         pan_x: f64,
         pan_y: f64,
@@ -126,13 +126,13 @@ extern "C" {
         world_origin_x: f64,
         world_origin_y: f64,
     );
-    fn dl_metal_canvas_set_scene_json(
+    fn metal_canvas_set_scene_json(
         view: *mut c_void,
         json_utf8: *const c_char,
         cache_root_utf8: *const c_char,
         slug_utf8: *const c_char,
     );
-    fn dl_metal_canvas_set_theme(
+    fn metal_canvas_set_theme(
         view: *mut c_void,
         dark_mode: bool,
         canvas_bg_rgba: u32,
@@ -140,12 +140,12 @@ extern "C" {
         border_rgba: u32,
         accent_rgba: u32,
     );
-    fn dl_metal_canvas_set_active(view: *mut c_void, active: bool);
-    fn dl_metal_canvas_invalidate_key(view: *mut c_void, snapshot_key_utf8: *const c_char);
-    fn dl_metal_canvas_get_perf_stats(view: *mut c_void, out_stats: *mut DLMetalPerfStats);
-    fn dl_metal_canvas_reset_perf_window(view: *mut c_void);
-    fn dl_metal_canvas_set_presents_with_transaction(view: *mut c_void, enabled: bool);
-    fn dl_metal_canvas_destroy(view: *mut c_void);
+    fn metal_canvas_set_active(view: *mut c_void, active: bool);
+    fn metal_canvas_invalidate_key(view: *mut c_void, snapshot_key_utf8: *const c_char);
+    fn metal_canvas_get_perf_stats(view: *mut c_void, out_stats: *mut MetalPerfStats);
+    fn metal_canvas_reset_perf_window(view: *mut c_void);
+    fn metal_canvas_set_presents_with_transaction(view: *mut c_void, enabled: bool);
+    fn metal_canvas_destroy(view: *mut c_void);
 }
 
 #[cfg(target_os = "macos")]
@@ -234,14 +234,14 @@ struct MetalCanvasHost {
 #[cfg(target_os = "macos")]
 impl MetalCanvasHost {
     fn new(ctx: ComponentContext) -> Self {
-        // SAFETY: `dl_metal_canvas_create` returns a +1 retained `DLMetalCanvasView` (released
-        // in `Drop` via `dl_metal_canvas_destroy`). `dl_metal_canvas_create_anchor` returns a +1
+        // SAFETY: `metal_canvas_create` returns a +1 retained `MetalCanvasView` (released
+        // in `Drop` via `metal_canvas_destroy`). `metal_canvas_create_anchor` returns a +1
         // retained hidden 0x0 `NSView` owned by `Retained::from_raw` for NSH's NativeComponent
-        // slot, while `DLMetalCanvasView` attaches directly to the `absolute inset-0` host `<View>`.
-        let raw = unsafe { dl_metal_canvas_create() };
-        let anchor_raw = unsafe { dl_metal_canvas_create_anchor() };
+        // slot, while `MetalCanvasView` attaches directly to the `absolute inset-0` host `<View>`.
+        let raw = unsafe { metal_canvas_create() };
+        let anchor_raw = unsafe { metal_canvas_create_anchor() };
         let view = unsafe { Retained::from_raw(anchor_raw.cast::<NSView>()) }
-            .expect("dl_metal_canvas_create_anchor returned null");
+            .expect("metal_canvas_create_anchor returned null");
         Self {
             ctx,
             raw,
@@ -263,7 +263,7 @@ impl MetalCanvasHost {
         }
         if let Ok(c_id) = CString::new(self.host_test_id.as_str()) {
             // SAFETY: `self.raw` is live until `Drop` and `c_id` is valid UTF-8.
-            unsafe { dl_metal_canvas_attach_host(self.raw, c_id.as_ptr()) };
+            unsafe { metal_canvas_attach_host(self.raw, c_id.as_ptr()) };
         }
     }
 
@@ -275,9 +275,9 @@ impl MetalCanvasHost {
     }
 
     fn push_camera(&self) {
-        // SAFETY: `self.raw` is a live `DLMetalCanvasView` until `Drop`.
+        // SAFETY: `self.raw` is a live `MetalCanvasView` until `Drop`.
         unsafe {
-            dl_metal_canvas_set_camera(
+            metal_canvas_set_camera(
                 self.raw,
                 self.camera.pan_x,
                 self.camera.pan_y,
@@ -289,9 +289,9 @@ impl MetalCanvasHost {
     }
 
     fn push_theme(&self) {
-        // SAFETY: `self.raw` is a live `DLMetalCanvasView` until `Drop`.
+        // SAFETY: `self.raw` is a live `MetalCanvasView` until `Drop`.
         unsafe {
-            dl_metal_canvas_set_theme(
+            metal_canvas_set_theme(
                 self.raw,
                 self.theme.dark_mode,
                 self.theme.canvas_bg,
@@ -314,7 +314,7 @@ impl MetalCanvasHost {
         };
         // SAFETY: All pointers are valid NUL-terminated UTF-8 strings for the duration of the call.
         unsafe {
-            dl_metal_canvas_set_scene_json(
+            metal_canvas_set_scene_json(
                 self.raw,
                 json.as_ptr(),
                 cache_root.as_ptr(),
@@ -407,9 +407,9 @@ impl MetalCanvasHost {
     }
 
     fn emit_perf_stats(&self) {
-        let mut stats = DLMetalPerfStats::default();
+        let mut stats = MetalPerfStats::default();
         // SAFETY: `self.raw` is valid and `stats` is initialized C-layout memory.
-        unsafe { dl_metal_canvas_get_perf_stats(self.raw, &mut stats) };
+        unsafe { metal_canvas_get_perf_stats(self.raw, &mut stats) };
         self.ctx.emit(
             "perfStats",
             serde_json::json!({
@@ -437,8 +437,8 @@ impl MetalCanvasHost {
 impl Drop for MetalCanvasHost {
     fn drop(&mut self) {
         if !self.raw.is_null() {
-            // SAFETY: Transfers and releases the +1 ownership from `dl_metal_canvas_create`.
-            unsafe { dl_metal_canvas_destroy(self.raw) };
+            // SAFETY: Transfers and releases the +1 ownership from `metal_canvas_create`.
+            unsafe { metal_canvas_destroy(self.raw) };
             self.raw = std::ptr::null_mut();
         }
     }
@@ -500,13 +500,13 @@ impl NativeComponent for MetalCanvasHost {
             }
             "active" => {
                 let active = value.and_then(JsonValue::as_bool).unwrap_or(true);
-                // SAFETY: `self.raw` is a live `DLMetalCanvasView`.
-                unsafe { dl_metal_canvas_set_active(self.raw, active) };
+                // SAFETY: `self.raw` is a live `MetalCanvasView`.
+                unsafe { metal_canvas_set_active(self.raw, active) };
             }
             "presentsWithTransaction" => {
                 let enabled = value.and_then(JsonValue::as_bool).unwrap_or(true);
-                // SAFETY: `self.raw` is a live `DLMetalCanvasView`.
-                unsafe { dl_metal_canvas_set_presents_with_transaction(self.raw, enabled) };
+                // SAFETY: `self.raw` is a live `MetalCanvasView`.
+                unsafe { metal_canvas_set_presents_with_transaction(self.raw, enabled) };
             }
             "cacheRoot" => {
                 self.cache_root = value
@@ -565,13 +565,13 @@ impl NativeComponent for MetalCanvasHost {
                     .unwrap_or_default();
                 if let Ok(c_key) = CString::new(key) {
                     // SAFETY: `self.raw` and `c_key` are valid for the call duration.
-                    unsafe { dl_metal_canvas_invalidate_key(self.raw, c_key.as_ptr()) };
+                    unsafe { metal_canvas_invalidate_key(self.raw, c_key.as_ptr()) };
                 }
             }
             "getPerfStats" => self.emit_perf_stats(),
             "resetPerfWindow" => {
-                // SAFETY: `self.raw` is a live `DLMetalCanvasView`.
-                unsafe { dl_metal_canvas_reset_perf_window(self.raw) };
+                // SAFETY: `self.raw` is a live `MetalCanvasView`.
+                unsafe { metal_canvas_reset_perf_window(self.raw) };
             }
             _ => {}
         }

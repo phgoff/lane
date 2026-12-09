@@ -139,7 +139,7 @@ test("effectiveLiveFrameLimit, selectLiveRaceCandidateKeys, and selectLiveFrameI
   expect([...closeUpSelected]).toEqual(["landing-home"]);
 
   // Unclicked giant frames stay on native 2x Retina PNG strips in canvas-world (0 heavy 1440x4473
-  // WKWebViews mounted); high-zoom vector crispness is handled by the viewport-sized DLVectorStage.
+  // WKWebViews mounted); high-zoom vector crispness is handled by the viewport-sized VectorStage.
   const zoomedInCamera = { ...overviewCamera, zoom: 2.0 };
   const zoomedUnselected = selectLiveFrameIds(
     giantFrames,
@@ -319,9 +319,43 @@ test("Escape dismisses Export and preserves the selected frame", async () => {
   await app.press("id:frame-header-ios-home");
   await app.press("id:export-html-toolbar");
   await app.waitFor("id:export-html-dialog");
+  await app.waitFor("id:export-frame-list");
+  expect(app.shows("id:export-frame-ios-home")).toBe(true);
   await app.keyboard.press("Escape");
   expect(app.shows("id:export-html-dialog")).toBe(false);
   expect(app.value("label:Frame title")).toBe("iOS home");
+});
+
+test("Export HTML dialog lists frames, lets users toggle frames, and exports exact checked IDs", async () => {
+  const exported: Array<{ slug: string; frameIds: string[]; start: string; destPath: string | null }> = [];
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    modules: {
+      ...DESKTOP_OPTS.modules,
+      "lane/core": {
+        ...CORE_MODULE_STUBS,
+        "DesignCore.exportHtml": (slug: string, frameIds: string[], start: string, destPath: string | null) => {
+          exported.push({ slug, frameIds, start, destPath });
+          return { path: destPath ?? "/tmp/out.html", warnings: [] };
+        },
+      },
+    },
+  });
+  await app.press("Starter iOS App");
+  await app.press("id:frame-header-ios-home");
+  await app.press("id:export-html-toolbar");
+  await app.waitFor("id:export-frame-list");
+  expect(app.shows("id:export-frame-ios-home")).toBe(true);
+  expect(app.shows("id:export-frame-web-page")).toBe(true);
+  expect(app.value("id:export-html-path-input")).toContain("-ios-home.html");
+
+  // Toggle second frame on -> updates destination to -prototype.html and exports both checked frames.
+  await app.press("id:export-frame-web-page");
+  expect(app.value("id:export-html-path-input")).toContain("-prototype.html");
+  await app.press("id:confirm-export-html");
+  await app.waitUntil(() => exported.length === 1);
+  expect(exported[0]?.frameIds).toEqual(["ios-home", "web-page"]);
+  expect(exported[0]?.start).toBe("ios-home");
 });
 
 test("project storage keeps a failed macOS create in the launcher", async () => {

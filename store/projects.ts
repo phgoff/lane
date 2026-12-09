@@ -1013,7 +1013,7 @@ export function moveFramesByDelta(slug: string, frameIds: string[], dx: number, 
 export type HtmlExport = { ok: true; path: string; warnings: string[] } | { ok: false; error: string };
 export type PngExport = { ok: true; path: string } | { ok: false; error: string };
 
-function exportFramesToHtml(slug: string, frameIds: string[], start: string, destPath?: string): HtmlExport {
+export function exportFramesToHtml(slug: string, frameIds: string[], start: string, destPath?: string): HtmlExport {
   try {
     const output = nativeExportHtml(slug, frameIds, start, destPath);
     const message = output.warnings.length

@@ -554,7 +554,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
     if (untracked(activePrimaryStageId) !== null) activePrimaryStageId.set(null);
     if (destroy) {
       shellPrewarmed = false;
-      nativeVectorStageEval(vectorStageId, "__DL_DESTROY_IDLE__", "");
+      nativeVectorStageEval(vectorStageId, "__DESTROY_IDLE__", "");
     } else {
       nativeVectorStageSync(vectorStageId, origin, []);
     }
@@ -621,7 +621,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
         prewarmTimer = undefined;
         if (!shellPrewarmed && camera.zoom >= 0.40 && !untracked(isGesturing)) {
           shellPrewarmed = true;
-          nativeVectorStageEval(vectorStageId, "__DL_PREWARM__", "");
+          nativeVectorStageEval(vectorStageId, "__PREWARM__", "");
         }
       }, 450);
     }
@@ -663,7 +663,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
       const vp = untracked(camera.viewportSize), o = camera.viewportPageOrigin;
       const center = { x: o.x + vp.width * pivot[0], y: o.y + vp.height * pivot[1] };
       if (isMacOs()) {
-        nativeVectorStageEval(vectorStageId, "__DL_PERF_START__", JSON.stringify({ phase, frames: total, file: `perf-${++perfSeq}-${phase}.json` }));
+        nativeVectorStageEval(vectorStageId, "__PERF_START__", JSON.stringify({ phase, frames: total, file: `perf-${++perfSeq}-${phase}.json` }));
       }
       let i = 0;
       const tick = () => {
@@ -690,8 +690,8 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
     },
     mirrorJs: (frameId: string, script: string) => { if (isMacOs() && camera.zoom >= 0.995 && untracked(stageActive)) nativeVectorStageEval(vectorStageId, frameId, script); },
     isStageCoveringFrame: (frameId: string) => isMacOs() && stageCovering() && activePrimaryStageId() === frameId,
-    unlock120Hz: () => { if (isMacOs()) nativeVectorStageEval(vectorStageId, "__DL_UNLOCK_120HZ__", ""); },
-    focusNativeWebView: (frameId: string) => { if (isMacOs()) nativeVectorStageEval(vectorStageId, "__DL_FOCUS_WEBVIEW__", `frame-webview-${frameId}`); },
+    unlock120Hz: () => { if (isMacOs()) nativeVectorStageEval(vectorStageId, "__UNLOCK_120HZ__", ""); },
+    focusNativeWebView: (frameId: string) => { if (isMacOs()) nativeVectorStageEval(vectorStageId, "__FOCUS_WEBVIEW__", `frame-webview-${frameId}`); },
   };
 }
 

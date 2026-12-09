@@ -1563,45 +1563,49 @@ pub fn capture_url_to_png_bytes(
 
 #[cfg(target_os = "macos")]
 mod native_ffi {
-    use std::ffi::{c_char, c_void, CString};
+    use std::ffi::{c_void, CString};
 
     pub(super) type TiledCapture = (Vec<u8>, Vec<(usize, Vec<u8>)>);
     pub(super) type OverviewCallback<'a> = &'a mut dyn FnMut(&[u8]);
 
-    extern "C" {
-        fn dl_capture_canvas_tiled(
-            id: *const c_char,
-            url: *const c_char,
-            revision: *const c_char,
-            theme: *const c_char,
-            width: i32,
-            height: i32,
-            receive: extern "C" fn(*mut c_void, i32, *const u8, usize),
-            context: *mut c_void,
-        );
-        fn dl_extract_video_frame_jpeg(
-            video_path: *const c_char,
-            time_ms: f64,
-            receive: extern "C" fn(*mut c_void, *const u8, usize),
-            context: *mut c_void,
-        );
-        fn dl_cursor_in_view(test_id: *const c_char, out_x: *mut f64, out_y: *mut f64) -> bool;
-        fn dl_vector_stage_sync(stage_id: *const c_char, origin: *const c_char, json: *const c_char);
-        fn dl_vector_stage_set_camera(
-            stage_id: *const c_char,
-            pan_x: f64,
-            pan_y: f64,
-            zoom: f64,
-            vp_w: f64,
-            vp_h: f64,
-            active: bool,
-        );
-        fn dl_vector_stage_eval(stage_id: *const c_char, frame_id: *const c_char, script: *const c_char);
-        fn dl_vector_stage_destroy(stage_id: *const c_char);
-        fn dl_set_capture_paused(paused: bool);
-        fn dl_prewarm_capture_host();
-        fn dl_metal_canvas_invalidate_active_key(snapshot_key_utf8: *const c_char);
-        fn dl_metal_canvas_notify_active_key(snapshot_key_utf8: *const c_char);
+    mod c_ffi {
+        use std::ffi::{c_char, c_void};
+
+        extern "C" {
+            pub(super) fn capture_canvas_tiled(
+                id: *const c_char,
+                url: *const c_char,
+                revision: *const c_char,
+                theme: *const c_char,
+                width: i32,
+                height: i32,
+                receive: extern "C" fn(*mut c_void, i32, *const u8, usize),
+                context: *mut c_void,
+            );
+            pub(super) fn extract_video_frame_jpeg(
+                video_path: *const c_char,
+                time_ms: f64,
+                receive: extern "C" fn(*mut c_void, *const u8, usize),
+                context: *mut c_void,
+            );
+            pub(super) fn cursor_in_view(test_id: *const c_char, out_x: *mut f64, out_y: *mut f64) -> bool;
+            pub(super) fn vector_stage_sync(stage_id: *const c_char, origin: *const c_char, json: *const c_char);
+            pub(super) fn vector_stage_set_camera(
+                stage_id: *const c_char,
+                pan_x: f64,
+                pan_y: f64,
+                zoom: f64,
+                vp_w: f64,
+                vp_h: f64,
+                active: bool,
+            );
+            pub(super) fn vector_stage_eval(stage_id: *const c_char, frame_id: *const c_char, script: *const c_char);
+            pub(super) fn vector_stage_destroy(stage_id: *const c_char);
+            pub(super) fn set_capture_paused(paused: bool);
+            pub(super) fn prewarm_capture_host();
+            pub(super) fn metal_canvas_invalidate_active_key(snapshot_key_utf8: *const c_char);
+            pub(super) fn metal_canvas_notify_active_key(snapshot_key_utf8: *const c_char);
+        }
     }
 
     fn cstr(s: &str) -> Option<CString> {
@@ -1650,7 +1654,7 @@ mod native_ffi {
             on_overview,
         };
         unsafe {
-            dl_capture_canvas_tiled(
+            c_ffi::capture_canvas_tiled(
                 id.as_ptr(),
                 url.as_ptr(),
                 rev.as_ptr(),
@@ -1673,7 +1677,7 @@ mod native_ffi {
         let mut out = Vec::new();
         let t = if time_ms.is_finite() { time_ms } else { 500.0 };
         unsafe {
-            dl_extract_video_frame_jpeg(path.as_ptr(), t, rx, (&mut out as *mut Vec<u8>).cast());
+            c_ffi::extract_video_frame_jpeg(path.as_ptr(), t, rx, (&mut out as *mut Vec<u8>).cast());
         }
         (!out.is_empty()).then_some(out)
     }
@@ -1681,7 +1685,7 @@ mod native_ffi {
     pub fn cursor_in_view(test_id: &str) -> Option<(f64, f64)> {
         let id = cstr(test_id)?;
         let (mut x, mut y) = (0.0_f64, 0.0_f64);
-        let ok = unsafe { dl_cursor_in_view(id.as_ptr(), &mut x, &mut y) };
+        let ok = unsafe { c_ffi::cursor_in_view(id.as_ptr(), &mut x, &mut y) };
         (ok && x.is_finite() && y.is_finite()).then_some((x, y))
     }
 
@@ -1692,7 +1696,7 @@ mod native_ffi {
             cstr(frames_json),
         ) {
             unsafe {
-                dl_vector_stage_sync(id.as_ptr(), origin.as_ptr(), json.as_ptr());
+                c_ffi::vector_stage_sync(id.as_ptr(), origin.as_ptr(), json.as_ptr());
             }
         }
     }
@@ -1708,7 +1712,7 @@ mod native_ffi {
     ) {
         if let Some(id) = cstr(stage_host_test_id) {
             unsafe {
-                dl_vector_stage_set_camera(id.as_ptr(), pan_x, pan_y, zoom, vp_w, vp_h, active);
+                c_ffi::vector_stage_set_camera(id.as_ptr(), pan_x, pan_y, zoom, vp_w, vp_h, active);
             }
         }
     }
@@ -1720,7 +1724,7 @@ mod native_ffi {
             cstr(script),
         ) {
             unsafe {
-                dl_vector_stage_eval(id.as_ptr(), fid.as_ptr(), script.as_ptr());
+                c_ffi::vector_stage_eval(id.as_ptr(), fid.as_ptr(), script.as_ptr());
             }
         }
     }
@@ -1728,27 +1732,27 @@ mod native_ffi {
     pub fn vector_stage_destroy(stage_host_test_id: &str) {
         if let Some(id) = cstr(stage_host_test_id) {
             unsafe {
-                dl_vector_stage_destroy(id.as_ptr());
+                c_ffi::vector_stage_destroy(id.as_ptr());
             }
         }
     }
 
     pub fn set_capture_paused(paused: bool) {
         unsafe {
-            dl_set_capture_paused(paused);
+            c_ffi::set_capture_paused(paused);
         }
     }
 
     pub fn prewarm_capture_host() {
         unsafe {
-            dl_prewarm_capture_host();
+            c_ffi::prewarm_capture_host();
         }
     }
 
     pub fn invalidate_metal_key(key: &str) {
         if let Some(k) = cstr(key) {
             unsafe {
-                dl_metal_canvas_invalidate_active_key(k.as_ptr());
+                c_ffi::metal_canvas_invalidate_active_key(k.as_ptr());
             }
         }
     }
@@ -1756,7 +1760,7 @@ mod native_ffi {
     pub fn notify_metal_key(key: &str) {
         if let Some(k) = cstr(key) {
             unsafe {
-                dl_metal_canvas_notify_active_key(k.as_ptr());
+                c_ffi::metal_canvas_notify_active_key(k.as_ptr());
             }
         }
     }

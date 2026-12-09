@@ -4,11 +4,11 @@
 #import <objc/runtime.h>
 #import <stdbool.h>
 #import "canvas_metal.h"
-#import "dl_native_common.h"
+#import "native_common.h"
 
-// Native macOS 120Hz Single-WebView Direct Vector Stage (`DLVectorStage` v5):
+// Native macOS 120Hz Single-WebView Direct Vector Stage (`VectorStage` v5):
 // Loads the single primary frame URL directly as a top-level WKWebView document
-// and coordinates seamlessly with `DLMetalCanvasView`'s 2x Retina tile pyramid underneath:
+// and coordinates seamlessly with `MetalCanvasView`'s 2x Retina tile pyramid underneath:
 // - Zoom-out zero-flash protocol: the instant zooming out exposes any unrasterized outer
 //   border (`outside && z < _committedScale * 0.96`), `_webView` hides in full in 1 atomic
 //   CATransaction (`opacity = 0`), exposing the 100%-covered Metal 2x Retina backdrop with
@@ -19,7 +19,7 @@
 // - Zero AppKit full-tree NSView DFS: unlocks 120Hz directly on stage/cached WebViews and
 //   caches underlying WKWebViews weakly by frameId in an NSMapTable.
 
-@interface WKWebView (DLStagePrivate)
+@interface WKWebView (StagePrivate)
 - (void)_doAfterNextPresentationUpdate:(void (^)(void))updateBlock;
 - (void)_setLayoutMode:(NSUInteger)mode;
 - (void)_setFixedLayoutSize:(CGSize)size;
@@ -27,12 +27,12 @@
 - (void)_setPageScale:(CGFloat)scale withOrigin:(CGPoint)origin;
 @end
 
-static const double DLVS_REVEAL_ZOOM = 0.999;
-static const double DLVS_HIDE_ZOOM = 0.995;
-static const double DLVS_MAX_ZOOM = 64.0;
-static const double DLVS_ZOOM_IN_BAND_RATIO = 1.65;
-static const double DLVS_REVEAL_STALE_RATIO = 1.35;
-static const NSUInteger DLVS_LAYOUT_MODE_FIXED = 1;
+static const double VS_REVEAL_ZOOM = 0.999;
+static const double VS_HIDE_ZOOM = 0.995;
+static const double VS_MAX_ZOOM = 64.0;
+static const double VS_ZOOM_IN_BAND_RATIO = 1.65;
+static const double VS_REVEAL_STALE_RATIO = 1.35;
+static const NSUInteger VS_LAYOUT_MODE_FIXED = 1;
 
 typedef struct {
     BOOL visible;
@@ -42,7 +42,7 @@ typedef struct {
     double vx0, vy0, vx1, vy1, vw, vh;
     double clampX, clampY;
     double cs, k, bx, by, bw, bh;
-} DLStageLayerMetrics;
+} StageLayerMetrics;
 
 static inline void dlvsNoAnim(void (^block)(void)) {
     [CATransaction begin];
@@ -99,9 +99,9 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     return [@"frame-webview-" stringByAppendingString:frameId];
 }
 
-@interface DLVectorStageWebView : WKWebView
+@interface VectorStageWebView : WKWebView
 @end
-@implementation DLVectorStageWebView
+@implementation VectorStageWebView
 - (instancetype)initWithFrame:(NSRect)frame configuration:(WKWebViewConfiguration *)configuration {
     if ((self = [super initWithFrame:frame configuration:configuration])) {
         [super unregisterDraggedTypes];
@@ -119,7 +119,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
 @end
 
-@interface DLStageFrameSpec : NSObject {
+@interface StageFrameSpec : NSObject {
 @public
     NSString *frameId, *url, *theme, *selKey;
     NSArray<NSString *> *selectedSelectors;
@@ -127,21 +127,21 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     double radius;
 }
 @end
-@implementation DLStageFrameSpec
+@implementation StageFrameSpec
 @end
 
-@interface DLVectorStageController : NSObject <WKNavigationDelegate>
+@interface VectorStageController : NSObject <WKNavigationDelegate>
 @property (nonatomic, weak, readonly) NSView *hostView;
 @end
 
-@implementation DLVectorStageController {
+@implementation VectorStageController {
     __weak NSView *_hostView;
-    DLVectorStageWebView *_webView;
+    VectorStageWebView *_webView;
     __weak CALayer *_contentLayer;
     __weak WKWebView *_hiddenUnderlyingWebView;
     NSMapTable<NSString *, WKWebView *> *_underlyingCache;
     NSString *_missingUnderlyingId;
-    DLStageFrameSpec *_frame;
+    StageFrameSpec *_frame;
     NSString *_loadedUrl;
     CGSize _lastHostSize, _appliedLayoutSize, _appliedViewportUnits;
     double _panX, _panY, _zoom, _prevZoom, _vpW, _vpH;
@@ -183,18 +183,18 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     _hiddenUnderlyingWebView = nil;
     if (uw && uw.hidden) {
         dlvsNoAnim(^{ uw.hidden = NO; });
-        dlUnregisterDraggedTypesRecursive(uw);
+        unregisterDraggedTypesRecursive(uw);
     }
 }
 
 - (void)unlockKnownWebViews {
     dlvsUnlockWebView120Hz(_webView);
     dlvsUnlockWebView120Hz(_hiddenUnderlyingWebView);
-    dlUnregisterDraggedTypesRecursive(_webView);
-    dlUnregisterDraggedTypesRecursive(_hiddenUnderlyingWebView);
+    unregisterDraggedTypesRecursive(_webView);
+    unregisterDraggedTypesRecursive(_hiddenUnderlyingWebView);
     for (WKWebView *wv in _underlyingCache.objectEnumerator) {
         dlvsUnlockWebView120Hz(wv);
-        dlUnregisterDraggedTypesRecursive(wv);
+        unregisterDraggedTypesRecursive(wv);
     }
 }
 
@@ -210,12 +210,12 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     }
     if (!uw) {
         if ([_missingUnderlyingId isEqualToString:targetId]) return;
-        NSView *host = dlFindViewInAppWindows(targetId, NO);
-        uw = dlFindFirstWebView(host);
+        NSView *host = findViewInAppWindows(targetId, NO);
+        uw = findFirstWebView(host);
         if (uw && uw != _webView) {
             [_underlyingCache setObject:uw forKey:targetId];
             dlvsUnlockWebView120Hz(uw);
-            dlUnregisterDraggedTypesRecursive(uw);
+            unregisterDraggedTypesRecursive(uw);
             _missingUnderlyingId = nil;
         } else {
             _missingUnderlyingId = [targetId copy];
@@ -235,7 +235,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 - (void)ensureAttachedToHost:(NSView *)host {
     if (!host) return;
     if (host.window) {
-        dl_maybe_move_window_to_secondary_display((__bridge void *)host.window);
+        maybe_move_window_to_secondary_display((__bridge void *)host.window);
     }
     if (_hostView == host && (!_webView || _webView.superview == host)) return;
     _hostView = host;
@@ -261,9 +261,9 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 
     NSRect b = _hostView.bounds;
     NSRect initFrame = (b.size.width >= 1.0 && b.size.height >= 1.0) ? b : NSMakeRect(0, 0, 1.0, 1.0);
-    DLVectorStageWebView *web = [[DLVectorStageWebView alloc] initWithFrame:initFrame configuration:cfg];
+    VectorStageWebView *web = [[VectorStageWebView alloc] initWithFrame:initFrame configuration:cfg];
     dlvsUnlockWebView120Hz(web);
-    dlUnregisterDraggedTypesRecursive(web);
+    unregisterDraggedTypesRecursive(web);
     web.autoresizingMask = 0;
     web.allowsMagnification = YES;
     web.hidden = YES;
@@ -290,7 +290,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     _appliedViewportUnits = CGSizeZero;
 }
 
-- (void)installViewportSizeShimForSpec:(DLStageFrameSpec *)spec {
+- (void)installViewportSizeShimForSpec:(StageFrameSpec *)spec {
     if (!_webView || !spec) return;
     WKUserContentController *ucc = _webView.configuration.userContentController;
     [ucc removeAllUserScripts];
@@ -418,7 +418,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     if (!force && sameLayout) return;
     if ([_webView respondsToSelector:@selector(_setLayoutMode:)]) {
         if (force && _layoutApplied) [_webView _setLayoutMode:0];
-        [_webView _setLayoutMode:DLVS_LAYOUT_MODE_FIXED];
+        [_webView _setLayoutMode:VS_LAYOUT_MODE_FIXED];
     }
     if ([_webView respondsToSelector:@selector(_setFixedLayoutSize:)]) {
         [_webView _setFixedLayoutSize:layoutSz];
@@ -457,7 +457,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 
 // Zero-flash zoom-out handoff: immediately hides `_webView` in full so the crisp Metal 2x
 // Retina backdrop takes over seamlessly with zero shrinking center island or blurry edges,
-// and schedules a clean settled reveal if zoom stops >= DLVS_REVEAL_ZOOM.
+// and schedules a clean settled reveal if zoom stops >= VS_REVEAL_ZOOM.
 - (void)hideForZoomOut {
     [self cancelSettleTimer];
     [self restoreUnderlyingWebView];
@@ -477,7 +477,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
         });
     }
     [self syncPauseState];
-    if (_zoom >= DLVS_REVEAL_ZOOM) {
+    if (_zoom >= VS_REVEAL_ZOOM) {
         [self scheduleSettleCommit];
     } else {
         _suppressedByZoomOut = NO;
@@ -495,7 +495,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     [_webView evaluateJavaScript:js completionHandler:nil];
 }
 
-- (NSString *)metaJsForSpec:(DLStageFrameSpec *)spec includePause:(BOOL)includePause paused:(BOOL)paused {
+- (NSString *)metaJsForSpec:(StageFrameSpec *)spec includePause:(BOOL)includePause paused:(BOOL)paused {
     NSDictionary *payload = @{
         @"theme": spec->theme ?: @"",
         @"sels": spec->selectedSelectors ?: @[],
@@ -547,10 +547,10 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 
 // Pure geometry computation (no CALayer mutations) so we can check `outside` / zoom-out
 // BEFORE mutating any visible layer properties.
-- (DLStageLayerMetrics)computeMetricsWithVpW:(double)vpW vpH:(double)vpH {
-    DLStageLayerMetrics m = {0};
+- (StageLayerMetrics)computeMetricsWithVpW:(double)vpW vpH:(double)vpH {
+    StageLayerMetrics m = {0};
     if (!_webView || !_frame) return m;
-    m.z = fmin(DLVS_MAX_ZOOM, fmax(1.0, _zoom));
+    m.z = fmin(VS_MAX_ZOOM, fmax(1.0, _zoom));
     m.sx = _panX + _frame->rect.origin.x * m.z;
     m.sy = _panY + _frame->rect.origin.y * m.z;
     m.sw = _frame->rect.size.width * m.z;
@@ -580,7 +580,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     return m;
 }
 
-- (void)applyContentLayerMetrics:(DLStageLayerMetrics)m vpW:(double)vpW vpH:(double)vpH {
+- (void)applyContentLayerMetrics:(StageLayerMetrics)m vpW:(double)vpW vpH:(double)vpH {
     if (!_webView || !_frame || !m.visible) return;
     CALayer *cl = [self resolvedContentLayer];
     if (!cl) return;
@@ -629,15 +629,15 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 
 - (void)scheduleSettleCommit {
     [self cancelSettleTimer];
-    __weak DLVectorStageController *weakSelf = self;
+    __weak VectorStageController *weakSelf = self;
     _settleTimer = [NSTimer scheduledTimerWithTimeInterval:0.055 repeats:NO block:^(__unused NSTimer *t) {
-        DLVectorStageController *c = weakSelf;
+        VectorStageController *c = weakSelf;
         if (!c) return;
         c->_settleTimer = nil;
         if (!c->_active || !c->_frameReady || !c->_frame || !c->_webView) return;
         if (c->_suppressedByZoomOut) {
             c->_suppressedByZoomOut = NO;
-            if (c->_zoom >= DLVS_REVEAL_ZOOM) {
+            if (c->_zoom >= VS_REVEAL_ZOOM) {
                 [c applyCamera];
             }
             return;
@@ -645,7 +645,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
         if (!c->_revealed) return;
         if (c->_reanchoring) { [c scheduleSettleCommit]; return; }
         double vpW = c.activeVpW, vpH = c.activeVpH;
-        DLStageLayerMetrics m = [c computeMetricsWithVpW:vpW vpH:vpH];
+        StageLayerMetrics m = [c computeMetricsWithVpW:vpW vpH:vpH];
         if (!m.visible) { [c hideImmediate]; return; }
         if (m.outside && m.z < c->_committedScale * 0.96) {
             [c hideForZoomOut];
@@ -661,24 +661,24 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     if (!_webView || !_frameReady || _reanchoring) return;
     [self cancelSettleTimer];
     _reanchoring = YES;
-    _lastScaleCommitSec = dlNowSec();
+    _lastScaleCommitSec = nowSec();
     uint64_t rGen = ++_reanchorGen;
     [self applyPageScale:targetScale origin:targetOrigin];
 
-    __weak DLVectorStageController *weakSelf = self;
+    __weak VectorStageController *weakSelf = self;
     dlvsAfterPresentation(_webView, ^{
-        DLVectorStageController *c = weakSelf;
+        VectorStageController *c = weakSelf;
         if (!c || !c->_webView || c->_reanchorGen != rGen || !c->_frameReady) return;
         c->_reanchoring = NO;
         c->_committedScale = targetScale;
         c->_committedOrigin = targetOrigin;
-        gDlvsSwapCompletes++;
-        if (!c->_revealed || !c->_active || !c->_frame || c->_zoom <= DLVS_HIDE_ZOOM) {
+        gVsSwapCompletes++;
+        if (!c->_revealed || !c->_active || !c->_frame || c->_zoom <= VS_HIDE_ZOOM) {
             [c hideImmediate];
             return;
         }
         double vpW = c.activeVpW, vpH = c.activeVpH;
-        DLStageLayerMetrics m = [c computeMetricsWithVpW:vpW vpH:vpH];
+        StageLayerMetrics m = [c computeMetricsWithVpW:vpW vpH:vpH];
         if (!m.visible) {
             [c hideImmediate];
             return;
@@ -689,7 +689,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
         }
         [c applyContentLayerMetrics:m vpW:vpW vpH:vpH];
         double ratio = m.z / fmax(1.0, c->_committedScale);
-        if (ratio >= DLVS_ZOOM_IN_BAND_RATIO) {
+        if (ratio >= VS_ZOOM_IN_BAND_RATIO) {
             [c commitScale:m.z origin:CGPointMake((CGFloat)m.clampX, (CGFloat)m.clampY)];
         } else if (fabs(m.z - c->_committedScale) >= 0.002 || m.outside) {
             [c scheduleSettleCommit];
@@ -706,7 +706,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     double vpW = self.activeVpW, vpH = self.activeVpH;
     if (vpW < 16.0 || vpH < 16.0) return;
 
-    BOOL shouldShow = (_revealed || _revealing) ? (_zoom > DLVS_HIDE_ZOOM) : (_zoom >= DLVS_REVEAL_ZOOM);
+    BOOL shouldShow = (_revealed || _revealing) ? (_zoom > VS_HIDE_ZOOM) : (_zoom >= VS_REVEAL_ZOOM);
     if (!shouldShow) {
         if (_revealed || _revealing || _suppressedByZoomOut) [self hideImmediate];
         return;
@@ -724,7 +724,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     }
 
     if (_revealed) {
-        DLStageLayerMetrics m = [self computeMetricsWithVpW:vpW vpH:vpH];
+        StageLayerMetrics m = [self computeMetricsWithVpW:vpW vpH:vpH];
         if (!m.visible) {
             [self hideImmediate];
             return;
@@ -751,15 +751,15 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
             if (fabs(nextOrigin.x - _committedOrigin.x) >= 0.25 || fabs(nextOrigin.y - _committedOrigin.y) >= 0.25) {
                 _committedOrigin = nextOrigin;
                 [self applyPageScale:_committedScale origin:_committedOrigin];
-                DLStageLayerMetrics updated = [self computeMetricsWithVpW:vpW vpH:vpH];
+                StageLayerMetrics updated = [self computeMetricsWithVpW:vpW vpH:vpH];
                 if (updated.visible) [self applyContentLayerMetrics:updated vpW:vpW vpH:vpH];
             }
         } else {
-            double now = dlNowSec();
+            double now = nowSec();
             BOOL discreteJump = (now - _lastZoomChangeSec) > 0.090;
             _lastZoomChangeSec = now;
             double ratio = m.z / fmax(1.0, _committedScale);
-            BOOL zoomInBand = (ratio >= DLVS_ZOOM_IN_BAND_RATIO);
+            BOOL zoomInBand = (ratio >= VS_ZOOM_IN_BAND_RATIO);
             if (zoomInBand || (discreteJump && m.z >= _committedScale * 0.96)) {
                 [self commitScale:m.z origin:CGPointMake((CGFloat)m.clampX, (CGFloat)m.clampY)];
             } else {
@@ -774,7 +774,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 
     // Ready-gated initial reveal: commit exact target scale+origin and keep opacity 0.001
     // until WebKit presents the exact crisp frame (0 blank flash, 0 stale-scale pop).
-    double z = fmin(DLVS_MAX_ZOOM, fmax(1.0, _zoom));
+    double z = fmin(VS_MAX_ZOOM, fmax(1.0, _zoom));
     double sx = _panX + _frame->rect.origin.x * z;
     double sy = _panY + _frame->rect.origin.y * z;
     double sw = _frame->rect.size.width * z;
@@ -787,10 +787,10 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     double clampY = fmin(fmax(0.0, -sy), fmax(0.0, sh - vpH));
     _committedScale = z;
     _committedOrigin = CGPointMake((CGFloat)clampX, (CGFloat)clampY);
-    _lastScaleCommitSec = dlNowSec();
+    _lastScaleCommitSec = nowSec();
     _lastZoomChangeSec = _lastScaleCommitSec;
     [self applyPageScale:_committedScale origin:_committedOrigin];
-    DLStageLayerMetrics initM = [self computeMetricsWithVpW:vpW vpH:vpH];
+    StageLayerMetrics initM = [self computeMetricsWithVpW:vpW vpH:vpH];
     if (initM.visible) [self applyContentLayerMetrics:initM vpW:vpW vpH:vpH];
 
     _revealing = YES;
@@ -803,17 +803,17 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
         self->_webView.layer.opacity = 0.001f;
     });
 
-    __weak DLVectorStageController *weakSelf = self;
+    __weak VectorStageController *weakSelf = self;
     dlvsAfterPresentation(_webView, ^{
-        DLVectorStageController *c = weakSelf;
+        VectorStageController *c = weakSelf;
         if (!c || !c->_webView || c->_revealGen != rGen || !c->_frameReady) return;
         c->_revealing = NO;
-        if (!c->_active || c->_zoom <= DLVS_HIDE_ZOOM || !c->_frame) {
+        if (!c->_active || c->_zoom <= VS_HIDE_ZOOM || !c->_frame) {
             [c hideImmediate];
             return;
         }
         double liveVpW = c.activeVpW, liveVpH = c.activeVpH;
-        DLStageLayerMetrics lm = [c computeMetricsWithVpW:liveVpW vpH:liveVpH];
+        StageLayerMetrics lm = [c computeMetricsWithVpW:liveVpW vpH:liveVpH];
         if (!lm.visible) {
             [c hideImmediate];
             return;
@@ -825,14 +825,14 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
         // If zoom moved significantly (>= 1.35x or <= 1/1.35x) while reveal was in flight,
         // re-commit immediately at the live zoom instead of revealing at a stale scale.
         double revealRatio = lm.z / fmax(1.0, c->_committedScale);
-        if (revealRatio >= DLVS_REVEAL_STALE_RATIO || revealRatio <= (1.0 / DLVS_REVEAL_STALE_RATIO)) {
+        if (revealRatio >= VS_REVEAL_STALE_RATIO || revealRatio <= (1.0 / VS_REVEAL_STALE_RATIO)) {
             [c applyCamera];
             return;
         }
 
         [c applyContentLayerMetrics:lm vpW:liveVpW vpH:liveVpH];
         c->_revealed = YES;
-        gDlvsSwapCompletes++;
+        gVsSwapCompletes++;
         dlvsNoAnim(^{
             if (c->_viewHidden) {
                 c->_viewHidden = NO;
@@ -863,12 +863,12 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     _appliedPaused = NO;
     NSString *setupJs = [self metaJsForSpec:_frame includePause:NO paused:NO];
     NSString *readyJs = [NSString stringWithFormat:
-        @"%@ " DL_JS_WAIT_RENDER_READY " return await __dlWaitReady(document, 240);", setupJs];
+        @"%@ " JS_WAIT_RENDER_READY " return await __waitRenderReady(document, 240);", setupJs];
 
-    __weak DLVectorStageController *weakSelf = self;
+    __weak VectorStageController *weakSelf = self;
     [webView callAsyncJavaScript:readyJs arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld
                completionHandler:^(__unused id value, __unused NSError *err) {
-        DLVectorStageController *c = weakSelf;
+        VectorStageController *c = weakSelf;
         if (!c || c->_loadGen != gen || !c->_webView || !c->_frame) return;
         [c applyFixedLayoutForCurrentFrameForce:NO];
         c->_frameReady = YES;
@@ -894,7 +894,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 - (void)syncFramesJson:(NSString *)framesJson {
     NSData *data = [framesJson dataUsingEncoding:NSUTF8StringEncoding];
     id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-    DLStageFrameSpec *next = nil;
+    StageFrameSpec *next = nil;
     if ([parsed isKindOfClass:NSArray.class] && ((NSArray *)parsed).count > 0) {
         id item = ((NSArray *)parsed).firstObject;
         if ([item isKindOfClass:NSDictionary.class]) {
@@ -902,7 +902,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
             NSString *fid = [d[@"id"] isKindOfClass:NSString.class] ? d[@"id"] : nil;
             NSString *url = [d[@"url"] isKindOfClass:NSString.class] ? d[@"url"] : nil;
             if (fid.length > 0 && url.length > 0) {
-                next = [DLStageFrameSpec new];
+                next = [StageFrameSpec new];
                 next->frameId = [fid copy];
                 next->url = [url copy];
                 next->theme = [d[@"theme"] isKindOfClass:NSString.class] ? [d[@"theme"] copy] : @"";
@@ -928,7 +928,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
         return;
     }
 
-    DLStageFrameSpec *prev = _frame;
+    StageFrameSpec *prev = _frame;
     BOOL urlChanged = (!_loadedUrl || ![_loadedUrl isEqualToString:next->url]);
     BOOL sizeChanged = (!prev || fabs(prev->rect.size.width - next->rect.size.width) >= 0.5 ||
                         fabs(prev->rect.size.height - next->rect.size.height) >= 0.5);
@@ -962,7 +962,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 }
 
 - (void)updateCameraPanX:(double)panX panY:(double)panY zoom:(double)zoom vpW:(double)vpW vpH:(double)vpH active:(BOOL)active {
-    double clampedZ = fmin(DLVS_MAX_ZOOM, zoom);
+    double clampedZ = fmin(VS_MAX_ZOOM, zoom);
     _prevZoom = _hasCamera ? _zoom : clampedZ;
     _panX = panX;
     _panY = panY;
@@ -971,8 +971,8 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     _vpH = vpH;
     _active = active;
     _hasCamera = YES;
-    gDlvsCamCalls++;
-    gDlvsLastZoom = _zoom;
+    gVsCamCalls++;
+    gVsLastZoom = _zoom;
     [self applyCamera];
 }
 
@@ -996,109 +996,109 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 
 @end
 
-static NSMutableDictionary<NSString *, DLVectorStageController *> *gDlvsControllers = nil;
+static NSMutableDictionary<NSString *, VectorStageController *> *gVsControllers = nil;
 static inline void dlvsRunOnMain(void (^block)(void)) {
     if (NSThread.isMainThread) block(); else dispatch_async(dispatch_get_main_queue(), block);
 }
 
-void dl_vector_stage_sync(const char *stageHostTestID, const char *originUrl, const char *framesJson) {
+void vector_stage_sync(const char *stageHostTestID, const char *originUrl, const char *framesJson) {
     (void)originUrl;
     if (!stageHostTestID || !framesJson) return;
     NSString *stageId = @(stageHostTestID), *json = @(framesJson);
     dlvsRunOnMain(^{
-        if (!gDlvsControllers) gDlvsControllers = [NSMutableDictionary dictionary];
-        DLVectorStageController *ctrl = gDlvsControllers[stageId];
+        if (!gVsControllers) gVsControllers = [NSMutableDictionary dictionary];
+        VectorStageController *ctrl = gVsControllers[stageId];
         NSView *host = ctrl.hostView;
         if (!host || !host.window || ![host.accessibilityIdentifier isEqualToString:stageId]) {
-            host = dlFindViewInAppWindows(stageId, NO);
+            host = findViewInAppWindows(stageId, NO);
         }
         if (!host) return;
         if (!ctrl) {
-            ctrl = [[DLVectorStageController alloc] initWithHostView:host];
-            gDlvsControllers[stageId] = ctrl;
+            ctrl = [[VectorStageController alloc] initWithHostView:host];
+            gVsControllers[stageId] = ctrl;
         }
         [ctrl ensureAttachedToHost:host];
         [ctrl syncFramesJson:json];
     });
 }
 
-void dl_vector_stage_set_camera(const char *stageHostTestID, double panX, double panY, double zoom, double vpW, double vpH, bool active) {
+void vector_stage_set_camera(const char *stageHostTestID, double panX, double panY, double zoom, double vpW, double vpH, bool active) {
     if (!stageHostTestID) return;
     NSString *stageId = @(stageHostTestID);
     dlvsRunOnMain(^{
-        [gDlvsControllers[stageId] updateCameraPanX:panX panY:panY zoom:zoom vpW:vpW vpH:vpH active:(active ? YES : NO)];
+        [gVsControllers[stageId] updateCameraPanX:panX panY:panY zoom:zoom vpW:vpW vpH:vpH active:(active ? YES : NO)];
     });
 }
 
-void dl_vector_stage_eval(const char *stageHostTestID, const char *frameId, const char *script) {
+void vector_stage_eval(const char *stageHostTestID, const char *frameId, const char *script) {
     if (!stageHostTestID || !script) return;
-    if (frameId && strcmp(frameId, "__DL_PREWARM__") == 0) {
+    if (frameId && strcmp(frameId, "__PREWARM__") == 0) {
         NSString *stageId = @(stageHostTestID);
         dlvsRunOnMain(^{
-            if (!gDlvsControllers) gDlvsControllers = [NSMutableDictionary dictionary];
-            DLVectorStageController *ctrl = gDlvsControllers[stageId];
+            if (!gVsControllers) gVsControllers = [NSMutableDictionary dictionary];
+            VectorStageController *ctrl = gVsControllers[stageId];
             NSView *host = ctrl.hostView;
             if (!host || !host.window || ![host.accessibilityIdentifier isEqualToString:stageId]) {
-                host = dlFindViewInAppWindows(stageId, NO);
+                host = findViewInAppWindows(stageId, NO);
             }
             if (!host) return;
             if (!ctrl) {
-                ctrl = [[DLVectorStageController alloc] initWithHostView:host];
-                gDlvsControllers[stageId] = ctrl;
+                ctrl = [[VectorStageController alloc] initWithHostView:host];
+                gVsControllers[stageId] = ctrl;
             }
             [ctrl ensureAttachedToHost:host];
             [ctrl ensureWebView];
         });
         return;
     }
-    if (frameId && strcmp(frameId, "__DL_DESTROY_IDLE__") == 0) {
+    if (frameId && strcmp(frameId, "__DESTROY_IDLE__") == 0) {
         NSString *stageId = @(stageHostTestID);
         dlvsRunOnMain(^{
-            DLVectorStageController *ctrl = gDlvsControllers[stageId];
+            VectorStageController *ctrl = gVsControllers[stageId];
             if (ctrl) {
                 [ctrl destroyWebView];
             }
         });
         return;
     }
-    if (frameId && strcmp(frameId, "__DL_UNLOCK_120HZ__") == 0) {
+    if (frameId && strcmp(frameId, "__UNLOCK_120HZ__") == 0) {
         NSString *stageId = @(stageHostTestID);
         dlvsRunOnMain(^{
-            [gDlvsControllers[stageId] unlockKnownWebViews];
+            [gVsControllers[stageId] unlockKnownWebViews];
         });
         return;
     }
-    if (frameId && strcmp(frameId, "__DL_FOCUS_WEBVIEW__") == 0) {
+    if (frameId && strcmp(frameId, "__FOCUS_WEBVIEW__") == 0) {
         NSString *targetId = @(script);
         dlvsRunOnMain(^{
-            NSView *host = dlFindViewInAppWindows(targetId, NO);
-            WKWebView *wk = dlFindFirstWebView(host);
+            NSView *host = findViewInAppWindows(targetId, NO);
+            WKWebView *wk = findFirstWebView(host);
             if (wk && wk.hidden) dlvsNoAnim(^{ wk.hidden = NO; });
             if (wk && wk.window) [wk.window makeFirstResponder:wk];
             else if (host && host.window) [host.window makeFirstResponder:host];
         });
         return;
     }
-    if (frameId && strcmp(frameId, "__DL_PERF_START__") == 0) {
+    if (frameId && strcmp(frameId, "__PERF_START__") == 0) {
         const char *reportDir = getenv("LANE_PERF_REPORT_DIR");
         if (reportDir && reportDir[0]) {
             NSString *cmd = @(script);
-            dlvsRunOnMain(^{ dlPerfStartFromJson(cmd); });
+            dlvsRunOnMain(^{ perfStartFromJson(cmd); });
         }
         return;
     }
     NSString *stageId = @(stageHostTestID), *fid = frameId ? @(frameId) : @"", *js = @(script);
-    dlvsRunOnMain(^{ [gDlvsControllers[stageId] evalInFrame:fid script:js]; });
+    dlvsRunOnMain(^{ [gVsControllers[stageId] evalInFrame:fid script:js]; });
 }
 
-void dl_vector_stage_destroy(const char *stageHostTestID) {
+void vector_stage_destroy(const char *stageHostTestID) {
     if (!stageHostTestID) return;
     NSString *stageId = @(stageHostTestID);
     dlvsRunOnMain(^{
-        DLVectorStageController *ctrl = gDlvsControllers[stageId];
+        VectorStageController *ctrl = gVsControllers[stageId];
         if (ctrl) {
             [ctrl teardown];
-            [gDlvsControllers removeObjectForKey:stageId];
+            [gVsControllers removeObjectForKey:stageId];
         }
     });
 }

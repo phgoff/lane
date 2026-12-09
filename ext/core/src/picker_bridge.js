@@ -1112,7 +1112,7 @@
     const next = Boolean(paused);
     if (next === canvasPaused) return;
     canvasPaused = next;
-    safe(() => { if (typeof window.__dlPauseTimers === "function") window.__dlPauseTimers(next); });
+    safe(() => { if (typeof window.__lanePauseTimers === "function") window.__lanePauseTimers(next); });
     if (next) pauseRunningAnimations();
     else { for (const anim of pausedWebAnims) safe(() => anim.play()); pausedWebAnims.clear(); }
   };

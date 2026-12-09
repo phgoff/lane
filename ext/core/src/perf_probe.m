@@ -3,15 +3,15 @@
 #import <stdlib.h>
 #import <string.h>
 #import "canvas_metal.h"
-#import "dl_native_common.h"
+#import "native_common.h"
 
-int64_t gDlvsCamCalls = 0;
-int64_t gDlvsSwapCompletes = 0;
-double gDlvsLastZoom = 0.0;
+int64_t gVsCamCalls = 0;
+int64_t gVsSwapCompletes = 0;
+double gVsLastZoom = 0.0;
 
 // Env-gated helper (`LANE_TEST_DISPLAY=secondary`, zero overhead when unset):
 // centers an NSWindow on NSScreen.screens[1] without activating or stealing focus from the main display.
-void dl_maybe_move_window_to_secondary_display(void *ns_window) {
+void maybe_move_window_to_secondary_display(void *ns_window) {
     static int sWantSecondary = -1;
     if (sWantSecondary < 0) {
         const char *env = getenv("LANE_TEST_DISPLAY");
@@ -21,7 +21,7 @@ void dl_maybe_move_window_to_secondary_display(void *ns_window) {
 
     NSWindow *win = (__bridge NSWindow *)ns_window;
     void (^moveBlock)(void) = ^{
-        Class offscreenCls = NSClassFromString(@"DLOffscreenWindow");
+        Class offscreenCls = NSClassFromString(@"OffscreenWindow");
         if ((offscreenCls && [win isKindOfClass:offscreenCls]) || win.alphaValue <= 0.01) return;
         NSArray<NSScreen *> *screens = NSScreen.screens;
         if (screens.count < 2) return;
@@ -43,11 +43,11 @@ void dl_maybe_move_window_to_secondary_display(void *ns_window) {
 
 // Env-gated passive macOS CADisplayLink + Metal MTLDrawable presentation perf observer
 // (0 overhead unless LANE_PERF_REPORT_DIR is set).
-@interface DLCanvasPerfProbe : NSObject
+@interface CanvasPerfProbe : NSObject
 @property (nonatomic, strong) id displayLink;
 @end
 
-@implementation DLCanvasPerfProbe {
+@implementation CanvasPerfProbe {
     __weak NSView *_viewport, *_worldView;
     NSString *_phaseName, *_outPath;
     int _totalFrames, _curFrame, _movedFrames, _freezeOver33;
@@ -62,34 +62,34 @@ void dl_maybe_move_window_to_secondary_display(void *ns_window) {
     if (!env || strcmp(env, "secondary") != 0) return;
     NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserverForName:NSWindowDidBecomeKeyNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-        dl_maybe_move_window_to_secondary_display((__bridge void *)note.object);
+        maybe_move_window_to_secondary_display((__bridge void *)note.object);
     }];
     [nc addObserverForName:NSWindowDidUpdateNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-        dl_maybe_move_window_to_secondary_display((__bridge void *)note.object);
+        maybe_move_window_to_secondary_display((__bridge void *)note.object);
     }];
 }
 
 - (void)startWithPhase:(NSString *)phase frames:(int)frames outPath:(NSString *)outPath {
-    NSView *vp = dlFindViewInAppWindows(@"canvas-viewport", NO);
+    NSView *vp = findViewInAppWindows(@"canvas-viewport", NO);
     if (!vp || !vp.window) {
         [@"{\"error\":\"no-viewport\"}" writeToFile:outPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         return;
     }
-    dl_maybe_move_window_to_secondary_display((__bridge void *)vp.window);
+    maybe_move_window_to_secondary_display((__bridge void *)vp.window);
     _viewport = vp;
-    _worldView = dlFindViewInAppWindows(@"canvas-world", NO);
+    _worldView = findViewInAppWindows(@"canvas-world", NO);
     _phaseName = [phase copy];
     _outPath = [outPath copy];
     _totalFrames = frames > 10 ? frames : 120;
     _dts = [NSMutableArray arrayWithCapacity:(NSUInteger)_totalFrames];
     _slowFrames = [NSMutableArray array];
     _freezeEvents = [NSMutableArray array];
-    _camStart = gDlvsCamCalls;
-    _swapStart = gDlvsSwapCompletes;
+    _camStart = gVsCamCalls;
+    _swapStart = gVsSwapCompletes;
 
-    void *metalView = dl_metal_canvas_active_view();
+    void *metalView = metal_canvas_active_view();
     if (metalView) {
-        dl_metal_canvas_reset_perf_window(metalView);
+        metal_canvas_reset_perf_window(metalView);
     }
 
     if (@available(macOS 14.0, *)) {
@@ -101,7 +101,7 @@ void dl_maybe_move_window_to_secondary_display(void *ns_window) {
 }
 
 - (void)onTick:(id)link {
-    double now = dlNowSec();
+    double now = nowSec();
     CATransform3D wt = _worldView.layer ? _worldView.layer.transform : CATransform3DIdentity;
     double m11 = wt.m11, m41 = wt.m41, m42 = wt.m42;
     if (_curFrame == 0) {
@@ -111,7 +111,7 @@ void dl_maybe_move_window_to_secondary_display(void *ns_window) {
         double dtMs = (now - _lastTickSec) * 1000.0;
         [_dts addObject:@(dtMs)];
         if (dtMs > 20.0 && _slowFrames.count < 32) {
-            [_slowFrames addObject:@[@(_curFrame), @(round(dtMs * 10.0) / 10.0), @(gDlvsSwapCompletes - _swapStart), @(round(m11 * 100.0))]];
+            [_slowFrames addObject:@[@(_curFrame), @(round(dtMs * 10.0) / 10.0), @(gVsSwapCompletes - _swapStart), @(round(m11 * 100.0))]];
         }
         if (fabs(m11 - _lastM11) > 1e-6 || fabs(m41 - _lastM41) > 1e-3 || fabs(m42 - _lastM42) > 1e-3) {
             double gapMs = (now - _lastMoveSec) * 1000.0;
@@ -148,10 +148,10 @@ void dl_maybe_move_window_to_secondary_display(void *ns_window) {
         if (v.doubleValue > 33.33) over33++;
     }
 
-    DLMetalPerfStats ms = {0};
-    void *metalView = dl_metal_canvas_active_view();
+    MetalPerfStats ms = {0};
+    void *metalView = metal_canvas_active_view();
     if (metalView) {
-        dl_metal_canvas_get_perf_stats(metalView, &ms);
+        metal_canvas_get_perf_stats(metalView, &ms);
     }
 
     NSMutableDictionary *report = [NSMutableDictionary dictionaryWithDictionary:@{
@@ -168,9 +168,9 @@ void dl_maybe_move_window_to_secondary_display(void *ns_window) {
         @"transformFreezeOver33": @(_freezeOver33),
         @"freezeEvents": _freezeEvents ?: @[],
         @"slowFrames": _slowFrames ?: @[],
-        @"stageCamCalls": @(gDlvsCamCalls - _camStart),
-        @"stageSwapCompletes": @(gDlvsSwapCompletes - _swapStart),
-        @"endZoom": @(gDlvsLastZoom),
+        @"stageCamCalls": @(gVsCamCalls - _camStart),
+        @"stageSwapCompletes": @(gVsSwapCompletes - _swapStart),
+        @"endZoom": @(gVsLastZoom),
         @"metalActive": @(ms.active),
         @"metalFramesPresented": @(ms.frames_presented),
         @"metalDrawCalls": @(ms.draw_calls),
@@ -192,9 +192,9 @@ void dl_maybe_move_window_to_secondary_display(void *ns_window) {
 
 @end
 
-static DLCanvasPerfProbe *gDlActivePerfProbe = nil;
+static CanvasPerfProbe *gActivePerfProbe = nil;
 
-void dlPerfStartFromJson(NSString *cmd) {
+void perfStartFromJson(NSString *cmd) {
     const char *reportDir = getenv("LANE_PERF_REPORT_DIR");
     if (!reportDir || !reportDir[0] || !cmd.length) return;
     NSData *d = [cmd dataUsingEncoding:NSUTF8StringEncoding];
@@ -204,12 +204,12 @@ void dlPerfStartFromJson(NSString *cmd) {
     if (!fileName.length) fileName = @"perf.json";
     NSString *dir = @(reportDir);
     [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-    if (gDlActivePerfProbe.displayLink) {
-        if (@available(macOS 14.0, *)) [(CADisplayLink *)gDlActivePerfProbe.displayLink invalidate];
-        gDlActivePerfProbe.displayLink = nil;
+    if (gActivePerfProbe.displayLink) {
+        if (@available(macOS 14.0, *)) [(CADisplayLink *)gActivePerfProbe.displayLink invalidate];
+        gActivePerfProbe.displayLink = nil;
     }
-    gDlActivePerfProbe = [DLCanvasPerfProbe new];
-    [gDlActivePerfProbe startWithPhase:([j[@"phase"] isKindOfClass:NSString.class] ? j[@"phase"] : fileName)
+    gActivePerfProbe = [CanvasPerfProbe new];
+    [gActivePerfProbe startWithPhase:([j[@"phase"] isKindOfClass:NSString.class] ? j[@"phase"] : fileName)
                                 frames:[j[@"frames"] intValue] ?: 150
                                outPath:[dir stringByAppendingPathComponent:fileName]];
 }

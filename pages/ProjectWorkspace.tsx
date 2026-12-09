@@ -458,7 +458,7 @@ function WindowsWebView2Banner(props: { visible: () => boolean; onDismiss: () =>
 }
 
 function WorkspaceOverlays(props: {
-  slug: string; foreground: () => boolean; leftWidth: () => number; pageFrameCount: () => number; totalFrameCount: () => number;
+  slug: string; foreground: () => boolean; leftWidth: () => number; totalFrameCount: () => number;
   currentTool: () => string; sampleWebViewAvailable: () => boolean; popover: Signal<ActivePopover>;
   exportDialog: ReturnType<typeof createWorkspaceExportDialog>; canvasRaceLayouts: () => CanvasRaceLayout[]; camera: WorkspaceCamera;
 }) {
@@ -483,7 +483,7 @@ function WorkspaceOverlays(props: {
       <If when={props.foreground() && isSettingsOpen()}><SettingsDialog /></If>
       <ReferencePreviewModal open={props.foreground()} />
       <If when={props.foreground() && isCompareModalOpen()}><CompareReferenceModal slug={props.slug} /></If>
-      <If when={props.foreground() && props.exportDialog.open()}><WorkspaceExportDialog slug={props.slug} pageFrameCount={props.pageFrameCount()} dialog={props.exportDialog} /></If>
+      <If when={props.foreground() && props.exportDialog.open()}><WorkspaceExportDialog slug={props.slug} dialog={props.exportDialog} /></If>
       <If when={props.totalFrameCount() > 0}><LivePreviewOverlay slug={props.slug} visible={props.foreground() && props.currentTool() === "play"} sampleWebViewAvailable={props.sampleWebViewAvailable()} /></If>
       <If when={currentToast()}>
         {(toast) => (
@@ -1346,7 +1346,7 @@ export function ProjectWorkspace(props: { slug: string }) {
 
         <WorkspaceOverlays
           slug={props.slug} foreground={foreground} leftWidth={effectiveLeftWidth}
-          pageFrameCount={() => allPageFrames().length} totalFrameCount={() => project()?.frames.length ?? 0}
+          totalFrameCount={() => project()?.frames.length ?? 0}
           currentTool={currentCanvasTool} sampleWebViewAvailable={sampleWebViewAvailable}
           popover={activePopover} exportDialog={exportDialog} canvasRaceLayouts={canvasRaceLayouts} camera={camera}
         />

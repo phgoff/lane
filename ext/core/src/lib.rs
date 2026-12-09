@@ -804,7 +804,7 @@ end run
             use std::ffi::{c_char, c_void, CString};
 
             extern "C" {
-                fn dl_pick_open_files(
+                fn pick_open_files(
                     prompt_utf8: *const c_char,
                     default_dir_utf8: *const c_char,
                     ctx: *mut c_void,
@@ -816,7 +816,7 @@ end run
                 if ctx.is_null() || ptr.is_null() || len == 0 {
                     return;
                 }
-                // SAFETY: `ctx` points to our local `Vec<u8>` alive for the duration of `dl_pick_open_files`.
+                // SAFETY: `ctx` points to our local `Vec<u8>` alive for the duration of `pick_open_files`.
                 let out = unsafe { &mut *(ctx as *mut Vec<u8>) };
                 let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
                 out.extend_from_slice(bytes);
@@ -826,9 +826,9 @@ end run
                 let c_prompt = CString::new(prompt.replace('\0', "")).unwrap_or_default();
                 let c_dir = CString::new(default_dir.replace('\0', "")).unwrap_or_default();
                 let mut raw = Vec::<u8>::new();
-                // SAFETY: C strings and `raw` stay valid until `dl_pick_open_files` returns.
+                // SAFETY: C strings and `raw` stay valid until `pick_open_files` returns.
                 unsafe {
-                    dl_pick_open_files(
+                    pick_open_files(
                         c_prompt.as_ptr(),
                         c_dir.as_ptr(),
                         (&raw mut raw).cast::<c_void>(),
@@ -877,10 +877,10 @@ end run
         #[cfg(target_os = "macos")]
         {
             extern "C" {
-                fn dl_prepare_canvas_file_drops();
+                fn prepare_canvas_file_drops();
             }
             // SAFETY: Dispatches read/cleanup of AppKit views on the main queue.
-            unsafe { dl_prepare_canvas_file_drops() };
+            unsafe { prepare_canvas_file_drops() };
             true
         }
         #[cfg(not(target_os = "macos"))]
@@ -896,7 +896,7 @@ end run
             use std::ffi::{c_char, CString};
 
             extern "C" {
-                fn dl_style_composer_tokens(view_id: *const c_char, accent_hex: *const c_char);
+                fn style_composer_tokens(view_id: *const c_char, accent_hex: *const c_char);
             }
             let Ok(c_view_id) = CString::new(view_id) else {
                 return false;
@@ -904,8 +904,8 @@ end run
             let Ok(c_accent) = CString::new(accent_hex) else {
                 return false;
             };
-            // SAFETY: Both pointers are valid null-terminated C strings copied synchronously inside `dl_style_composer_tokens`.
-            unsafe { dl_style_composer_tokens(c_view_id.as_ptr(), c_accent.as_ptr()) };
+            // SAFETY: Both pointers are valid null-terminated C strings copied synchronously inside `style_composer_tokens`.
+            unsafe { style_composer_tokens(c_view_id.as_ptr(), c_accent.as_ptr()) };
             true
         }
         #[cfg(not(target_os = "macos"))]
@@ -922,7 +922,7 @@ end run
             use std::ffi::c_void;
 
             extern "C" {
-                fn dl_audit_canvas_drag_targets(
+                fn audit_canvas_drag_targets(
                     ctx: *mut c_void,
                     callback: extern "C" fn(*mut c_void, *const u8, usize),
                 );
@@ -937,8 +937,8 @@ end run
                 out.extend_from_slice(bytes);
             }
             let mut raw = Vec::<u8>::new();
-            // SAFETY: `raw` remains valid until `dl_audit_canvas_drag_targets` returns.
-            unsafe { dl_audit_canvas_drag_targets((&raw mut raw).cast::<c_void>(), rx) };
+            // SAFETY: `raw` remains valid until `audit_canvas_drag_targets` returns.
+            unsafe { audit_canvas_drag_targets((&raw mut raw).cast::<c_void>(), rx) };
             String::from_utf8(raw).unwrap_or_else(|_| "{}".to_owned())
         }
         #[cfg(not(target_os = "macos"))]

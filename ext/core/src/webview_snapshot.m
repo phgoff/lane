@@ -6,31 +6,31 @@
 #import <stdatomic.h>
 #import <stdbool.h>
 #import "canvas_metal.h"
-#import "dl_native_common.h"
+#import "native_common.h"
 
-static const int DL_TILE_HEIGHT = 720;
+static const int TILE_HEIGHT = 720;
 
-// Weak capture-pause coordination: if Rust defines a strong `dl_is_capture_paused`, the
-// linker automatically overrides this weak symbol; otherwise Rust can call `dl_set_capture_paused`.
-static atomic_bool gDlCapturePaused = false;
+// Weak capture-pause coordination: if Rust defines a strong `is_capture_paused`, the
+// linker automatically overrides this weak symbol; otherwise Rust can call `set_capture_paused`.
+static atomic_bool gCapturePaused = false;
 
 __attribute__((weak))
-void dl_set_capture_paused(bool paused) {
-    atomic_store_explicit(&gDlCapturePaused, paused, memory_order_release);
+void set_capture_paused(bool paused) {
+    atomic_store_explicit(&gCapturePaused, paused, memory_order_release);
 }
 
 __attribute__((weak))
-bool dl_is_capture_paused(void) {
-    return atomic_load_explicit(&gDlCapturePaused, memory_order_acquire);
+bool is_capture_paused(void) {
+    return atomic_load_explicit(&gCapturePaused, memory_order_acquire);
 }
 
-static NSScreen *dlPreferredRetinaScreen(void) {
+static NSScreen *preferredRetinaScreen(void) {
     NSScreen *best = NSScreen.mainScreen ?: NSScreen.screens.firstObject;
     for (NSScreen *s in NSScreen.screens) if (!best || s.backingScaleFactor > best.backingScaleFactor) best = s;
     return best;
 }
 
-static CGImageRef dlBestCGImage(NSImage *image) {
+static CGImageRef bestCGImage(NSImage *image) {
     if (!image) return NULL;
     NSBitmapImageRep *best = nil;
     NSInteger bestPx = 0, maxW = 0, maxH = 0;
@@ -51,7 +51,7 @@ static CGImageRef dlBestCGImage(NSImage *image) {
     return [image CGImageForProposedRect:NULL context:nil hints:nil];
 }
 
-static NSData *dlEncodeCGImage(CGImageRef cgImage, CFStringRef utType, CGFloat quality) {
+static NSData *encodeCGImage(CGImageRef cgImage, CFStringRef utType, CGFloat quality) {
     if (!cgImage) return nil;
     CFStringRef targetType = utType ?: CFSTR("public.png");
     NSMutableData *out = [NSMutableData data];
@@ -75,7 +75,7 @@ static NSData *dlEncodeCGImage(CGImageRef cgImage, CFStringRef utType, CGFloat q
     return [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 }
 
-static CGImageRef dlDownscaleOverviewIfNeeded(CGImageRef src, int cssW, int cssH) {
+static CGImageRef downscaleOverviewIfNeeded(CGImageRef src, int cssW, int cssH) {
     if (!src) return NULL;
     size_t sw = CGImageGetWidth(src), sh = CGImageGetHeight(src);
     if (sw == 0 || sh == 0) return NULL;
@@ -96,43 +96,43 @@ static CGImageRef dlDownscaleOverviewIfNeeded(CGImageRef src, int cssW, int cssH
     return scaled ?: CGImageRetain(src);
 }
 
-@interface DLOffscreenWindow : NSWindow
+@interface OffscreenWindow : NSWindow
 @end
-@implementation DLOffscreenWindow
+@implementation OffscreenWindow
 - (NSRect)constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen { (void)screen; return frameRect; }
 @end
 
-@interface DLOffscreenCaptureHost : NSObject <WKNavigationDelegate>
-@property (nonatomic, strong) DLOffscreenWindow *window;
+@interface OffscreenCaptureHost : NSObject <WKNavigationDelegate>
+@property (nonatomic, strong) OffscreenWindow *window;
 @property (nonatomic, strong) WKWebView *webView;
 @property (nonatomic, assign) BOOL busy;
 @end
 
-static const NSUInteger DL_MAX_OFFSCREEN_HOSTS = 3;
+static const NSUInteger MAX_OFFSCREEN_HOSTS = 3;
 
-@implementation DLOffscreenCaptureHost {
+@implementation OffscreenCaptureHost {
     void (^_pendingFinish)(BOOL ok);
     WKNavigation *_activeNav;
     NSUInteger _teardownGen;
 }
 
-+ (NSMutableArray<DLOffscreenCaptureHost *> *)pool {
-    static NSMutableArray<DLOffscreenCaptureHost *> *hosts = nil;
++ (NSMutableArray<OffscreenCaptureHost *> *)pool {
+    static NSMutableArray<OffscreenCaptureHost *> *hosts = nil;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ hosts = [NSMutableArray arrayWithCapacity:DL_MAX_OFFSCREEN_HOSTS]; });
+    dispatch_once(&once, ^{ hosts = [NSMutableArray arrayWithCapacity:MAX_OFFSCREEN_HOSTS]; });
     return hosts;
 }
 
-+ (DLOffscreenCaptureHost *)acquireHost {
-    NSMutableArray<DLOffscreenCaptureHost *> *hosts = [self pool];
-    for (DLOffscreenCaptureHost *h in hosts) {
++ (OffscreenCaptureHost *)acquireHost {
+    NSMutableArray<OffscreenCaptureHost *> *hosts = [self pool];
+    for (OffscreenCaptureHost *h in hosts) {
         if (!h.busy) {
             h.busy = YES;
             return h;
         }
     }
-    if (hosts.count < DL_MAX_OFFSCREEN_HOSTS) {
-        DLOffscreenCaptureHost *h = [DLOffscreenCaptureHost new];
+    if (hosts.count < MAX_OFFSCREEN_HOSTS) {
+        OffscreenCaptureHost *h = [OffscreenCaptureHost new];
         h.busy = YES;
         [hosts addObject:h];
         return h;
@@ -168,11 +168,11 @@ static const NSUInteger DL_MAX_OFFSCREEN_HOSTS = 3;
 
 - (void)ensureWebViewForSize:(NSSize)size {
     _teardownGen++;
-    NSScreen *screen = dlPreferredRetinaScreen();
+    NSScreen *screen = preferredRetinaScreen();
     NSPoint origin = screen ? screen.frame.origin : NSZeroPoint;
     CGFloat w = MAX(1.0, size.width), h = MAX(1.0, size.height);
     if (!self.window) {
-        DLOffscreenWindow *win = [[DLOffscreenWindow alloc] initWithContentRect:NSMakeRect(0.0, 0.0, w, h)
+        OffscreenWindow *win = [[OffscreenWindow alloc] initWithContentRect:NSMakeRect(0.0, 0.0, w, h)
                                                                       styleMask:NSWindowStyleMaskBorderless
                                                                         backing:NSBackingStoreBuffered defer:NO screen:screen];
         win.alphaValue = 0.0; win.opaque = NO; win.hasShadow = NO; win.ignoresMouseEvents = YES; win.releasedWhenClosed = NO;
@@ -227,13 +227,13 @@ static const NSUInteger DL_MAX_OFFSCREEN_HOSTS = 3;
 
 @end
 
-void dl_prewarm_capture_host(void) {
+void prewarm_capture_host(void) {
     if (!NSApp) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!NSApp) return;
-        NSMutableArray<DLOffscreenCaptureHost *> *hosts = [DLOffscreenCaptureHost pool];
+        NSMutableArray<OffscreenCaptureHost *> *hosts = [OffscreenCaptureHost pool];
         if (hosts.count > 0) return;
-        DLOffscreenCaptureHost *h = [DLOffscreenCaptureHost new];
+        OffscreenCaptureHost *h = [OffscreenCaptureHost new];
         h.busy = NO;
         [hosts addObject:h];
         [h ensureWebViewForSize:NSMakeSize(393.0, 852.0)];
@@ -242,7 +242,7 @@ void dl_prewarm_capture_host(void) {
     });
 }
 
-void dl_extract_video_frame_jpeg(const char *videoPath, double timeMs, void (*receive)(void *, const unsigned char *, size_t), void *context) {
+void extract_video_frame_jpeg(const char *videoPath, double timeMs, void (*receive)(void *, const unsigned char *, size_t), void *context) {
     @autoreleasepool {
         if (!videoPath || !receive) return;
         NSString *path = @(videoPath);
@@ -258,7 +258,7 @@ void dl_extract_video_frame_jpeg(const char *videoPath, double timeMs, void (*re
         if (!cg && timeMs > 0.0) cg = [gen copyCGImageAtTime:kCMTimeZero actualTime:NULL error:&err];
 #pragma clang diagnostic pop
         if (cg) {
-            NSData *jpeg = dlEncodeCGImage(cg, CFSTR("public.jpeg"), 0.84);
+            NSData *jpeg = encodeCGImage(cg, CFSTR("public.jpeg"), 0.84);
             CGImageRelease(cg);
             if (jpeg.length > 0) receive(context, jpeg.bytes, jpeg.length);
         }
@@ -269,19 +269,19 @@ void dl_extract_video_frame_jpeg(const char *videoPath, double timeMs, void (*re
 // Zero-dispatch_sync / Zero-DFS Cached Cursor-in-View Lookup
 // ============================================================================
 
-@interface DLCursorViewTracker : NSObject
+@interface CursorViewTracker : NSObject
 @end
 
-@implementation DLCursorViewTracker {
+@implementation CursorViewTracker {
     NSMapTable<NSString *, NSView *> *_weakViews;
     NSHashTable<NSWindow *> *_observedWindows;
     NSMutableSet<NSString *> *_pendingRefreshIds;
 }
 
 + (instancetype)shared {
-    static DLCursorViewTracker *inst = nil;
+    static CursorViewTracker *inst = nil;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ inst = [DLCursorViewTracker new]; });
+    dispatch_once(&once, ^{ inst = [CursorViewTracker new]; });
     return inst;
 }
 
@@ -308,19 +308,19 @@ void dl_extract_video_frame_jpeg(const char *videoPath, double timeMs, void (*re
 - (void)registerView:(NSView *)view forIdentifier:(NSString *)identifier {
     if (!identifier.length) return;
     if (!view || !view.window || !view.window.isVisible || view.isHiddenOrHasHiddenAncestor || view.alphaValue <= 0.01) {
-        dl_metal_canvas_register_viewport_rect(identifier.UTF8String, 0.0, 0.0, 0.0, 0.0, false);
+        metal_canvas_register_viewport_rect(identifier.UTF8String, 0.0, 0.0, 0.0, 0.0, false);
         return;
     }
     NSWindow *win = view.window;
-    if ([win isKindOfClass:DLOffscreenWindow.class]) {
-        dl_metal_canvas_register_viewport_rect(identifier.UTF8String, 0.0, 0.0, 0.0, 0.0, false);
+    if ([win isKindOfClass:OffscreenWindow.class]) {
+        metal_canvas_register_viewport_rect(identifier.UTF8String, 0.0, 0.0, 0.0, 0.0, false);
         return;
     }
     [self observeWindowIfNeeded:win];
     NSRect rectInWin = [view convertRect:view.bounds toView:nil];
     NSRect contentRect = win.contentView ? win.contentView.bounds : NSZeroRect;
     if (!NSIntersectsRect(rectInWin, contentRect) || view.bounds.size.width <= 0.0 || view.bounds.size.height <= 0.0) {
-        dl_metal_canvas_register_viewport_rect(identifier.UTF8String, 0.0, 0.0, 0.0, 0.0, false);
+        metal_canvas_register_viewport_rect(identifier.UTF8String, 0.0, 0.0, 0.0, 0.0, false);
         return;
     }
     NSRect screenRect = [win convertRectToScreen:rectInWin];
@@ -328,7 +328,7 @@ void dl_extract_video_frame_jpeg(const char *videoPath, double timeMs, void (*re
     CGFloat primaryH = primary ? primary.frame.size.height : 0.0;
     double qx = (double)screenRect.origin.x;
     double qy = (double)(primaryH - NSMaxY(screenRect));
-    dl_metal_canvas_register_viewport_rect(
+    metal_canvas_register_viewport_rect(
         identifier.UTF8String,
         qx,
         qy,
@@ -346,7 +346,7 @@ void dl_extract_video_frame_jpeg(const char *videoPath, double timeMs, void (*re
         cached = nil;
     }
     if (!cached) {
-        cached = dlFindViewInAppWindows(identifier, YES);
+        cached = findViewInAppWindows(identifier, YES);
         if (cached) [_weakViews setObject:cached forKey:identifier];
     }
     [self registerView:cached forIdentifier:identifier];
@@ -373,20 +373,20 @@ void dl_extract_video_frame_jpeg(const char *videoPath, double timeMs, void (*re
 @end
 
 // Zero-dispatch_sync, zero-DFS cursor lookup: reads lock-protected Quartz viewport rect cache
-// (kept warm by DLMetalCanvasView and DLCursorViewTracker window observers) + thread-safe CGEventGetLocation.
-bool dl_cursor_in_view(const char *testID, double *outX, double *outY) {
+// (kept warm by MetalCanvasView and CursorViewTracker window observers) + thread-safe CGEventGetLocation.
+bool cursor_in_view(const char *testID, double *outX, double *outY) {
     if (!testID || !testID[0] || !outX || !outY) return false;
 
-    int hit = dl_metal_canvas_lookup_cursor_in_viewport(testID, outX, outY, 0.0);
+    int hit = metal_canvas_lookup_cursor_in_viewport(testID, outX, outY, 0.0);
     if (hit >= 0) {
         // When Metal canvas is not active, keep non-Metal viewport rects gently refreshed async
-        if (dl_metal_canvas_active_view() == NULL) {
+        if (metal_canvas_active_view() == NULL) {
             static atomic_uint_fast64_t gLastRefreshNs = 0;
-            uint64_t nowNs = (uint64_t)(dlNowSec() * 1e9);
+            uint64_t nowNs = (uint64_t)(nowSec() * 1e9);
             uint64_t prevNs = atomic_load_explicit(&gLastRefreshNs, memory_order_relaxed);
             if (nowNs - prevNs > 300000000ULL &&
                 atomic_compare_exchange_strong(&gLastRefreshNs, &prevNs, nowNs)) {
-                [[DLCursorViewTracker shared] scheduleAsyncRefreshForIdentifier:@(testID)];
+                [[CursorViewTracker shared] scheduleAsyncRefreshForIdentifier:@(testID)];
             }
         }
         return hit == 1;
@@ -396,10 +396,10 @@ bool dl_cursor_in_view(const char *testID, double *outX, double *outY) {
     // warmup if off main thread (never blocks with dispatch_sync!).
     NSString *identifier = @(testID);
     if (NSThread.isMainThread) {
-        [[DLCursorViewTracker shared] refreshIdentifierOnMain:identifier];
-        return dl_metal_canvas_lookup_cursor_in_viewport(testID, outX, outY, 0.0) == 1;
+        [[CursorViewTracker shared] refreshIdentifierOnMain:identifier];
+        return metal_canvas_lookup_cursor_in_viewport(testID, outX, outY, 0.0) == 1;
     }
-    [[DLCursorViewTracker shared] scheduleAsyncRefreshForIdentifier:identifier];
+    [[CursorViewTracker shared] scheduleAsyncRefreshForIdentifier:identifier];
     return false;
 }
 
@@ -407,20 +407,20 @@ bool dl_cursor_in_view(const char *testID, double *outX, double *outY) {
 // All-Frame 2x Retina Tiled Snapshot Capture (Respecting Gesture Capture Pause)
 // ============================================================================
 
-static void finishCapture(DLOffscreenCaptureHost *offHost, dispatch_semaphore_t done) {
+static void finishCapture(OffscreenCaptureHost *offHost, dispatch_semaphore_t done) {
     if (offHost) [offHost releaseAndScheduleIdleTeardown];
     dispatch_semaphore_signal(done);
 }
 
 static void captureRectsSequentially(
-    WKWebView *web, DLOffscreenCaptureHost *offHost, int width, int height, BOOL includeTiles, int step, int tileCount,
+    WKWebView *web, OffscreenCaptureHost *offHost, int width, int height, BOOL includeTiles, int step, int tileCount,
     double deadlineSec, NSMutableDictionary<NSNumber *, id> *results, dispatch_semaphore_t done
 ) {
     if (step >= tileCount) { finishCapture(offHost, done); return; }
 
     // Yield cleanly (50ms backoff up to deadline) if an interactive pan/pinch gesture is active
-    if (dl_is_capture_paused()) {
-        if (dlNowSec() >= deadlineSec) {
+    if (is_capture_paused()) {
+        if (nowSec() >= deadlineSec) {
             finishCapture(offHost, done);
             return;
         }
@@ -431,7 +431,7 @@ static void captureRectsSequentially(
     }
 
     CGFloat winBacking = MAX(1.0, web.window.backingScaleFactor);
-    NSScreen *best = dlPreferredRetinaScreen();
+    NSScreen *best = preferredRetinaScreen();
     CGFloat desiredScale = MAX(2.0, best ? best.backingScaleFactor : 2.0);
 
     // Fast single-shot 2x Retina path for standard frames (<= 1440pt tall & <= 2.2M CSS px,
@@ -444,15 +444,15 @@ static void captureRectsSequentially(
         config.snapshotWidth = @(MAX(1.0, (CGFloat)width * fullScale / winBacking));
         [web takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *err) {
             if (!err && image) {
-                CGImageRef fullCg = dlBestCGImage(image);
+                CGImageRef fullCg = bestCGImage(image);
                 if (fullCg) {
                     results[@(-1)] = (__bridge id)fullCg;
                     size_t fullW = CGImageGetWidth(fullCg);
                     size_t fullH = CGImageGetHeight(fullCg);
                     if (fullW > 0 && fullH > 0) {
                         for (int s = 0; s < tileCount; ++s) {
-                            int tileY = s * DL_TILE_HEIGHT;
-                            int tileH = MIN(DL_TILE_HEIGHT, height - tileY);
+                            int tileY = s * TILE_HEIGHT;
+                            int tileH = MIN(TILE_HEIGHT, height - tileY);
                             if (tileH <= 0) break;
                             size_t py0 = (size_t)llround((double)tileY * (double)fullH / (double)height);
                             size_t py1 = (size_t)llround((double)(tileY + tileH) * (double)fullH / (double)height);
@@ -483,15 +483,15 @@ static void captureRectsSequentially(
         targetScale = MAX(0.1, MIN(desiredScale, MIN(maxWidthScale, MIN(maxHeightScale, areaScale))));
         config.rect = CGRectMake(0.0, 0.0, (CGFloat)width, (CGFloat)height);
     } else {
-        // Exact 2x Retina vertical strip tile (DL_TILE_HEIGHT = 720 -> 2880x1440 for 1440pt frames)
-        int tileY = step * DL_TILE_HEIGHT, tileH = MIN(DL_TILE_HEIGHT, height - tileY);
+        // Exact 2x Retina vertical strip tile (TILE_HEIGHT = 720 -> 2880x1440 for 1440pt frames)
+        int tileY = step * TILE_HEIGHT, tileH = MIN(TILE_HEIGHT, height - tileY);
         if (tileH <= 0) { finishCapture(offHost, done); return; }
         targetScale = MIN(desiredScale, MIN(2880.0 / MAX(1.0, (CGFloat)width), 2880.0 / MAX(1.0, (CGFloat)tileH)));
         config.rect = CGRectMake(0.0, (CGFloat)tileY, (CGFloat)width, (CGFloat)tileH);
     }
     config.snapshotWidth = @(MAX(1.0, (CGFloat)width * targetScale / winBacking));
     [web takeSnapshotWithConfiguration:config completionHandler:^(NSImage *image, NSError *err) {
-        if (!err && image) { CGImageRef cg = dlBestCGImage(image); if (cg) results[@(step)] = (__bridge id)cg; }
+        if (!err && image) { CGImageRef cg = bestCGImage(image); if (cg) results[@(step)] = (__bridge id)cg; }
         captureRectsSequentially(web, offHost, width, height, includeTiles, (step < 0) ? (includeTiles ? 0 : tileCount) : (step + 1), tileCount, deadlineSec, results, done);
     }];
 }
@@ -501,8 +501,8 @@ static void loadOffscreenAndCapture(
     BOOL includeTiles, int tileCount, double deadlineSec,
     NSMutableDictionary<NSNumber *, id> *results, dispatch_semaphore_t done
 ) {
-    if (dl_is_capture_paused()) {
-        if (dlNowSec() >= deadlineSec) {
+    if (is_capture_paused()) {
+        if (nowSec() >= deadlineSec) {
             dispatch_semaphore_signal(done);
             return;
         }
@@ -512,9 +512,9 @@ static void loadOffscreenAndCapture(
         return;
     }
 
-    DLOffscreenCaptureHost *host = [DLOffscreenCaptureHost acquireHost];
+    OffscreenCaptureHost *host = [OffscreenCaptureHost acquireHost];
     if (!host) {
-        if (dlNowSec() >= deadlineSec) {
+        if (nowSec() >= deadlineSec) {
             dispatch_semaphore_signal(done);
             return;
         }
@@ -552,7 +552,7 @@ static void loadOffscreenAndCapture(
 
 // Worker-thread entry: WebKit/AppKit stay on main queue; ONLY the waiting worker invokes `receive`
 // after a successful 15s semaphore wait (`TimeoutHasNoCallback` TLA+ invariant).
-void dl_capture_canvas_tiled(
+void capture_canvas_tiled(
     const char *frameID, const char *baseURL, const char *revision, const char *theme,
     int width, int height, void (*receive)(void *, int, const unsigned char *, size_t), void *context
 ) {
@@ -560,15 +560,15 @@ void dl_capture_canvas_tiled(
         if (!frameID || !baseURL || !revision || !theme || width <= 0 || height <= 0 || !receive) return;
         NSString *identifier = [@"frame-webview-" stringByAppendingString:@(frameID)];
         NSString *base = @(baseURL), *version = @(revision), *scheme = @(theme);
-        // Capture exact 2x Retina vertical strip tiles for ALL frames (no DL_TILE_MIN_FRAME_HEIGHT cutoff!)
+        // Capture exact 2x Retina vertical strip tiles for ALL frames (no TILE_MIN_FRAME_HEIGHT cutoff!)
         BOOL includeTiles = height > 0;
-        int tileCount = includeTiles ? MAX(1, (height + DL_TILE_HEIGHT - 1) / DL_TILE_HEIGHT) : 0;
-        double deadlineSec = dlNowSec() + 13.5;
+        int tileCount = includeTiles ? MAX(1, (height + TILE_HEIGHT - 1) / TILE_HEIGHT) : 0;
+        double deadlineSec = nowSec() + 13.5;
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
         NSMutableDictionary<NSNumber *, id> *results = [NSMutableDictionary dictionary];
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            WKWebView *liveWeb = dlFindFirstWebView(dlFindViewInAppWindows(identifier, NO));
+            WKWebView *liveWeb = findFirstWebView(findViewInAppWindows(identifier, NO));
             BOOL liveMatches = NO;
             if (liveWeb && !liveWeb.loading && NSEqualSizes(liveWeb.bounds.size, NSMakeSize(width, height))) {
                 NSURLComponents *parts = liveWeb.URL ? [NSURLComponents componentsWithURL:liveWeb.URL resolvingAgainstBaseURL:NO] : nil;
@@ -597,8 +597,8 @@ void dl_capture_canvas_tiled(
             // so Rust/Metal paints the frame ~100-200ms before lossless 2x PNG strips finish.
             CGImageRef ovCg = (__bridge CGImageRef)results[@(-1)];
             if (ovCg) {
-                CGImageRef overviewCg = dlDownscaleOverviewIfNeeded(ovCg, width, height);
-                NSData *ovData = dlEncodeCGImage(overviewCg, CFSTR("public.jpeg"), 0.88);
+                CGImageRef overviewCg = downscaleOverviewIfNeeded(ovCg, width, height);
+                NSData *ovData = encodeCGImage(overviewCg, CFSTR("public.jpeg"), 0.88);
                 if (overviewCg) CGImageRelease(overviewCg);
                 if (ovData.length) receive(context, -1, ovData.bytes, ovData.length);
             }
@@ -615,7 +615,7 @@ void dl_capture_canvas_tiled(
                 dispatch_apply(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
                     @autoreleasepool {
                         CGImageRef cg = (__bridge CGImageRef)results[stripKeys[i]];
-                        NSData *data = dlEncodeCGImage(cg, CFSTR("public.png"), 0.0);
+                        NSData *data = encodeCGImage(cg, CFSTR("public.png"), 0.0);
                         if (data.length) {
                             @synchronized(encoded) { encoded[i] = data; }
                         }
