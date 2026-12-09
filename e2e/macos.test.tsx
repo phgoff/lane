@@ -1596,6 +1596,50 @@ test("Live Preview stage canvas and device shell align top-left across zoom chan
   await app.screenshot(".e2e-shots/verify-lp-150.png");
 }, 60000);
 
+test("Live Preview displays dimensions and switches responsive web screen sizes on macOS", async () => {
+  const app = await open("../App.tsx", MAC_OPTS);
+  await app.press("E2E Delivery Studio");
+  await app.waitFor("id:frame-header-web-page");
+  await app.press("id:frame-header-web-page");
+  await app.press("id:tool-play");
+  await app.waitFor("id:live-preview-stage");
+  await app.waitFor("id:preview-viewport-menu >> text:1280 × 832");
+  await app.wait(300);
+  const webViewport = must(app.layout("id:live-preview-viewport"), "web viewport layout");
+
+  // Open viewport dimensions menu and inspect Light + Dark screenshots
+  await app.press("id:preview-viewport-menu");
+  await app.waitFor("id:preview-viewport-popover");
+  expectPopupBelowGap(app, "id:preview-viewport-menu", "id:preview-viewport-popover");
+  await app.screenshot(".e2e-shots/49-preview-viewport-menu-light.png");
+  await app.setColorScheme("dark");
+  await app.screenshot(".e2e-shots/49-preview-viewport-menu-dark.png");
+  await app.setColorScheme("light");
+
+  // Switch the web screen to Mobile (390 x 844) and confirm the live viewport resizes to portrait
+  await app.press("id:preview-viewport-preset-mobile");
+  await app.waitFor("id:preview-viewport-menu >> text:390 × 844");
+  await app.wait(250);
+  const mobileViewport = must(app.layout("id:live-preview-viewport"), "mobile viewport layout");
+  expect(mobileViewport.width).toBeLessThan(webViewport.width);
+  expect(mobileViewport.height).toBeGreaterThan(mobileViewport.width);
+  await app.screenshot(".e2e-shots/49-preview-viewport-mobile-light.png");
+
+  // Apply custom size via inline bar and reset back to Frame size
+  await app.press("id:preview-viewport-menu");
+  await app.press("id:preview-viewport-custom");
+  await app.waitFor("id:preview-custom-size-bar");
+  await app.clear("id:preview-custom-width-input");
+  await app.type("id:preview-custom-width-input", "1024");
+  await app.clear("id:preview-custom-height-input");
+  await app.type("id:preview-custom-height-input", "768");
+  await app.press("id:preview-custom-apply-btn");
+  await app.waitFor("id:preview-viewport-menu >> text:1024 × 768");
+  await app.press("id:preview-viewport-menu");
+  await app.press("id:preview-viewport-original");
+  await app.waitFor("id:preview-viewport-menu >> text:1280 × 832");
+}, 60000);
+
 test("Canvas renders vector-crisp text from 200% to 6400% zoom on macOS", async () => {
   const app = await open("../App.tsx", MAC_OPTS);
   await app.press("E2E Delivery Studio");
