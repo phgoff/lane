@@ -14,7 +14,7 @@ case "${1:-}" in
 Usage: sh scripts/verify.sh [--static-only | --fast | --tests-only]
 
   --static-only  Static checks, NSH boundary, privacy/hygiene, and
-                 STATE_MACHINES.md index checks (<1s).
+                 skill-index checks (<1s).
   --fast         Static checks + Rust tests/clippy + nsh check/build in parallel.
   --tests-only   All headless tests/*.test.tsx and subsystem .test.ts files in parallel.
   (default)      Full verification gate: static, Rust, nsh check/build,
@@ -28,18 +28,27 @@ EOF
     ;;
 esac
 
+if command -v python3 >/dev/null 2>&1; then
+  PYTHON_BIN="python3"
+elif command -v python >/dev/null 2>&1; then
+  PYTHON_BIN="python"
+else
+  echo "ERROR: python3 or python is required." >&2
+  exit 1
+fi
+
 now_ms() {
-  python3 -c 'import time; print(int(time.monotonic() * 1000))'
+  "$PYTHON_BIN" -c 'import time; print(int(time.monotonic() * 1000))'
 }
 
 fmt_dur() {
-  python3 -c "print(f'{($2 - $1) / 1000:.2f}s')"
+  "$PYTHON_BIN" -c "print(f'{($2 - $1) / 1000:.2f}s')"
 }
 
 TOTAL_START=$(now_ms)
 
 run_headless_tests_parallel() {
-  python3 - << 'PYTESTS'
+  "$PYTHON_BIN" - << 'PYTESTS'
 import concurrent.futures, glob, os, pathlib, random, shutil, subprocess, sys, tempfile, time
 
 root = pathlib.Path.cwd()
@@ -58,6 +67,15 @@ remaining = test_files + skill_files[1:]
 random.shuffle(remaining)
 workers = min(len(remaining), max(2, min(8, os.cpu_count() or 4)))
 
+def link_or_copy(src, dst):
+    try:
+        os.symlink(src, dst, target_is_directory=src.is_dir())
+    except OSError:
+        if src.is_dir():
+            shutil.copytree(src, dst, symlinks=True)
+        else:
+            shutil.copy2(src, dst)
+
 def run_isolated(rel_file):
     s = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="nsh-shard-") as tmp:
@@ -65,26 +83,26 @@ def run_isolated(rel_file):
         for entry in root.iterdir():
             if entry.name in (".nsh", ".git", ".e2e-shots", "tests", ".agents", "nsh.json"):
                 continue
-            os.symlink(entry, work / entry.name)
+            link_or_copy(entry, work / entry.name)
         shutil.copy2(root / "nsh.json", work / "nsh.json")
         if rel_file.startswith("tests/"):
             shutil.copytree(root / "tests", work / "tests")
-            os.symlink(root / ".agents", work / ".agents")
+            link_or_copy(root / ".agents", work / ".agents")
         else:
-            os.symlink(root / "tests", work / "tests")
+            link_or_copy(root / "tests", work / "tests")
             dst = work / rel_file
             dst.parent.mkdir(parents=True, exist_ok=True)
             for item in (root / rel_file).parent.iterdir():
                 if item.is_file():
                     shutil.copy2(item, dst.parent / item.name)
                 else:
-                    os.symlink(item, dst.parent / item.name)
+                    link_or_copy(item, dst.parent / item.name)
         nsh_dst = work / ".nsh"
         nsh_dst.mkdir()
         for entry in (root / ".nsh").iterdir():
             if entry.name == "test":
                 continue
-            os.symlink(entry, nsh_dst / entry.name)
+            link_or_copy(entry, nsh_dst / entry.name)
         (nsh_dst / "test").mkdir()
         r = subprocess.run(["nsh", "test", rel_file], cwd=work, capture_output=True, text=True)
     return rel_file, r.returncode, time.monotonic() - s, r.stdout, r.stderr
@@ -125,7 +143,7 @@ fi
 
 echo "[1/3] Static checks, NSH boundary, privacy & skill-index audit..."
 T0=$(now_ms)
-python3 - << 'PY'
+"$PYTHON_BIN" - << 'PY'
 import json, pathlib, re, subprocess, sys
 
 root = pathlib.Path(".")
@@ -322,6 +340,9 @@ except Exception:
 
 binary_exts = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".icns", ".ico", ".pdf", ".woff2", ".ttf", ".otf"}
 for rel in tracked:
+    if rel.lower().endswith(".secret"):
+        errors.append(f"{rel}: forbidden tracked .secret file (updater signing keys must never be committed)")
+        continue
     if rel in ("LICENSE", "scripts/verify.sh"):
         continue
     p = root / rel

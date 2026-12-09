@@ -1,0 +1,626 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  schedule:
+    - cron: '0 4 * * *'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel'
+        required: true
+        default: nightly
+        type: choice
+        options:
+          - nightly
+          - stable
+      version:
+        description: 'Optional version override (e.g. 1.0.1 for stable)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}-${{ inputs.channel || 'auto' }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  verify:
+    name: Verify & resolve release metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build: ${{ steps.meta.outputs.build }}
+      tag: ${{ steps.meta.outputs.tag }}
+      channel: ${{ steps.meta.outputs.channel }}
+      is_nightly: ${{ steps.meta.outputs.is_nightly }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+
+      - name: Resolve release version & channel
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          BASE_VER=$(python3 -c 'import json; print(json.load(open("nsh.json"))["version"])')
+          BUILD="${GITHUB_RUN_NUMBER}"
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            CHANNEL="stable"
+            TAG="$REF_NAME"
+            VERSION="${REF_NAME#v}"
+            IS_NIGHTLY="false"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_CHANNEL" = "stable" ]; then
+            CHANNEL="stable"
+            RAW_VER="${INPUT_VERSION:-$BASE_VER}"
+            VERSION="${RAW_VER#v}"
+            TAG="v${VERSION}"
+            IS_NIGHTLY="false"
+          else
+            CHANNEL="nightly"
+            TAG="nightly"
+            DATE_STAMP=$(date -u +%Y%m%d)
+            if [ -n "${INPUT_VERSION:-}" ]; then
+              VERSION="${INPUT_VERSION#v}"
+            else
+              VERSION="${BASE_VER}-nightly.${DATE_STAMP}"
+            fi
+            IS_NIGHTLY="true"
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build=${BUILD}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "is_nightly=${IS_NIGHTLY}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release: channel=${CHANNEL} tag=${TAG} version=${VERSION} build=${BUILD} is_nightly=${IS_NIGHTLY}"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ext/core -> target
+          shared-key: release-verify-rust
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/lane
+          key: tla2tools-1.7.4
+
+      - name: Install latest stable nsh CLI (0.9.0+)
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/cache@v4
+        with:
+          path: .nsh/rust/target
+          key: nsh-release-verify-target-${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
+          restore-keys: |
+            nsh-release-verify-target-
+
+      - name: Run full verification gate
+        run: |
+          export XDG_CACHE_HOME="$HOME/.cache"
+          nsh --version
+          sh scripts/verify.sh
+
+  package:
+    name: Package (${{ matrix.label }})
+    needs: [verify]
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS arm64
+            os: macos-15
+            target: macos
+            artifact: lane-macos-aarch64
+          - label: Windows x86_64
+            os: windows-latest
+            target: windows
+            artifact: lane-windows-x86_64
+          - label: Linux x86_64
+            os: ubuntu-24.04
+            target: linux
+            artifact: lane-linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/cache@v4
+        with:
+          path: .nsh/rust/target
+          key: nsh-release-pkg-${{ matrix.target }}-${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
+          restore-keys: |
+            nsh-release-pkg-${{ matrix.target }}-
+
+      # -------------------- macOS (arm64) --------------------
+      - name: Install latest stable nsh CLI (macOS)
+        if: matrix.target == 'macos'
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Package & optionally sign/notarize macOS .app
+        if: matrix.target == 'macos'
+        env:
+          VER: ${{ needs.verify.outputs.version }}
+          BUILD: ${{ needs.verify.outputs.build }}
+          MACOS_CERT_P12_B64: ${{ secrets.MACOS_CERT_P12_B64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          set -euo pipefail
+          nsh --version
+          mkdir -p dist
+
+          if [ -n "${MACOS_CERT_P12_B64:-}" ]; then
+            if [ -z "${MACOS_CERT_PASSWORD:-}" ] || [ -z "${MACOS_SIGN_IDENTITY:-}" ]; then
+              echo "ERROR: MACOS_CERT_P12_B64 is set but MACOS_CERT_PASSWORD or MACOS_SIGN_IDENTITY is missing." >&2
+              exit 1
+            fi
+            KEYCHAIN_PATH="$RUNNER_TEMP/lane-signing.keychain-db"
+            KEYCHAIN_PASS="$(openssl rand -hex 24)"
+            P12_PATH="$RUNNER_TEMP/lane-cert.p12"
+            (
+              umask 077
+              printf '%s' "$MACOS_CERT_P12_B64" | base64 --decode > "$P12_PATH"
+            )
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$P12_PATH" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+
+            nsh package --target macos --arch arm64 \
+              --app-version "$VER" \
+              --build "$BUILD" \
+              --sign "$MACOS_SIGN_IDENTITY"
+
+            if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
+              NOTARY_ZIP="$RUNNER_TEMP/Lane-notary.zip"
+              ditto -c -k --sequesterRsrc --keepParent ".nsh/out/Lane.app" "$NOTARY_ZIP"
+              xcrun notarytool submit "$NOTARY_ZIP" \
+                --apple-id "$APPLE_ID" \
+                --team-id "$APPLE_TEAM_ID" \
+                --password "$APPLE_APP_SPECIFIC_PASSWORD" \
+                --wait
+              xcrun stapler staple ".nsh/out/Lane.app"
+              xcrun stapler validate ".nsh/out/Lane.app"
+            else
+              echo "Notarization secrets not set; skipping notarytool/stapler."
+            fi
+          else
+            echo "MACOS_CERT_P12_B64 not set; packaging unsigned (ad-hoc) macOS app."
+            nsh package --target macos --arch arm64 \
+              --app-version "$VER" \
+              --build "$BUILD"
+          fi
+
+          test -d ".nsh/out/Lane.app"
+          COPYFILE_DISABLE=1 tar -C ".nsh/out" -czf "dist/Lane-${VER}-macos-aarch64.tar.gz" "Lane.app"
+          ls -lh "dist/Lane-${VER}-macos-aarch64.tar.gz"
+
+      - name: Cleanup macOS signing keychain
+        if: always() && matrix.target == 'macos'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/lane-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/lane-cert.p12" "$RUNNER_TEMP/Lane-notary.zip"
+
+      # -------------------- Windows (x86_64) --------------------
+      - name: Install latest stable nsh CLI & Inno Setup 6 (Windows)
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          foreach ($dir in @(
+            "$env:USERPROFILE\.local\bin",
+            "$env:USERPROFILE\.nsh\bin",
+            "$env:LOCALAPPDATA\nsh\bin",
+            "$env:LOCALAPPDATA\Programs\nsh"
+          )) {
+            if (Test-Path $dir) {
+              $env:Path = "$dir;$env:Path"
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+          winget install -e --id JRSoftware.InnoSetup --accept-source-agreements --accept-package-agreements
+          nsh --version
+
+      - name: Package & optionally sign Windows archive + Inno Setup installer
+        if: matrix.target == 'windows'
+        shell: pwsh
+        env:
+          VER: ${{ needs.verify.outputs.version }}
+          BUILD: ${{ needs.verify.outputs.build }}
+          WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+
+          nsh package --target windows --app-version "$env:VER" --build "$env:BUILD"
+
+          $appExe = Get-ChildItem -Path ".nsh/out" -Recurse -Filter "Lane.exe" | Select-Object -First 1
+          if (-not $appExe) {
+            throw "Expected Lane.exe inside .nsh/out"
+          }
+          $appDir = $appExe.Directory.FullName
+          $origZip = Get-ChildItem -Path ".nsh/out" -Filter "*.zip" | Select-Object -First 1
+
+          $signtool = $null
+          $pfxPath = Join-Path $env:RUNNER_TEMP "lane-codesign.pfx"
+          $signed = $false
+
+          if (-not [string]::IsNullOrEmpty($env:WINDOWS_CERT_PFX_B64)) {
+            if ([string]::IsNullOrEmpty($env:WINDOWS_CERT_PASSWORD)) {
+              throw "WINDOWS_CERT_PFX_B64 is set but WINDOWS_CERT_PASSWORD is missing."
+            }
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_B64))
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signtool) {
+              throw "signtool.exe not found in Windows Kits"
+            }
+            Get-ChildItem -Path $appDir -Recurse -Include *.exe, *.dll | ForEach-Object {
+              & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($_.FullName)" }
+            }
+            $signed = $true
+          } else {
+            Write-Host "WINDOWS_CERT_PFX_B64 not set; packaging unsigned Windows binaries."
+          }
+
+          $targetZip = Join-Path (Resolve-Path "dist").Path "Lane-$($env:VER)-windows-x86_64.zip"
+          if (-not $signed -and $origZip) {
+            Copy-Item -Path $origZip.FullName -Destination $targetZip -Force
+          } else {
+            if (Test-Path $targetZip) { Remove-Item $targetZip -Force }
+            Push-Location (Split-Path $appDir -Parent)
+            try {
+              $leaf = Split-Path $appDir -Leaf
+              Compress-Archive -Path $leaf -DestinationPath $targetZip -Force
+            } finally {
+              Pop-Location
+            }
+          }
+
+          $isccCandidates = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            throw "ISCC.exe (Inno Setup 6) not found"
+          }
+
+          $issFile = Get-ChildItem -Path ".nsh/out" -Recurse -Filter "*.iss" | Select-Object -First 1
+          $outDirAbs = (Resolve-Path "dist").Path
+          $setupBase = "Lane-$($env:VER)-windows-x86_64-setup"
+          if (-not $issFile) {
+            $issPath = Join-Path $env:RUNNER_TEMP "Lane.iss"
+            $issContent = @"
+          [Setup]
+          AppId={{6D2B74B4-1F4A-4B9E-8F7E-2E4E4B0F8A1D}
+          AppName=Lane
+          AppVersion=$($env:VER)
+          AppPublisher=Lane
+          DefaultDirName={autopf}\Lane
+          DefaultGroupName=Lane
+          DisableProgramGroupPage=yes
+          PrivilegesRequired=lowest
+          PrivilegesRequiredOverridesAllowed=dialog
+          ArchitecturesAllowed=x64compatible
+          ArchitecturesInstallIn64BitMode=x64compatible
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
+          OutputDir=$outDirAbs
+          OutputBaseFilename=$setupBase
+
+          [Files]
+          Source: "$appDir\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{autoprograms}\Lane"; Filename: "{app}\Lane.exe"
+
+          [Run]
+          Filename: "{app}\Lane.exe"; Description: "Launch Lane"; Flags: nowait postinstall skipifsilent
+          "@
+            $issContent | Out-File -FilePath $issPath -Encoding utf8
+            & $iscc $issPath
+          } else {
+            & $iscc "/O$outDirAbs" "/F$setupBase" $issFile.FullName
+          }
+          if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
+
+          $setupExe = Join-Path $outDirAbs "$setupBase.exe"
+          if (-not (Test-Path $setupExe)) {
+            throw "Expected installer at $setupExe"
+          }
+          if ($signed) {
+            & $signtool.FullName sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $setupExe
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed for $setupExe" }
+          }
+          Get-ChildItem -Path "dist" | Format-Table Name, Length
+
+      - name: Cleanup Windows signing certificate
+        if: always() && matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          Remove-Item -Path (Join-Path $env:RUNNER_TEMP "lane-codesign.pfx") -Force -ErrorAction SilentlyContinue
+          Remove-Item -Path (Join-Path $env:RUNNER_TEMP "Lane.iss") -Force -ErrorAction SilentlyContinue
+
+      # -------------------- Linux (x86_64) --------------------
+      - name: Install GTK4, WebKitGTK & nsh CLI (Linux)
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev clang
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Package Linux tarball & .deb
+        if: matrix.target == 'linux'
+        env:
+          VER: ${{ needs.verify.outputs.version }}
+          BUILD: ${{ needs.verify.outputs.build }}
+        run: |
+          set -euo pipefail
+          nsh --version
+          mkdir -p dist
+
+          nsh package --target linux --app-version "$VER" --build "$BUILD"
+          nsh package --target linux --format deb --app-version "$VER" --build "$BUILD"
+
+          TAR_SRC=$(find .nsh/out -maxdepth 2 -name '*.tar.gz' | head -n 1)
+          if [ -z "$TAR_SRC" ]; then
+            echo "ERROR: Expected Linux .tar.gz archive in .nsh/out" >&2
+            exit 1
+          fi
+          cp "$TAR_SRC" "dist/Lane-${VER}-linux-x86_64.tar.gz"
+
+          DEB_SRC=$(find .nsh/out -maxdepth 2 -name '*.deb' | head -n 1)
+          if [ -z "$DEB_SRC" ]; then
+            echo "ERROR: Expected Linux .deb package in .nsh/out" >&2
+            exit 1
+          fi
+          cp "$DEB_SRC" "dist/Lane-${VER}-linux-x86_64.deb"
+          ls -lh dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Sign update manifest & publish release
+    needs: [verify, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+
+      - name: Check update signing key secret
+        env:
+          NSH_UPDATE_SIGNING_KEY: ${{ secrets.NSH_UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "${NSH_UPDATE_SIGNING_KEY:-}" ]; then
+            echo "ERROR: Missing required secret NSH_UPDATE_SIGNING_KEY." >&2
+            echo "Create a signing key with 'nsh keygen', commit the public key in nsh.json (updater.publicKey), and configure the .secret value as repository secret NSH_UPDATE_SIGNING_KEY." >&2
+            exit 1
+          fi
+
+      - name: Install latest stable nsh CLI (0.9.0+)
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Download previous stable archives for delta patches
+        if: needs.verify.outputs.is_nightly != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p previous
+          PREV_TAG=$(gh release list --exclude-drafts --exclude-pre-releases --limit 5 --json tagName \
+            --jq "[.[] | select(.tagName != \"${TAG}\")][0].tagName // empty" || true)
+          if [ -n "$PREV_TAG" ]; then
+            echo "Downloading previous stable archives from ${PREV_TAG} for zstd delta patches..."
+            gh release download "$PREV_TAG" \
+              --pattern 'Lane-*-*.tar.gz' \
+              --pattern 'Lane-*-*.zip' \
+              --dir previous || true
+          else
+            echo "No previous stable release found; skipping delta patch generation."
+          fi
+          ls -la previous/ || true
+
+      - name: Generate release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VER: ${{ needs.verify.outputs.version }}
+          IS_NIGHTLY: ${{ needs.verify.outputs.is_nightly }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          if [ "$IS_NIGHTLY" = "true" ]; then
+            {
+              echo "# Lane Nightly (${VER})"
+              echo ""
+              echo "Automated rolling prerelease built from \`main\` (\`${GITHUB_SHA}\`)."
+            } > "$NOTES_FILE"
+          else
+            if gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f tag_name="$TAG" \
+              --jq '.body' > "$NOTES_FILE" 2>/dev/null && [ -s "$NOTES_FILE" ]; then
+              echo "Generated GitHub release notes for ${TAG}."
+            else
+              printf '# Lane %s\n\nRelease %s.\n' "$TAG" "$VER" > "$NOTES_FILE"
+            fi
+          fi
+
+      - name: Generate signed update manifest & delta patches
+        env:
+          NSH_UPDATE_SIGNING_KEY: ${{ secrets.NSH_UPDATE_SIGNING_KEY }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VER: ${{ needs.verify.outputs.version }}
+          BUILD: ${{ needs.verify.outputs.build }}
+        run: |
+          set -euo pipefail
+          mkdir -p manifest
+          (
+            umask 077
+            printf '%s\n' "$NSH_UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/update.secret"
+          )
+
+          # Sync ephemeral nsh.json version/build so `nsh update-manifest` parses
+          # <name>-<version>-<os>-<arch> cleanly for both tagged and nightly builds.
+          python3 - <<'PY'
+          import json, os, pathlib
+          p = pathlib.Path("nsh.json")
+          cfg = json.loads(p.read_text(encoding="utf-8"))
+          cfg["version"] = os.environ["VER"]
+          cfg["build"] = int(os.environ["BUILD"])
+          p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+          PY
+
+          ARCHIVES=(
+            "dist/Lane-${VER}-macos-aarch64.tar.gz"
+            "dist/Lane-${VER}-windows-x86_64.zip"
+            "dist/Lane-${VER}-linux-x86_64.tar.gz"
+          )
+          for archive in "${ARCHIVES[@]}"; do
+            if [ ! -f "$archive" ]; then
+              echo "ERROR: Missing expected platform archive: $archive" >&2
+              exit 1
+            fi
+          done
+
+          PREV_ARGS=()
+          if [ -d previous ]; then
+            for prev in previous/Lane-*-*.tar.gz previous/Lane-*-*.zip; do
+              if [ -f "$prev" ]; then
+                PREV_ARGS+=(--previous "$prev")
+              fi
+            done
+          fi
+
+          nsh update-manifest \
+            --entry . \
+            --key "$RUNNER_TEMP/update.secret" \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" \
+            --notes "$RUNNER_TEMP/release-notes.md" \
+            "${PREV_ARGS[@]}" \
+            -o manifest \
+            "${ARCHIVES[@]}"
+
+          test -f manifest/latest.json
+          test -f manifest/latest.json.sig
+          python3 - <<'PY'
+          import json, os, pathlib
+          m = json.loads(pathlib.Path("manifest/latest.json").read_text(encoding="utf-8"))
+          expected = {"macos-aarch64", "windows-x86_64", "linux-x86_64"}
+          actual = set(m.get("platforms", {}).keys())
+          assert m.get("version") == os.environ["VER"], f"Manifest version mismatch: {m.get('version')} != {os.environ['VER']}"
+          assert actual == expected, f"Manifest platforms mismatch: {sorted(actual)} != {sorted(expected)}"
+          print("Verified latest.json:", m["version"], sorted(actual))
+          PY
+          ls -lh manifest/
+
+      - name: Publish GitHub Release atomically
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VER: ${{ needs.verify.outputs.version }}
+          IS_NIGHTLY: ${{ needs.verify.outputs.is_nightly }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+
+          upload_non_manifest_outputs() {
+            gh release upload "$TAG" dist/* --clobber
+            for f in manifest/*; do
+              [ -f "$f" ] || continue
+              case "$(basename "$f")" in
+                latest.json|latest.json.sig) continue ;;
+                *) gh release upload "$TAG" "$f" --clobber ;;
+              esac
+            done
+          }
+
+          if [ "$IS_NIGHTLY" = "true" ]; then
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --prerelease --title "Lane Nightly (${VER})" --notes-file "$NOTES_FILE"
+            else
+              gh release create "$TAG" --prerelease --title "Lane Nightly (${VER})" --notes-file "$NOTES_FILE"
+            fi
+            upload_non_manifest_outputs
+            gh release upload "$TAG" manifest/latest.json manifest/latest.json.sig --clobber
+          else
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release edit "$TAG" --draft --title "Lane ${TAG}" --notes-file "$NOTES_FILE"
+            else
+              gh release create "$TAG" --draft --title "Lane ${TAG}" --notes-file "$NOTES_FILE"
+            fi
+            upload_non_manifest_outputs
+            gh release upload "$TAG" manifest/latest.json manifest/latest.json.sig --clobber
+            gh release edit "$TAG" --draft=false --latest
+          fi
+
+      - name: Cleanup temporary signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/update.secret" "$RUNNER_TEMP/release-notes.md"

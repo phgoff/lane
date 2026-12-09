@@ -76,8 +76,14 @@ codex mcp add lane --url "http://127.0.0.1:43115/mcp"
 
 ## 3. Local asset allowlist
 
-Lane does not read arbitrary filesystem paths. If a local MCP server returns local raster image paths (`png`, `jpg`, `jpeg`, `webp`, `gif`) to render in Chat or pass into `crop_reference_asset`, allowlist those directories with a colon-separated `LANE_ALLOWED_ASSET_ROOTS` environment variable:
+Lane does not read arbitrary filesystem paths. If a local MCP server returns local raster image paths (`png`, `jpg`, `jpeg`, `webp`, `gif`) to render in Chat or pass into `crop_reference_asset`, allowlist those directories with the `LANE_ALLOWED_ASSET_ROOTS` environment variable using your OS path-list separator (`:` on macOS/Linux, `;` on Windows):
 
 ```sh
+# macOS / Linux (colon-separated)
 export LANE_ALLOWED_ASSET_ROOTS="$HOME/DesignAssets/references:$HOME/DesignAssets/generated"
+```
+
+```powershell
+# Windows PowerShell (semicolon-separated)
+$env:LANE_ALLOWED_ASSET_ROOTS = "$HOME\DesignAssets\references;$HOME\DesignAssets\generated"
 ```

@@ -29,7 +29,7 @@ jobs:
       rust: ${{ steps.scope.outputs.rust }}
       frontend: ${{ steps.scope.outputs.frontend }}
       models: ${{ steps.scope.outputs.models }}
-      macos_native: ${{ steps.scope.outputs.macos_native }}
+      native_package: ${{ steps.scope.outputs.native_package }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,13 +62,18 @@ jobs:
               - 'e2e/headless-frame-bridge.ts'
             models:
               - '.agents/skills/verify-*/**'
-            macos_native:
-              - 'ext/core/build.rs'
-              - 'ext/core/src/*.m'
-              - 'ext/core/src/*.h'
-              - 'ext/core/src/snapshots.rs'
-              - 'ext/core/src/assets_ops.rs'
+            native_package:
+              - 'ext/core/**'
+              - '*.ts'
+              - '*.tsx'
+              - 'bridge/**'
+              - 'components/**'
               - 'desktop/**'
+              - 'pages/**'
+              - 'store/**'
+              - 'ui/**'
+              - 'theme.json'
+              - 'assets/**'
               - 'nsh.json'
 
       - id: scope
@@ -79,13 +84,13 @@ jobs:
             echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "frontend=true" >> "$GITHUB_OUTPUT"
             echo "models=true" >> "$GITHUB_OUTPUT"
-            echo "macos_native=true" >> "$GITHUB_OUTPUT"
+            echo "native_package=true" >> "$GITHUB_OUTPUT"
           else
             echo "full=false" >> "$GITHUB_OUTPUT"
             echo "rust=${{ steps.filter.outputs.rust }}" >> "$GITHUB_OUTPUT"
             echo "frontend=${{ steps.filter.outputs.frontend }}" >> "$GITHUB_OUTPUT"
             echo "models=${{ steps.filter.outputs.models }}" >> "$GITHUB_OUTPUT"
-            echo "macos_native=${{ steps.filter.outputs.macos_native }}" >> "$GITHUB_OUTPUT"
+            echo "native_package=${{ steps.filter.outputs.native_package }}" >> "$GITHUB_OUTPUT"
           fi
 
   static-and-hygiene:
@@ -153,8 +158,6 @@ jobs:
           key: tla2tools-1.7.4
 
       - name: Run all TLA+ models in parallel
-        env:
-          XDG_CACHE_HOME: ${{ runner.temp }}/../.cache
         run: |
           export XDG_CACHE_HOME="$HOME/.cache"
           sh scripts/check-models.sh --models-only
@@ -166,7 +169,7 @@ jobs:
       needs.changes.outputs.full == 'true' ||
       needs.changes.outputs.frontend == 'true' ||
       needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -181,9 +184,9 @@ jobs:
           path: |
             ~/.nsh
             ~/.local/bin/nsh
-          key: nsh-cli-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.toml') }}
+          key: nsh-cli-0.9-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.toml', 'nsh.json') }}
 
-      - name: Install nsh CLI
+      - name: Install latest stable nsh CLI (0.9.0+)
         if: steps.nsh-cache.outputs.cache-hit != 'true'
         run: |
           curl -fsSL https://nsh.dev/install.sh | sh
@@ -195,6 +198,9 @@ jobs:
         run: |
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Verify nsh version
+        run: nsh --version
 
       - uses: actions/cache@v4
         with:
@@ -218,7 +224,7 @@ jobs:
   macos-native-build:
     name: macOS native Rust & .app bundle
     needs: changes
-    if: needs.changes.outputs.full == 'true' || needs.changes.outputs.macos_native == 'true'
+    if: needs.changes.outputs.full == 'true' || needs.changes.outputs.native_package == 'true'
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
@@ -248,9 +254,9 @@ jobs:
           path: |
             ~/.nsh
             ~/.local/bin/nsh
-          key: nsh-cli-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.toml') }}
+          key: nsh-cli-0.9-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.toml', 'nsh.json') }}
 
-      - name: Install nsh CLI
+      - name: Install latest stable nsh CLI (0.9.0+)
         if: steps.nsh-macos-cache.outputs.cache-hit != 'true'
         run: curl -fsSL https://nsh.dev/install.sh | sh
 
@@ -261,10 +267,121 @@ jobs:
 
       - name: Test macOS Objective-C/AppKit Rust crate & package .app
         run: |
+          nsh --version
           cargo test --locked --manifest-path ext/core/Cargo.toml --quiet
           cargo clippy --locked --manifest-path ext/core/Cargo.toml --all-targets -- -D warnings
           nsh package --target macos
           test -d ".nsh/out/Lane.app"
+
+  linux-native-package:
+    name: Linux native GTK4 & WebKitGTK package
+    needs: changes
+    if: needs.changes.outputs.full == 'true' || needs.changes.outputs.native_package == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+
+      - name: Install GTK4 & WebKitGTK build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev clang
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/cache@v4
+        id: nsh-linux-cache
+        with:
+          path: |
+            ~/.nsh
+            ~/.local/bin/nsh
+          key: nsh-cli-0.9-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.toml', 'nsh.json') }}
+
+      - name: Install latest stable nsh CLI (0.9.0+)
+        if: steps.nsh-linux-cache.outputs.cache-hit != 'true'
+        run: curl -fsSL https://nsh.dev/install.sh | sh
+
+      - name: Add nsh to PATH
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            .nsh/rust/target
+          key: nsh-linux-pkg-target-${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
+          restore-keys: |
+            nsh-linux-pkg-target-
+
+      - name: Package Linux bundle
+        run: |
+          nsh --version
+          nsh package --target linux
+          ls -la .nsh/out/*.tar.gz
+
+  windows-native-build:
+    name: Windows native Rust, NSH & .zip package
+    needs: changes
+    if: needs.changes.outputs.full == 'true' || needs.changes.outputs.native_package == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          filter: blob:none
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ext/core -> target
+          shared-key: windows-rust-core
+
+      - uses: actions/cache@v4
+        with:
+          path: .nsh/rust/target
+          key: nsh-windows-rust-target-${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
+          restore-keys: |
+            nsh-windows-rust-target-
+
+      - name: Install latest stable nsh CLI (0.9.0+)
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          foreach ($dir in @(
+            "$env:USERPROFILE\.local\bin",
+            "$env:USERPROFILE\.nsh\bin",
+            "$env:LOCALAPPDATA\nsh\bin",
+            "$env:LOCALAPPDATA\Programs\nsh"
+          )) {
+            if (Test-Path $dir) {
+              $env:Path = "$dir;$env:Path"
+              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+          nsh --version
+
+      - name: Run Windows Rust tests, clippy, nsh check/build & package
+        shell: pwsh
+        run: |
+          cargo test --locked --manifest-path ext/core/Cargo.toml
+          cargo clippy --locked --manifest-path ext/core/Cargo.toml --all-targets -- -D warnings
+          nsh check
+          nsh build
+          nsh package --target windows
+          $zip = Get-ChildItem -Path ".nsh/out" -Filter "*.zip" | Select-Object -First 1
+          if (-not $zip) {
+            throw "Expected Windows .zip archive in .nsh/out"
+          }
+          Write-Host "Packaged Windows archive: $($zip.FullName)"
 
   ci-gate:
     name: CI Gate
@@ -275,6 +392,8 @@ jobs:
       - tla-models
       - nsh-check-build-test
       - macos-native-build
+      - linux-native-package
+      - windows-native-build
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -300,4 +419,6 @@ jobs:
           check_job "tla-models" "${{ needs.tla-models.result }}"
           check_job "nsh-check-build-test" "${{ needs.nsh-check-build-test.result }}"
           check_job "macos-native-build" "${{ needs.macos-native-build.result }}"
+          check_job "linux-native-package" "${{ needs.linux-native-package.result }}"
+          check_job "windows-native-build" "${{ needs.windows-native-build.result }}"
           echo "All required CI checks passed."
