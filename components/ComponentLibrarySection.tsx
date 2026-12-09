@@ -44,7 +44,7 @@ export function ComponentLibrarySection(props: {
           <Each of={items()} key={(item) => item.id}>
             {(item) => (
               <View testID={`component-row-${item().id}`} class="h-7 flex-row items-center gap-1.5 px-1.5 rounded-[5px] corner-squircle hover:bg-field">
-                <UiIcon name="Layers" size={11.5} tone="icon-muted" />
+                <UiIcon name="Component" size={11.5} tone="icon-muted" />
                 <Text class={`flex-1 min-w-0 text-foreground ${CTRL} line-clamp-1`}>{item().name}</Text>
                 <UiButton
                   testID={`component-insert-${item().id}`} label="Insert" size="sm" variant="secondary"
@@ -68,14 +68,13 @@ export function ComponentLibrarySection(props: {
   );
 }
 
-export function SaveComponentTrigger(props: {
+export function SaveComponentBar(props: {
   slug: string;
   frameFile: string;
   selector: string;
-  defaultName: string;
   disabled?: boolean;
+  onClose: () => void;
 }) {
-  const open = signal(false);
   const draft = signal("");
   let inputFocused = false;
 
@@ -86,13 +85,7 @@ export function SaveComponentTrigger(props: {
   };
   cleanup(() => setFocused(false));
 
-  const closeForm = () => { open.set(false); setFocused(false); };
-  const toggleForm = () => {
-    if (open()) { closeForm(); return; }
-    draft.set("");
-    open.set(true);
-  };
-
+  const closeForm = () => { setFocused(false); props.onClose(); };
   const submit = () => {
     if (props.disabled) return;
     const name = draft().trim();
@@ -101,23 +94,35 @@ export function SaveComponentTrigger(props: {
   };
 
   return (
-    <View class="gap-1.5">
-      <UiButton
-        testID="save-element-component-btn" label="Save component" icon="Plus" size="sm" variant="secondary"
-        active={open()} disabled={Boolean(props.disabled)} onPress={toggleForm} class="self-start"
+    <View testID="save-component-bar" class="flex-row items-center gap-1.5 border-b border-hairline px-3 py-2">
+      <Input
+        testID="save-component-name-input"
+        autoFocus
+        accessibilityLabel="Component name"
+        placeholder="Component name"
+        value={draft()}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onChange={({ value }) => draft.set(value)}
+        onSubmit={submit}
+        class={`h-6 min-w-0 flex-1 rounded-md corner-squircle border border-hairline bg-field px-2 text-foreground focus:border-ring ${CTRL}`}
       />
-      <If when={open()}>
-        <View class="flex-row items-center gap-1.5">
-          <Input
-            testID="save-component-name-input" accessibilityLabel="Component name" placeholder="Component name"
-            value={draft()} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
-            onChange={({ value }) => draft.set(value)} onSubmit={submit}
-            class={`h-6 min-w-0 flex-1 rounded-md corner-squircle border border-hairline bg-field px-2 text-foreground focus:border-ring ${CTRL}`}
-          />
-          <UiButton testID="confirm-save-component-btn" label="Save" size="sm" variant="secondary" disabled={Boolean(props.disabled) || !draft().trim()} onPress={submit} />
-          <UiIconButton icon="X" size={11} accessibilityLabel="Cancel saving component" tooltip="Cancel" onPress={closeForm} class="size-6" />
-        </View>
-      </If>
+      <UiButton
+        testID="confirm-save-component-btn"
+        label="Save"
+        size="sm"
+        variant="primary"
+        disabled={Boolean(props.disabled) || !draft().trim()}
+        onPress={submit}
+      />
+      <UiIconButton
+        icon="X"
+        size={11}
+        accessibilityLabel="Cancel saving component"
+        tooltip="Cancel"
+        onPress={closeForm}
+        class="size-6"
+      />
     </View>
   );
 }

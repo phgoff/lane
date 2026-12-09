@@ -27,7 +27,9 @@ import {
   isInlineEditing,
   isResolvableReferenceSrc,
   layersForFrame,
+  localFrameHtml,
   pickedElements,
+  redoProject,
   referenceAssetUrl,
   referencesForProject,
   resolvePinReferenceSource,
@@ -44,6 +46,7 @@ import {
   toggleCommandPalette,
   toggleLayerExpanded,
   toggleLeftSidebar,
+  undoProject,
   updatePickedElementStyles,
 } from "../store";
 import { HUGEICONS_DATA } from "../ui/hugeicons-data";
@@ -878,5 +881,60 @@ test("inline-edit overlay repositions caret inside target and unselects cleanly 
     setDomInlineEditing(false);
     setPickedElement(null);
     setActiveFrameId(null);
+  }
+});
+
+test("consecutive discrete element edits create separate undo steps while style scrubs coalesce", () => {
+  const slug = "discrete-undo-repro";
+  const starter = cloneStarterProject();
+  const frame = must(starter.project.frames[0], "frame");
+  seedProjectInMemory({ ...starter, slug, source: "sample" });
+  setActiveProjectSlug(slug);
+  setActiveFrameId(frame.id);
+  try {
+    const htmlWithCount = (count: number) =>
+      `<!doctype html><html><body><main>${Array.from({ length: count }, (_, i) => `<p>Item ${i + 1}</p>`).join("")}</main></body></html>`;
+
+    const dispatchEdit = (prop: string, html: string) =>
+      handleWebViewBridgeMessage(slug, JSON.stringify({ type: "design:element-edit", prop, html }), frame.id);
+
+    // Seed baseline state, then simulate 3 rapid Cmd+V pastes well inside the 1200ms coalesce window.
+    dispatchEdit("text", htmlWithCount(1));
+    dispatchEdit("paste", htmlWithCount(2));
+    dispatchEdit("paste", htmlWithCount(3));
+    dispatchEdit("paste", htmlWithCount(4));
+
+    expect(localFrameHtml(slug, frame)).toBe(htmlWithCount(4));
+    expect(undoProject(slug)).toBe(true);
+    expect(localFrameHtml(slug, frame)).toBe(htmlWithCount(3));
+    expect(undoProject(slug)).toBe(true);
+    expect(localFrameHtml(slug, frame)).toBe(htmlWithCount(2));
+    expect(undoProject(slug)).toBe(true);
+    expect(localFrameHtml(slug, frame)).toBe(htmlWithCount(1));
+
+    // Redo steps back forward one paste at a time.
+    expect(redoProject(slug)).toBe(true);
+    expect(localFrameHtml(slug, frame)).toBe(htmlWithCount(2));
+
+    // Duplicate, quickAdd, and position edits also undo one step at a time.
+    for (const prop of ["duplicate", "quickAdd", "position"]) {
+      const a = `<!doctype html><html><body><main><p>${prop}-a</p></main></body></html>`;
+      const b = `<!doctype html><html><body><main><p>${prop}-b</p></main></body></html>`;
+      dispatchEdit(prop, a);
+      dispatchEdit(prop, b);
+      expect(undoProject(slug)).toBe(true);
+      expect(localFrameHtml(slug, frame)).toBe(a);
+    }
+
+    // Continuous style edits on the same property still coalesce into a single undo step.
+    const beforeOpacity = localFrameHtml(slug, frame);
+    dispatchEdit("opacity", `<!doctype html><html><body><main style="opacity:0.8"></main></body></html>`);
+    dispatchEdit("opacity", `<!doctype html><html><body><main style="opacity:0.6"></main></body></html>`);
+    dispatchEdit("opacity", `<!doctype html><html><body><main style="opacity:0.4"></main></body></html>`);
+    expect(undoProject(slug)).toBe(true);
+    expect(localFrameHtml(slug, frame)).toBe(beforeOpacity);
+  } finally {
+    setActiveFrameId(null);
+    setActiveProjectSlug(null);
   }
 });

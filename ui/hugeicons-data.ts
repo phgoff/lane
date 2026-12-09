@@ -947,6 +947,12 @@ export const HUGEICONS_DATA = {
         "d": "M15 4L19 8L15 12"
       }
     ]
+  ],
+  "Component": [
+    ["path", { "d": "M12 3L15.25 6.25L12 9.5L8.75 6.25Z" }],
+    ["path", { "d": "M17.75 8.75L21 12L17.75 15.25L14.5 12Z" }],
+    ["path", { "d": "M12 14.5L15.25 17.75L12 21L8.75 17.75Z" }],
+    ["path", { "d": "M6.25 8.75L9.5 12L6.25 15.25L3 12Z" }]
   ]
 } as const satisfies Record<string, readonly HugeIconPrimitive[]>;
 

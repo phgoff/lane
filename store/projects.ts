@@ -50,6 +50,7 @@ const localUndoStacks: Record<string, LocalHistoryStep[]> = {};
 const localRedoStacks: Record<string, LocalHistoryStep[]> = {};
 const lastKnownFrameHtml: Record<string, string> = {};
 const EDIT_COALESCE_MS = 1200;
+const DISCRETE_HTML_EDITS = new Set(["delete", "paste", "duplicate", "quickAdd", "text", "position"]);
 let lastEditMeta: { key: string; ts: number } | null = null;
 const lastRevisions: Record<string, string> = {};
 
@@ -342,6 +343,7 @@ function commitManifestUpdate(
     publishManifest(slug, nextProject);
     setSaveStatus("Saved (local)");
   }
+  if (recordCheckpoint) lastEditMeta = null;
   syncHistoryFlags(slug);
   return true;
 }
@@ -448,7 +450,7 @@ export function updateFrame(
     frames: entry.project.frames.map((f) => (f.id === frameId ? { ...f, ...patch } : f)),
   });
   if (!commitManifestUpdate(slug, entry.project, nextProject, !coalesce)) return false;
-  lastEditMeta = { key: fieldKey, ts: now };
+  lastEditMeta = forceCheckpoint ? null : { key: fieldKey, ts: now };
   return true;
 }
 
@@ -591,7 +593,8 @@ export function saveFrameHtmlCoalesced(
   if (!entry || !frame || frame.locked || isAgentBusy(slug)) return false;
   const fullKey = `${slug}:${frameId}:html:${editKey}`;
   const now = Date.now();
-  const coalesce = shouldCoalesceEdit(fullKey, now, editKey === "delete");
+  const forceCheckpoint = DISCRETE_HTML_EDITS.has(editKey);
+  const coalesce = shouldCoalesceEdit(fullKey, now, forceCheckpoint);
   if (entry.source === "rust") {
     try {
       const revision = nativeSaveFrameHtml(slug, frame.file, nextHtml, !coalesce);
@@ -607,7 +610,7 @@ export function saveFrameHtmlCoalesced(
     }
     lastKnownFrameHtml[`${slug}:${frame.file}`] = nextHtml;
   }
-  lastEditMeta = editKey === "delete" ? null : { key: fullKey, ts: now };
+  lastEditMeta = forceCheckpoint ? null : { key: fullKey, ts: now };
   syncHistoryFlags(slug);
   setSaveStatus("Saved");
   return true;

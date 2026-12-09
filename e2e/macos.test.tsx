@@ -41,6 +41,11 @@ test("copies a selected element into another frame and undoes only the paste", a
   await app.waitFor('text:h1 · "Your cart"');
   await app.press('text:h1 · "Your cart"');
   await app.waitFor("Text");
+  await app.waitFor("id:save-element-component-btn");
+  const saveBtn = must(app.layout("id:save-element-component-btn"), "save component CTA layout");
+  const deleteBtn = must(app.layout("id:delete-element"), "delete CTA layout");
+  expect(Math.abs(saveBtn.y - deleteBtn.y)).toBeLessThanOrEqual(2);
+  await app.screenshot(".e2e-shots/30-inspector-header-ctas-light.png");
   const sourceFontSize = app.value("label:Font size");
   await app.keyboard.press("mod+c");
   await app.press("id:frame-header-web-page");
@@ -51,6 +56,16 @@ test("copies a selected element into another frame and undoes only the paste", a
   await app.screenshot(".e2e-shots/30-element-pasted-light.png");
   await app.setColorScheme("dark");
   await app.screenshot(".e2e-shots/30-element-pasted-dark.png");
+  await app.setColorScheme("light");
+  // Paste two more times in rapid succession; each paste must stay a sibling with its own Undo step.
+  await app.keyboard.press("mod+v");
+  await app.waitUntil(() => app.count('text:h1 · "Your cart"') === 3);
+  await app.keyboard.press("mod+v");
+  await app.waitUntil(() => app.count('text:h1 · "Your cart"') === 4);
+  await app.keyboard.press("mod+z");
+  await app.waitUntil(() => app.count('text:h1 · "Your cart"') === 3);
+  await app.keyboard.press("mod+z");
+  await app.waitUntil(() => app.count('text:h1 · "Your cart"') === 2);
   await app.keyboard.press("mod+z");
   await app.waitUntil(() => app.count('text:h1 · "Your cart"') === 1);
   await app.press('text:h1 · "Your cart"');
@@ -58,6 +73,18 @@ test("copies a selected element into another frame and undoes only the paste", a
   await app.waitUntil(() => app.count('text:h1 · "Your cart"') === 0);
   await app.keyboard.press("mod+z");
   await app.waitUntil(() => app.count('text:h1 · "Your cart"') === 1);
+  // Save component CTA in the top header bar opens an unobstructed inline bar and saves cleanly.
+  await app.press('text:h1 · "Your cart"');
+  await app.press("id:save-element-component-btn");
+  await app.waitFor("id:save-component-bar");
+  await app.screenshot(".e2e-shots/30-save-component-bar-light.png");
+  await app.setColorScheme("dark");
+  await app.screenshot(".e2e-shots/30-save-component-bar-dark.png");
+  await app.setColorScheme("light");
+  await app.type("id:save-component-name-input", "Header Title");
+  expect(app.value("id:save-component-name-input")).toBe("Header Title");
+  await app.press("id:confirm-save-component-btn");
+  await app.waitFor("id:component-row-header-title", { timeout: 6000 });
 });
 
 test("deleting an element preserves the live frame document and supports Undo", async () => {
