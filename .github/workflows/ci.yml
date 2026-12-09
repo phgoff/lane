@@ -64,7 +64,8 @@ jobs:
               - '.agents/skills/verify-*/**'
             macos_native:
               - 'ext/core/build.rs'
-              - 'ext/core/src/webview_snapshot.m'
+              - 'ext/core/src/*.m'
+              - 'ext/core/src/*.h'
               - 'ext/core/src/snapshots.rs'
               - 'ext/core/src/assets_ops.rs'
               - 'desktop/**'
@@ -166,7 +167,7 @@ jobs:
       needs.changes.outputs.frontend == 'true' ||
       needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -195,10 +196,16 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
         with:
-          workspaces: .nsh/rust -> target
-          shared-key: nsh-rust-target
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            .nsh/rust/target
+          key: nsh-rust-target-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
+          restore-keys: |
+            nsh-rust-target-${{ runner.os }}-
 
       - name: Typecheck (TypeScript 7) & bundle
         run: |
@@ -213,7 +220,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.full == 'true' || needs.changes.outputs.macos_native == 'true'
     runs-on: macos-latest
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -227,6 +234,13 @@ jobs:
         with:
           workspaces: ext/core -> target
           shared-key: macos-rust-core
+
+      - uses: actions/cache@v4
+        with:
+          path: .nsh/rust/target
+          key: nsh-macos-rust-target-${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
+          restore-keys: |
+            nsh-macos-rust-target-
 
       - uses: actions/cache@v4
         id: nsh-macos-cache

@@ -1497,6 +1497,7 @@ fn try_macos_vision_cutout(_image: &mut RgbaImage, _border: Option<Rgb>) -> bool
     false
 }
 
+#[cfg(target_os = "macos")]
 fn defringe_edges(image: &mut RgbaImage, background: Rgb) {
     for pixel in image.pixels_mut() {
         let alpha = pixel[3];

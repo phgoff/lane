@@ -1741,9 +1741,6 @@ mod native_ffi {
 mod native_ffi {
     pub(super) type TiledCapture = (Vec<u8>, Vec<(usize, Vec<u8>)>);
     pub(super) type OverviewCallback<'a> = &'a mut dyn FnMut(&[u8]);
-    pub(super) fn capture_canvas_tiled(_: &str, _: &str, _: &str, _: &str, _: i32, _: i32) -> Option<TiledCapture> {
-        None
-    }
     pub(super) fn capture_canvas_tiled_with_progress(
         _: &str,
         _: &str,
