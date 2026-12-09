@@ -1,11 +1,12 @@
 import { cleanup, colorScheme, signal, Text, token, View } from "nsh";
 import { Button, Slider, type SelectItem, type SliderValue } from "nsh/base";
 import { ColorTokenPopover } from "./ColorTokenPopover";
-import { SaveComponentTrigger } from "./ComponentLibrarySection";
+import { SaveComponentBar } from "./ComponentLibrarySection";
 import { studioTokensForProject } from "../store";
 import type { PickedElement } from "../types";
 import {
   formatShortcut,
+  toolTooltip,
   UiButton,
   UiIcon,
   UiIconButton,
@@ -273,6 +274,7 @@ export function ElementInspector(props: {
   const blurPopoverOpen = signal(false);
   const blurModeOverride = signal<"backdrop" | "layer" | null>(null);
   const quickAddOpen = signal(false);
+  const saveComponentOpen = signal(false);
 
   const el = () => props.element;
   const styles = () => el().styles;
@@ -517,9 +519,11 @@ export function ElementInspector(props: {
               <Button
                 disabled={props.disabled}
                 accessibilityLabel="Quick add element"
-                class="size-6 items-center justify-center rounded-md hover:bg-field"
+                tooltip={quickAddOpen() ? undefined : toolTooltip("Quick add element")}
+                class="size-6 items-center justify-center rounded-md corner-squircle hover:bg-field disabled:opacity-40"
+                classList={{ "bg-selection-row": quickAddOpen() }}
               >
-                <UiIcon name="Plus" size={12} tone="icon" />
+                <UiIcon name="Plus" size={12.5} tone={quickAddOpen() ? "foreground" : "icon"} />
               </Button>
             }
           >
@@ -574,19 +578,37 @@ export function ElementInspector(props: {
               </Button>
             </View>
           </UiPopover>
+          <If when={Boolean(props.frameFile)}>
+            <UiIconButton
+              testID="save-element-component-btn"
+              icon="Component"
+              size={12.5}
+              active={saveComponentOpen()}
+              disabled={props.disabled}
+              accessibilityLabel="Save as component"
+              tooltip={saveComponentOpen() ? undefined : "Save as component"}
+              tooltipPlacement="top"
+              onPress={() => saveComponentOpen.update((v) => !v)}
+              class="size-6"
+            />
+          </If>
           <UiIconButton
             icon="Copy"
+            size={12.5}
             accessibilityLabel="Copy element"
             tooltip={`Copy element (${formatShortcut("mod+c")})`}
             onPress={props.onCopy}
+            class="size-6"
           />
           <UiIconButton
             testID="delete-element"
             icon="Trash2"
+            size={12.5}
             accessibilityLabel="Delete element"
             tooltip={`Delete element (${formatShortcut("delete")})`}
             disabled={props.disabled}
             onPress={() => props.onDelete(el().selector)}
+            class="size-6"
           />
           <UiButton
             label="Frame"
@@ -597,16 +619,14 @@ export function ElementInspector(props: {
         </View>
       </View>
 
-      <If when={Boolean(props.frameFile)}>
-        <View class="border-b border-hairline px-3 py-2">
-          <SaveComponentTrigger
-            slug={props.slug}
-            frameFile={props.frameFile ?? ""}
-            selector={el().selector}
-            defaultName={el().tagName}
-            disabled={props.disabled}
-          />
-        </View>
+      <If when={Boolean(props.frameFile) && saveComponentOpen()}>
+        <SaveComponentBar
+          slug={props.slug}
+          frameFile={props.frameFile ?? ""}
+          selector={el().selector}
+          disabled={props.disabled}
+          onClose={() => saveComponentOpen.set(false)}
+        />
       </If>
 
       <If when={Boolean(props.disabled)}>

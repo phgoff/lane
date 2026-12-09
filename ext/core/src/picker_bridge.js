@@ -989,9 +989,15 @@
     return clone.outerHTML;
   };
 
+  let lastCopiedEls = [];
+  let lastPastedEls = [];
+  const NON_CONTAINER_PASTE_SELECTOR =
+    "p,h1,h2,h3,h4,h5,h6,span,a,button,label,li,dt,dd,td,th,small,strong,em,b,i,u,code,pre,blockquote,img,svg,input,textarea,select,option,video,audio,canvas,iframe,br,hr,area,embed,link,meta,source,track,wbr";
+
   window.__laneCopyPath = (selectorOrList, cut = false) => safe(() => {
     const sources = topLevelOnly(resolveSelectors(selectorOrList));
     if (sources.length === 0) return;
+    lastCopiedEls = sources;
     const themeColors = collectThemeColors(), selectors = sources.map(cssSelector);
     postToHost({ type: "design:element-copy", html: sources.map((s) => cloneWithInlineStyles(s, themeColors)).join("\n") });
     if (cut) postToHost({ type: "design:delete-element", selector: selectors[0], selectors });
@@ -1015,16 +1021,36 @@
     }
   };
 
+  const shouldPasteAsSibling = (target) => {
+    if (!target || target === document.body || target === document.documentElement || target.tagName === "MAIN") return false;
+    if (!target.parentElement || target.parentElement === document.documentElement) return false;
+    return target.matches(NON_CONTAINER_PASTE_SELECTOR) || lastCopiedEls.includes(target) || lastPastedEls.includes(target);
+  };
+
+  const insertPastedClones = (topClones, selector) => {
+    const raw = selector ? document.querySelector(selector) : null;
+    const target = raw && !isPickUi(raw) ? raw : null;
+    if (target && shouldPasteAsSibling(target)) {
+      let after = target;
+      for (const clone of topClones) {
+        target.parentElement.insertBefore(clone, after.nextSibling);
+        after = clone;
+      }
+      return;
+    }
+    const container = target && !target.matches(NON_CONTAINER_PASTE_SELECTOR)
+      ? target : (document.querySelector("main") || document.body);
+    for (const clone of topClones) container.appendChild(clone);
+  };
+
   window.__lanePasteElement = (html, selector) => safe(() => {
     const template = document.createElement("template");
     template.innerHTML = html;
     const topClones = Array.from(template.content.children);
     if (topClones.length === 0) return;
     remapPastedIds(topClones.flatMap((c) => [c, ...c.querySelectorAll("*")]));
-    const target = selector ? document.querySelector(selector) : null;
-    const container = target && !isPickUi(target) && !target.matches("input,img,br,hr,area,embed,link,meta,source,track,wbr")
-      ? target : (document.querySelector("main") || document.body);
-    for (const clone of topClones) container.appendChild(clone);
+    insertPastedClones(topClones, selector);
+    lastPastedEls = topClones;
     selectedEls = topClones;
     renderSelectionBoxes(); commitDomEdit("paste", topClones, true);
   });
