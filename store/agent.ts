@@ -2032,7 +2032,7 @@ function launchSquadWorkerForFrame(
     "Teammates are building the other frames simultaneously in parallel.",
     `- Call get_context(frames: ["${frame.id}"], includeTokens: true) once so you match _system/tokens.json & design.md. Do NOT re-fetch external references or read other screens.`,
     `- Apply changes ONLY to files: [{ frameId: "${frame.id}", ... }] (do NOT pass tokensPatch or designMd, and do NOT modify other frames).`,
-    "- Keep it fast and lean: use <dl-icon> (Phosphor) instead of raw SVG icons, at most 1 custom image if needed, targeted edit_file for any follow-up fix, and at most 1 get_design_screenshot check.",
+    "- Keep it fast and lean: use <lane-icon> (Phosphor) instead of raw SVG icons, at most 1 custom image if needed, targeted edit_file for any follow-up fix, and at most 1 get_design_screenshot check.",
     `- Build "${frame.title}" with working interactive JS, Light/Dark parity, and zero warnings, then reply in 1 short line.`,
   ].join("\n");
 

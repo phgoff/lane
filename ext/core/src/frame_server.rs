@@ -186,7 +186,7 @@ pub(crate) fn render_url_to_png_with_chromium(
         "PNG capture requires Chrome, Chromium, or Edge (or set LANE_CHROME_BIN)".to_string()
     })?;
     let tmp_dir = tempfile::Builder::new()
-        .prefix("dl-chrome-")
+        .prefix("lane-chrome-")
         .tempdir()
         .map_err(|e| format!("Failed creating temp screenshot dir: {e}"))?;
     let shot_path = tmp_dir.path().join("chrome-frame.png");
@@ -461,7 +461,7 @@ fn resolve_safe_frame_file(proj_dir: &Path, rel_file: &str) -> Result<std::path:
 pub fn sanitize_saved_frame_html(html: &str) -> String {
     static INJECTED_STYLES: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r#"(?is)<style\b[^>]*\b(?:data-lane-scrollbars|data-design-lab-scrollbars|data-lane-theme|data-lane-safe-area)\b[^>]*>.*?</style>\s*"#,
+            r#"(?is)<style\b[^>]*\b(?:data-lane-scrollbars|data-lane-theme|data-lane-safe-area)\b[^>]*>.*?</style>\s*"#,
         )
         .unwrap()
     });
@@ -693,15 +693,15 @@ pub fn suggest_phosphor_icons(name: &str, limit: usize) -> Vec<String> {
     scored.into_iter().take(limit).map(|(_, s)| s).collect()
 }
 
-/// Replaces `<dl-icon name="..." weight="..." size="..."></dl-icon>` with inline Phosphor SVGs
+/// Replaces `<lane-icon name="..." weight="..." size="..."></lane-icon>` with inline Phosphor SVGs
 /// for standalone HTML exports and QuickLook PNG thumbnails.
-pub fn inline_dl_icons(html: &str) -> String {
-    if !html.contains("<dl-icon") {
+pub fn inline_lane_icons(html: &str) -> String {
+    if !html.contains("<lane-icon") {
         return html.to_string();
     }
     let mut out = String::with_capacity(html.len() + 512);
     let mut rest = html;
-    while let Some(start) = rest.find("<dl-icon") {
+    while let Some(start) = rest.find("<lane-icon") {
         out.push_str(&rest[..start]);
         let after_start = &rest[start..];
         let Some(gt) = after_start.find('>') else {
@@ -711,8 +711,8 @@ pub fn inline_dl_icons(html: &str) -> String {
         let open_tag = &after_start[..=gt];
         let consumed = if open_tag.ends_with("/>") {
             gt + 1
-        } else if let Some(close_rel) = after_start[gt + 1..].find("</dl-icon>") {
-            gt + 1 + close_rel + "</dl-icon>".len()
+        } else if let Some(close_rel) = after_start[gt + 1..].find("</lane-icon>") {
+            gt + 1 + close_rel + "</lane-icon>".len()
         } else {
             gt + 1
         };
@@ -766,7 +766,7 @@ fn handle_phosphor_icon_request(relative: &str, request: Request) {
 }
 
 fn build_standalone_html(proj_dir: &Path, rel_file: &str) -> Result<String, String> {
-    crate::html_export::build_single(proj_dir, rel_file).map(|document| inline_dl_icons(&document.html))
+    crate::html_export::build_single(proj_dir, rel_file).map(|document| inline_lane_icons(&document.html))
 }
 
 fn resolve_export_path(slug: &str, rel_file: &str, ext: &str, dest_path: Option<&str>) -> PathBuf {
@@ -796,7 +796,7 @@ pub fn export_html_in_dir(
         (crate::html_export::build_prototype(proj_dir, project, frames, start)?, "prototype.html")
     };
     let target = resolve_export_path(slug, filename, "html", dest_path);
-    let exported_html = inline_dl_icons(&document.html);
+    let exported_html = inline_lane_icons(&document.html);
     crate::atomic_write_file(&target, &exported_html, "exported HTML")?;
     Ok(crate::html_export::HtmlExportResult {
         path: target.to_string_lossy().into_owned(),
@@ -837,7 +837,7 @@ pub fn render_frame_png(
         inject_theme(&mut html, theme);
     }
     let tmp_dir = std::env::temp_dir().join(format!(
-        "dl-export-{}-{}",
+        "lane-export-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -2031,7 +2031,7 @@ fn handle_frame_request(ctx: &ServerCtx, request: Request) {
     if url == "/healthz" {
         return handle_healthz_request(ctx.port, request);
     }
-    if let Some(relative) = url.strip_prefix("/__dl/phosphor/") {
+    if let Some(relative) = url.strip_prefix("/__lane/phosphor/") {
         return handle_phosphor_icon_request(relative, request);
     }
     if url == "/_plugin/asset" {
@@ -2222,7 +2222,7 @@ fn start_loopback_server_with_options(
                 let path = request.url().split_once('?').map_or(request.url(), |(p, _)| p);
                 if path == "/mcp" || path.starts_with("/mcp/") {
                     let mcp_ctx = Arc::clone(&ctx);
-                    if let Err(err) = thread::Builder::new().name("dl-mcp-http".into()).spawn(move || {
+                    if let Err(err) = thread::Builder::new().name("lane-mcp-http".into()).spawn(move || {
                         crate::builtin_mcp::handle(&mcp_ctx.design_root, &mcp_ctx.origin, request);
                     }) {
                         eprintln!("lane: failed to spawn MCP handler thread: {err}");
@@ -3415,7 +3415,7 @@ process.stdout.write(JSON.stringify({ beforePause, pausedQueues, duringPause, af
         )
         .unwrap();
 
-        let mut resp = ureq::get(&format!("{}/__dl/phosphor/regular/coffee.svg", server.origin))
+        let mut resp = ureq::get(&format!("{}/__lane/phosphor/regular/coffee.svg", server.origin))
             .call()
             .expect("expected 200 for official Phosphor coffee icon");
         assert_eq!(resp.status().as_u16(), 200);
@@ -3426,19 +3426,19 @@ process.stdout.write(JSON.stringify({ beforePause, pausedQueues, duringPause, af
         let body = resp.body_mut().read_to_string().unwrap();
         assert!(body.contains("<svg") && body.contains("viewBox=\"0 0 256 256\""));
 
-        let fill_resp = ureq::get(&format!("{}/__dl/phosphor/fill/bookmark-simple.svg", server.origin))
+        let fill_resp = ureq::get(&format!("{}/__lane/phosphor/fill/bookmark-simple.svg", server.origin))
             .call()
             .expect("expected 200 for Phosphor fill weight");
         assert_eq!(fill_resp.status().as_u16(), 200);
 
         assert!(matches!(
-            ureq::get(&format!("{}/__dl/phosphor/regular/nonexistent-icon-xyz.svg", server.origin)).call(),
+            ureq::get(&format!("{}/__lane/phosphor/regular/nonexistent-icon-xyz.svg", server.origin)).call(),
             Err(ureq::Error::StatusCode(404))
         ));
 
-        let html = r#"<button><dl-icon name="coffee" weight="bold" size="20"></dl-icon></button>"#;
-        let inlined = inline_dl_icons(html);
-        assert!(!inlined.contains("<dl-icon"), "{inlined}");
+        let html = r#"<button><lane-icon name="coffee" weight="bold" size="20"></lane-icon></button>"#;
+        let inlined = inline_lane_icons(html);
+        assert!(!inlined.contains("<lane-icon"), "{inlined}");
         assert!(inlined.contains("width=\"20\" height=\"20\""), "{inlined}");
         assert!(inlined.contains("<svg "), "{inlined}");
     }
@@ -3656,7 +3656,7 @@ process.stdout.write(JSON.stringify({ beforePause, pausedQueues, duringPause, af
         );
         dirty = dirty.replace(
             "</head>",
-            "<style data-design-lab-scrollbars>body{}</style><style data-lane-scrollbars>body{}</style></head>",
+            "<style data-lane-theme>body{}</style><style data-lane-scrollbars>body{}</style></head>",
         );
 
         let dir = tempfile::tempdir().unwrap();
@@ -3664,7 +3664,7 @@ process.stdout.write(JSON.stringify({ beforePause, pausedQueues, duringPause, af
         save_frame_html_in_dir(dir.path(), "pages/demo.html", &dirty).unwrap();
         let saved = fs::read_to_string(dir.path().join("pages/demo.html")).unwrap();
         assert!(!saved.contains("data-lane-scrollbars"), "{saved}");
-        assert!(!saved.contains("data-design-lab-scrollbars"), "{saved}");
+        assert!(!saved.contains("data-lane-theme"), "{saved}");
         assert!(!saved.contains("data-lane-theme"), "{saved}");
         assert!(!saved.contains("data-lane-safe-area"), "{saved}");
         assert!(!saved.contains("data-lane-bridge"), "{saved}");

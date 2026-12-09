@@ -111,8 +111,8 @@ document.addEventListener("click", event => {
 }, true);
 "#;
 const PROTOTYPE_NAVIGATION: &str = r#"
-const stage = document.querySelector(".dl-stage");
-const scrim = document.querySelector(".dl-scrim");
+const stage = document.querySelector(".lane-stage");
+const scrim = document.querySelector(".lane-scrim");
 const frames = Array.from(document.querySelectorAll("iframe"));
 const historyStack = [];
 const EASING = "cubic-bezier(0.32, 0.72, 0, 1)";
@@ -889,19 +889,19 @@ pub fn build_prototype(
 <title>{title}</title>
 <style>
 html, body {{ margin: 0; width: 100%; height: 100%; overflow: hidden; color-scheme: light dark; display: flex; align-items: center; justify-content: center; background: Canvas; }}
-.dl-stage {{ position: relative; overflow: hidden; transform-origin: center center; }}
+.lane-stage {{ position: relative; overflow: hidden; transform-origin: center center; }}
 iframe {{ position: absolute; inset: 0; display: block; border: 0; width: 100%; height: 100%; transform-origin: center center; will-change: transform, opacity; }}
 iframe[hidden] {{ display: none; }}
-.dl-scrim {{ position: absolute; inset: 0; pointer-events: none; background: rgba(0, 0, 0, 0.28); opacity: 0; z-index: 2; will-change: opacity; }}
+.lane-scrim {{ position: absolute; inset: 0; pointer-events: none; background: rgba(0, 0, 0, 0.28); opacity: 0; z-index: 2; will-change: opacity; }}
 @media (prefers-reduced-motion: reduce) {{
-  iframe, .dl-scrim {{ transition: none !important; animation: none !important; }}
+  iframe, .lane-scrim {{ transition: none !important; animation: none !important; }}
 }}
 </style>
 </head>
 <body>
-<div class="dl-stage">
+<div class="lane-stage">
 {body}
-<div class="dl-scrim" aria-hidden="true"></div>
+<div class="lane-scrim" aria-hidden="true"></div>
 </div>
 <script>
 {PROTOTYPE_NAVIGATION}

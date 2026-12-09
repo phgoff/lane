@@ -131,38 +131,38 @@ const MOTION_CRAFT_CSS: &str = r#".tactile {
 .tactile:active {
   transform: scale(0.96);
 }
-@keyframes dl-blur-in {
+@keyframes lane-blur-in {
   from { opacity: 0; filter: blur(10px); transform: translateY(6px); }
   to { opacity: 1; filter: blur(0); transform: translateY(0); }
 }
-@keyframes dl-blur-out {
+@keyframes lane-blur-out {
   from { opacity: 1; filter: blur(0); transform: translateY(0); }
   to { opacity: 0; filter: blur(10px); transform: translateY(-4px); }
 }
-.dl-blur-in {
-  animation: dl-blur-in var(--dur-base, 280ms) var(--ease-out-enter, ease-out) both;
+.lane-blur-in {
+  animation: lane-blur-in var(--dur-base, 280ms) var(--ease-out-enter, ease-out) both;
 }
-.dl-blur-out {
-  animation: dl-blur-out var(--dur-fast, 180ms) var(--ease-continuity, ease-in) both;
+.lane-blur-out {
+  animation: lane-blur-out var(--dur-fast, 180ms) var(--ease-continuity, ease-in) both;
 }
-@keyframes dl-enter-up {
+@keyframes lane-enter-up {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
 }
 .enter-stagger > * {
-  animation: dl-enter-up var(--dur-base, 280ms) var(--ease-out-enter, ease-out) both;
+  animation: lane-enter-up var(--dur-base, 280ms) var(--ease-out-enter, ease-out) both;
 }
 .enter-stagger > :nth-child(2) { animation-delay: calc(1 * var(--stagger, 45ms)); }
 .enter-stagger > :nth-child(3) { animation-delay: calc(2 * var(--stagger, 45ms)); }
 .enter-stagger > :nth-child(4) { animation-delay: calc(3 * var(--stagger, 45ms)); }
 .enter-stagger > :nth-child(5) { animation-delay: calc(4 * var(--stagger, 45ms)); }
 .enter-stagger > :nth-child(6) { animation-delay: calc(5 * var(--stagger, 45ms)); }
-@keyframes dl-ambient-float {
+@keyframes lane-ambient-float {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-4px); }
 }
 .ambient-float {
-  animation: dl-ambient-float 3.6s ease-in-out infinite;
+  animation: lane-ambient-float 3.6s ease-in-out infinite;
 }
 .tabular-num {
   font-variant-numeric: tabular-nums;
@@ -176,8 +176,8 @@ const MOTION_CRAFT_CSS: &str = r#".tactile {
 }
 @media (prefers-reduced-motion: reduce) {
   .tactile,
-  .dl-blur-in,
-  .dl-blur-out,
+  .lane-blur-in,
+  .lane-blur-out,
   .enter-stagger > *,
   .ambient-float {
     animation: none !important;
@@ -592,8 +592,8 @@ mod tests {
             );
         }
         assert!(IOS_27_GLASS_CSS.contains("inset 0 1px 0 rgba(255, 255, 255, 0.22)"));
-        assert!(MOTION_CRAFT_CSS.contains("@keyframes dl-blur-in"));
-        assert!(MOTION_CRAFT_CSS.contains("@keyframes dl-blur-out"));
+        assert!(MOTION_CRAFT_CSS.contains("@keyframes lane-blur-in"));
+        assert!(MOTION_CRAFT_CSS.contains("@keyframes lane-blur-out"));
         assert!(MOTION_CRAFT_CSS.contains("@media (prefers-reduced-motion: reduce)"));
         assert!(IOS_CONSUMER_CSS.contains(".ios-floating-tabs"));
         assert!(WEB_EDITORIAL_CSS.contains("var(--tracking-display"));

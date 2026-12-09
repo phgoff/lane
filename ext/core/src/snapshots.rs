@@ -1110,7 +1110,7 @@ impl CapturePool {
         for idx in 0..workers.max(1) {
             let p = Arc::clone(&pool);
             let _ = std::thread::Builder::new()
-                .name(format!("dl-snapshot-{idx}"))
+                .name(format!("lane-snapshot-{idx}"))
                 .spawn(move || p.worker_loop());
         }
         pool

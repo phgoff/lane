@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       job:
-        description: 'Run only a specific job (saves private-repo minutes) or all'
+        description: 'Run all CI jobs or target a single job'
         required: true
-        default: windows
+        default: all
         type: choice
         options:
           - windows
@@ -106,26 +106,25 @@ jobs:
             set_out run_linux_package "$([ "$job" = "linux-package" ] || [ "$job" = "all" ] && echo true || echo false)"
             set_out run_windows "$([ "$job" = "windows" ] || [ "$job" = "all" ] && echo true || echo false)"
           elif [ "$event" != "pull_request" ] || [ "${{ steps.filter.outputs.full }}" = "true" ]; then
-            # Automatic pushes/PRs run only cheap 1x Ubuntu verification jobs.
-            # Heavy native packaging jobs (10x macOS, 2x Windows, Linux release) run on demand via workflow_dispatch or release.yml.
             set_out run_static true
             set_out run_rust true
             set_out run_models true
             set_out run_nsh true
-            set_out run_macos false
-            set_out run_linux_package false
-            set_out run_windows false
+            set_out run_macos true
+            set_out run_linux_package true
+            set_out run_windows true
           else
             rust="${{ steps.filter.outputs.rust }}"
             frontend="${{ steps.filter.outputs.frontend }}"
             models="${{ steps.filter.outputs.models }}"
+            native_package="${{ steps.filter.outputs.native_package }}"
             set_out run_static true
             set_out run_rust "$rust"
             set_out run_models "$([ "$models" = "true" ] || [ "$rust" = "true" ] || [ "$frontend" = "true" ] && echo true || echo false)"
             set_out run_nsh "$([ "$frontend" = "true" ] || [ "$rust" = "true" ] && echo true || echo false)"
-            set_out run_macos false
-            set_out run_linux_package false
-            set_out run_windows false
+            set_out run_macos "$native_package"
+            set_out run_linux_package "$native_package"
+            set_out run_windows "$native_package"
           fi
 
   static-and-hygiene:
@@ -334,7 +333,7 @@ jobs:
       - name: Install GTK4 & WebKitGTK build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev clang
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libwayland-dev clang
 
       - uses: dtolnay/rust-toolchain@stable
 

@@ -57,18 +57,18 @@
     if (!posted) safe(() => { if (window.parent && window.parent !== window) window.parent.postMessage(message, "*"); });
   };
 
-  // Built-in <dl-icon> Phosphor Icons Web Component (served locally via /__dl/phosphor/)
+  // Built-in <lane-icon> Phosphor Icons Web Component (served locally via /__lane/phosphor/)
   safe(() => {
-    if (typeof customElements === "undefined" || customElements.get("dl-icon")) return;
+    if (typeof customElements === "undefined" || customElements.get("lane-icon")) return;
     const cache = new Map(), WEIGHTS = new Set(["thin", "light", "regular", "bold", "fill", "duotone"]);
     const fetchSvg = (w, n) => {
       const k = `${w}/${n}`;
       if (!cache.has(k)) {
-        cache.set(k, fetch(`/__dl/phosphor/${encodeURIComponent(w)}/${encodeURIComponent(n)}.svg`).then((r) => (r.ok ? r.text() : null)).catch(() => null));
+        cache.set(k, fetch(`/__lane/phosphor/${encodeURIComponent(w)}/${encodeURIComponent(n)}.svg`).then((r) => (r.ok ? r.text() : null)).catch(() => null));
       }
       return cache.get(k);
     };
-    class DlIconElement extends HTMLElement {
+    class LaneIconElement extends HTMLElement {
       static get observedAttributes() { return ["name", "weight", "size"]; }
       connectedCallback() { this.renderIcon(); }
       attributeChangedCallback() { this.renderIcon(); }
@@ -90,7 +90,7 @@
         });
       }
     }
-    customElements.define("dl-icon", DlIconElement);
+    customElements.define("lane-icon", LaneIconElement);
   });
 
   const acceptSelectionRevision = (rev) => {
@@ -109,13 +109,13 @@
     const target = scopeEl instanceof Element ? scopeEl : document.documentElement;
     if (!target) return;
     if (!replayStyleEl?.isConnected) {
-      replayStyleEl = mkUi("", document.head || document.documentElement, ".dl-replay-reset,.dl-replay-reset *{animation:none!important;transition:none!important;}", "style");
+      replayStyleEl = mkUi("", document.head || document.documentElement, ".lane-replay-reset,.lane-replay-reset *{animation:none!important;transition:none!important;}", "style");
     }
     const prev = replayRafs.get(target);
     if (prev) cancelAnimationFrame(prev);
-    target.classList.add("dl-replay-reset");
+    target.classList.add("lane-replay-reset");
     void target.getBoundingClientRect();
-    replayRafs.set(target, requestAnimationFrame(() => { replayRafs.delete(target); target.classList.remove("dl-replay-reset"); }));
+    replayRafs.set(target, requestAnimationFrame(() => { replayRafs.delete(target); target.classList.remove("lane-replay-reset"); }));
   };
 
   const readPreviewStates = () => {
@@ -377,15 +377,15 @@
       link.setAttribute("rel", "stylesheet"); link.setAttribute("href", href);
       s.replaceWith(link);
     });
-    clone.querySelectorAll("[data-lane-bridge],[data-lane-pick-ui],[data-lane-theme],[data-lane-safe-area],[data-lane-scrollbars],[data-design-lab-scrollbars]").forEach((n) => n.remove());
+    clone.querySelectorAll("[data-lane-bridge],[data-lane-pick-ui],[data-lane-theme],[data-lane-safe-area],[data-lane-scrollbars]").forEach((n) => n.remove());
     let keptColorScheme = false;
     clone.querySelectorAll('meta[name="color-scheme"]').forEach((m) => {
       if (keptColorScheme) m.remove();
       else keptColorScheme = true;
     });
     clone.querySelectorAll("[contenteditable]").forEach((n) => n.removeAttribute("contenteditable"));
-    clone.classList.remove("dl-replay-reset");
-    clone.querySelectorAll(".dl-replay-reset").forEach((n) => n.classList.remove("dl-replay-reset"));
+    clone.classList.remove("lane-replay-reset");
+    clone.querySelectorAll(".lane-replay-reset").forEach((n) => n.classList.remove("lane-replay-reset"));
     return "<!doctype html>\n" + clone.outerHTML;
   };
 
@@ -1051,10 +1051,10 @@
   const ensureGoogleFontLoaded = (fontFamilyValue) => safe(() => {
     const primary = String(fontFamilyValue || "").split(",")[0].replace(/["']/g, "").trim().toLowerCase();
     const spec = GOOGLE_FONT_SPECS[primary];
-    if (!spec || !document.head || document.head.querySelector(`link[data-dl-font="${primary}"]`)) return;
+    if (!spec || !document.head || document.head.querySelector(`link[data-lane-font="${primary}"]`)) return;
     const link = document.createElement("link");
     link.rel = "stylesheet"; link.href = `https://fonts.googleapis.com/css2?family=${spec}&display=swap`;
-    link.setAttribute("data-dl-font", primary); document.head.appendChild(link);
+    link.setAttribute("data-lane-font", primary); document.head.appendChild(link);
   });
 
   const patchStyles = (selectorOrList, stylesObj, commit = true) => safe(() => {

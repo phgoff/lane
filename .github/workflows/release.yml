@@ -4,8 +4,7 @@ on:
   push:
     tags:
       - 'v*'
-  # Nightly builds are triggered manually via workflow_dispatch (channel: nightly)
-  # to avoid burning private-repo runner minutes on an automatic daily 3-OS cron.
+  # Nightly prereleases are triggered on demand via workflow_dispatch (channel: nightly).
   workflow_dispatch:
     inputs:
       channel:

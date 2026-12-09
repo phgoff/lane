@@ -201,9 +201,9 @@ fn inspect_frame_icons_and_svgs(html: &str) -> (Vec<UnknownIconIssue>, usize, us
     let mut unknown_icons: Vec<UnknownIconIssue> = Vec::new();
     let has_phosphor = crate::frame_server::phosphor_assets_root().is_some();
 
-    if has_phosphor && markup.contains("<dl-icon") {
+    if has_phosphor && markup.contains("<lane-icon") {
         let mut rest = markup.as_str();
-        while let Some(idx) = rest.find("<dl-icon") {
+        while let Some(idx) = rest.find("<lane-icon") {
             let after = &rest[idx..];
             let Some(gt) = after.find('>') else {
                 break;
@@ -1358,7 +1358,7 @@ fn audit_frame_icons_and_taste(
             severity: AuditSeverity::Error,
             target: frame.file.clone(),
             message: format!(
-                "Frame `{}` references unknown Phosphor icon `<dl-icon name=\"{name}\" weight=\"{weight}\">`.{suggest_text}",
+                "Frame `{}` references unknown Phosphor icon `<lane-icon name=\"{name}\" weight=\"{weight}\">`.{suggest_text}",
                 frame.title
             ),
             hint: "Use a valid official Phosphor icon name (regular, bold, light, thin, fill, duotone).".into(),
@@ -1370,10 +1370,10 @@ fn audit_frame_icons_and_taste(
             severity: AuditSeverity::Warning,
             target: frame.file.clone(),
             message: format!(
-                "Frame `{}` hand-codes {raw_small_icons} raw inline <svg> UI icons instead of official Phosphor <dl-icon>.",
+                "Frame `{}` hand-codes {raw_small_icons} raw inline <svg> UI icons instead of official Phosphor <lane-icon>.",
                 frame.title
             ),
-            hint: "Replace hand-coded UI <svg> icons with `<dl-icon name=\"...\" size=\"18\" weight=\"regular|bold|fill|duotone\"></dl-icon>` (Phosphor Icons only).".into(),
+            hint: "Replace hand-coded UI <svg> icons with `<lane-icon name=\"...\" size=\"18\" weight=\"regular|bold|fill|duotone\"></lane-icon>` (Phosphor Icons only).".into(),
         });
     }
     if unstructured_large_svgs > 0 {
@@ -1830,7 +1830,7 @@ mod tests {
             concat!(
                 "<!doctype html><head><link rel=\"stylesheet\" href=\"../_system/tokens.css\"></head>",
                 "<body style=\"padding-top: var(--safe-top, 54px); background: var(--color-bg); color: var(--color-text-primary);\">",
-                "<dl-icon name=\"not-a-real-phosphor-icon\" weight=\"regular\"></dl-icon>",
+                "<lane-icon name=\"not-a-real-phosphor-icon\" weight=\"regular\"></lane-icon>",
                 "<svg width=\"16\" height=\"16\"><path d=\"M0 0h16\"/></svg>",
                 "<svg width=\"18\" height=\"18\"><path d=\"M0 0h18\"/></svg>",
                 "<svg viewBox=\"0 0 400 300\">{}</svg>",
@@ -1853,7 +1853,7 @@ mod tests {
     }
 
     #[test]
-    fn ignores_border_none_resets_and_script_template_dl_icons() {
+    fn ignores_border_none_resets_and_script_template_lane_icons() {
         let dir = temp_dir("false-positive-guards");
         fs::create_dir_all(dir.join("pages")).unwrap();
         crate::studio::derive_palette_in_dir(&dir, "false-positive-guards", "#0F766E", TokenMode::Dark)
@@ -1874,7 +1874,7 @@ mod tests {
                 "<button style=\"border:none;\">C</button><button style=\"border:none;\">D</button>",
                 "<button style=\"border:none;\">E</button><button style=\"border:none;\">F</button>",
                 "<button style=\"box-shadow: none;\">G</button>",
-                "<script>const tpl = '<dl-icon name=\"' + iconName + '\" weight=\"regular\"></dl-icon>';</script>",
+                "<script>const tpl = '<lane-icon name=\"' + iconName + '\" weight=\"regular\"></lane-icon>';</script>",
                 "</main></body>"
             ),
         )

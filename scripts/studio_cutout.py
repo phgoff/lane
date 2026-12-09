@@ -62,7 +62,7 @@ def cutout_birefnet(in_path: Path, out_path: Path, model_name: str, upscale: int
     from pymatting import estimate_foreground_ml
     from rembg import new_session, remove
 
-    with tempfile.TemporaryDirectory(prefix="dl-cutout-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="lane-cutout-") as tmp:
         tmp_dir = Path(tmp)
         work_path = upscale_metal(in_path, upscale, tmp_dir) if upscale > 1 else in_path
 
@@ -88,7 +88,7 @@ def cutout_birefnet(in_path: Path, out_path: Path, model_name: str, upscale: int
 
 
 def upscale_only(in_path: Path, out_path: Path, upscale: int) -> None:
-    with tempfile.TemporaryDirectory(prefix="dl-upscale-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="lane-upscale-") as tmp:
         tmp_dir = Path(tmp)
         up = upscale_metal(in_path, upscale, tmp_dir)
         shutil.copyfile(up, out_path)
