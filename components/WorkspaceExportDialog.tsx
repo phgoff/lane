@@ -197,7 +197,7 @@ function copyButtonLabel(format: ExportFormat): string {
 function copySuccessMessage(format: ExportFormat): string {
   switch (format) {
     case "figma-svg":
-      return "Copied Figma SVG — paste directly in Figma";
+      return "Copied Figma SVG. Paste directly in Figma.";
     case "react-tailwind":
       return "Copied React + Tailwind code";
     case "swiftui":
@@ -242,7 +242,7 @@ function formatCodePreviewMeta(code: string): string {
 function truncateCodePreview(code: string): string {
   if (code.length <= PREVIEW_CHAR_LIMIT) return code;
   const clipped = code.slice(0, PREVIEW_CHAR_LIMIT);
-  return `${clipped}\n… (preview truncated — full ${formatByteSize(code.length)} will be copied or saved)`;
+  return `${clipped}\n... (preview truncated, full ${formatByteSize(code.length)} will be copied or saved)`;
 }
 
 function visibleProjectFrames(slug: string): DesignFrame[] {
