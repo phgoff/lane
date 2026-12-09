@@ -2,9 +2,11 @@
 use crate::acp;
 use crate::audit::{audit_project_dir, AuditDiagnostic};
 use crate::checkpoints::{safe_path, CheckpointStore, FileChanges};
+use crate::schema::{DesignFrame, DesignProject};
 use nsh_core::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +15,7 @@ use std::time::Duration;
 
 const CANDIDATE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const MAX_IN_FLIGHT_RACE_TURNS: usize = 4;
+const BASELINE_FILE: &str = "_baseline.json";
 static ACTIVE_RUNS: LazyLock<Mutex<HashMap<PathBuf, RaceSession>>> = LazyLock::new(Mutex::default);
 
 struct RaceTurnLimiter {
@@ -134,6 +137,14 @@ struct RaceMetadata {
     session: RaceSession,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     winner_audit_summary: Option<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct RaceBaseline {
+    #[serde(default)]
+    file_hashes: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    manifest: Option<DesignProject>,
 }
 
 fn next_race_id() -> String {
@@ -469,6 +480,7 @@ pub fn start_race_slots_in_dir(
     let race_dir = race_dir_for(proj_dir, &race_id)?;
     fs::create_dir_all(&race_dir)
         .map_err(|e| format!("Failed creating race workspace: {e}"))?;
+    let baseline = capture_baseline(proj_dir)?;
 
     let (target_frame_id, target_file) = parse_target_screen(trimmed, proj_dir);
     let target_viewport = parse_target_viewport(trimmed);
@@ -556,6 +568,7 @@ pub fn start_race_slots_in_dir(
         candidates,
     };
 
+    atomic_write_json(&race_dir.join(BASELINE_FILE), &baseline)?;
     atomic_write_json(&race_dir.join("race.json"), &session)?;
     Ok(session)
 }
@@ -600,39 +613,368 @@ fn files_identical(a: &Path, b: &Path) -> Result<bool, String> {
     }
 }
 
+fn relative_key(relative: &Path) -> String {
+    relative
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn is_ignored_promotion_path(relative: &Path) -> bool {
+    relative == Path::new("_system/comments.json")
+        || relative == Path::new("canvas-references.json")
+        || relative == Path::new("_system").join(crate::oplog::FILE_NAME)
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    use std::fmt::Write as _;
+    use std::io::Read;
+
+    let mut file = fs::File::open(path).map_err(|err| format!("Open {}: {err}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|err| format!("Read {}: {err}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+fn collect_baseline_hashes(
+    root: &Path,
+    relative: &Path,
+    hashes: &mut BTreeMap<String, String>,
+) -> Result<(), String> {
+    let dir = root.join(relative);
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Ok(());
+    };
+    for entry in entries {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let name = entry.file_name();
+        if name == "_races" || name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let rel = relative.join(name);
+        if is_ignored_promotion_path(&rel) {
+            continue;
+        }
+        let kind = entry.file_type().map_err(|err| err.to_string())?;
+        if kind.is_dir() {
+            collect_baseline_hashes(root, &rel, hashes)?;
+        } else if kind.is_file() {
+            hashes.insert(relative_key(&rel), sha256_file_hex(&entry.path())?);
+        }
+    }
+    Ok(())
+}
+
+fn capture_baseline(proj_dir: &Path) -> Result<RaceBaseline, String> {
+    let mut file_hashes = BTreeMap::new();
+    collect_baseline_hashes(proj_dir, Path::new(""), &mut file_hashes)?;
+    let manifest = crate::checkpoints::read_manifest_only(proj_dir).ok();
+    Ok(RaceBaseline { file_hashes, manifest })
+}
+
+fn read_baseline(race_dir: &Path) -> Option<RaceBaseline> {
+    let raw = fs::read_to_string(race_dir.join(BASELINE_FILE)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+struct PromotionContext<'a> {
+    proj_dir: &'a Path,
+    winner_dir: &'a Path,
+    prev_winner_dir: Option<PathBuf>,
+    sibling_dirs: Vec<PathBuf>,
+    baseline: Option<RaceBaseline>,
+    target_frame_id: Option<&'a str>,
+    target_file: Option<&'a str>,
+}
+
+fn is_target_file(ctx: &PromotionContext<'_>, relative: &Path) -> bool {
+    let Some(target) = ctx.target_file else {
+        return false;
+    };
+    relative_key(relative) == target.replace('\\', "/")
+}
+
+fn is_reverting_previous_winner(
+    ctx: &PromotionContext<'_>,
+    relative: &Path,
+    winner_path: &Path,
+) -> Result<bool, String> {
+    let Some(prev_dir) = &ctx.prev_winner_dir else {
+        return Ok(false);
+    };
+    let prev_path = prev_dir.join(relative);
+    if !prev_path.is_file() || files_identical(winner_path, &prev_path)? {
+        return Ok(false);
+    }
+    files_identical(&prev_path, &ctx.proj_dir.join(relative))
+}
+
+fn all_siblings_identical(
+    ctx: &PromotionContext<'_>,
+    relative: &Path,
+    winner_path: &Path,
+) -> Result<bool, String> {
+    if ctx.sibling_dirs.is_empty() {
+        return Ok(false);
+    }
+    for sib in &ctx.sibling_dirs {
+        if !files_identical(winner_path, &sib.join(relative))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn should_apply_candidate_file(
+    ctx: &PromotionContext<'_>,
+    relative: &Path,
+    winner_path: &Path,
+) -> Result<bool, String> {
+    if is_target_file(ctx, relative) {
+        return Ok(true);
+    }
+    if let Some(baseline) = &ctx.baseline {
+        let key = relative_key(relative);
+        let winner_hash = sha256_file_hex(winner_path)?;
+        if baseline.file_hashes.get(&key) != Some(&winner_hash) {
+            return Ok(true);
+        }
+        return is_reverting_previous_winner(ctx, relative, winner_path);
+    }
+    if is_reverting_previous_winner(ctx, relative, winner_path)? {
+        return Ok(true);
+    }
+    Ok(!all_siblings_identical(ctx, relative, winner_path)?)
+}
+
 fn collect_promotion_files(
-    src: &Path,
-    proj_dir: &Path,
+    ctx: &PromotionContext<'_>,
     relative: &Path,
     changes: &mut FileChanges,
 ) -> Result<(), String> {
-    let dir = src.join(relative);
+    let dir = ctx.winner_dir.join(relative);
     for entry in fs::read_dir(&dir).map_err(|err| format!("Read {}: {err}", dir.display()))? {
         let entry = entry.map_err(|err| err.to_string())?;
         let name = entry.file_name();
         if name == "_races" || name.to_string_lossy().starts_with('.') {
             continue;
         }
-        let relative = relative.join(name);
-        if relative == Path::new("_system/comments.json")
-            || relative == Path::new("canvas-references.json")
-            || relative == Path::new("_system").join(crate::oplog::FILE_NAME)
-        {
+        let rel = relative.join(name);
+        if rel == Path::new("manifest.json") || is_ignored_promotion_path(&rel) {
             continue;
         }
         let kind = entry.file_type().map_err(|err| err.to_string())?;
         if kind.is_dir() {
-            collect_promotion_files(src, proj_dir, &relative, changes)?;
+            collect_promotion_files(ctx, &rel, changes)?;
         } else if kind.is_file() {
             let path = entry.path();
-            if files_identical(&path, &proj_dir.join(&relative))? {
+            if files_identical(&path, &ctx.proj_dir.join(&rel))? {
+                continue;
+            }
+            if !should_apply_candidate_file(ctx, &rel, &path)? {
                 continue;
             }
             let bytes = fs::read(&path).map_err(|err| format!("Read {}: {err}", path.display()))?;
-            changes.insert(relative, Some(bytes));
+            changes.insert(rel, Some(bytes));
         }
     }
     Ok(())
+}
+
+fn find_frame<'a>(frames: &'a [DesignFrame], id: &str, file: &str) -> Option<&'a DesignFrame> {
+    frames.iter().find(|f| f.id == id).or_else(|| frames.iter().find(|f| f.file == file))
+}
+
+fn find_frame_index(frames: &[DesignFrame], id: &str, file: &str) -> Option<usize> {
+    frames
+        .iter()
+        .position(|f| f.id == id)
+        .or_else(|| frames.iter().position(|f| f.file == file))
+}
+
+fn merge_frame_entry(
+    live: &DesignFrame,
+    winner: &DesignFrame,
+    base: Option<&DesignFrame>,
+) -> DesignFrame {
+    let mut merged = winner.clone();
+    if let Some(b) = base {
+        if winner.x == b.x && winner.y == b.y {
+            merged.x = live.x;
+            merged.y = live.y;
+        }
+        if winner.hidden == b.hidden {
+            merged.hidden = live.hidden;
+        }
+        if winner.locked == b.locked {
+            merged.locked = live.locked;
+        }
+        if winner.status == b.status {
+            merged.status = live.status;
+        }
+    }
+    merged
+}
+
+fn merge_manifest_header(
+    merged: &mut DesignProject,
+    winner: &DesignProject,
+    base: Option<&DesignProject>,
+    prev: Option<&DesignProject>,
+    siblings: &[DesignProject],
+) {
+    let name_changed = match base {
+        Some(b) => winner.name != b.name,
+        None => !siblings.is_empty() && siblings.iter().any(|s| s.name != winner.name),
+    };
+    let name_revert = prev.is_some_and(|p| p.name != winner.name && p.name == merged.name);
+    if name_changed || name_revert {
+        merged.name = winner.name.clone();
+    }
+
+    let summary_changed = match base {
+        Some(b) => winner.summary != b.summary,
+        None => !siblings.is_empty() && siblings.iter().any(|s| s.summary != winner.summary),
+    };
+    let summary_revert = prev.is_some_and(|p| p.summary != winner.summary && p.summary == merged.summary);
+    if summary_changed || summary_revert {
+        merged.summary = winner.summary.clone();
+    }
+
+    let rounds_changed = match base {
+        Some(b) => winner.rounds != b.rounds,
+        None => !siblings.is_empty() && siblings.iter().any(|s| s.rounds != winner.rounds),
+    };
+    let rounds_revert = prev.is_some_and(|p| p.rounds != winner.rounds && p.rounds == merged.rounds);
+    if rounds_changed || rounds_revert {
+        merged.rounds = winner.rounds.clone();
+    }
+}
+
+fn merge_manifest_for_promotion(
+    ctx: &PromotionContext<'_>,
+    changes: &mut FileChanges,
+) -> Result<(), String> {
+    let winner_manifest = crate::checkpoints::read_manifest_only(ctx.winner_dir)?;
+    let Ok(proj_manifest) = crate::checkpoints::read_manifest_only(ctx.proj_dir) else {
+        let path = ctx.winner_dir.join("manifest.json");
+        let bytes = fs::read(&path).map_err(|err| format!("Read {}: {err}", path.display()))?;
+        changes.insert(PathBuf::from("manifest.json"), Some(bytes));
+        return Ok(());
+    };
+    let base_manifest = ctx.baseline.as_ref().and_then(|b| b.manifest.as_ref());
+    let prev_manifest = ctx
+        .prev_winner_dir
+        .as_deref()
+        .and_then(|d| crate::checkpoints::read_manifest_only(d).ok());
+    let sibling_manifests: Vec<DesignProject> = ctx
+        .sibling_dirs
+        .iter()
+        .filter_map(|d| crate::checkpoints::read_manifest_only(d).ok())
+        .collect();
+
+    let target_missing = ctx
+        .target_frame_id
+        .zip(ctx.target_file)
+        .is_some_and(|(id, file)| {
+            find_frame(&winner_manifest.frames, id, file).is_some()
+                && find_frame(&proj_manifest.frames, id, file).is_none()
+        });
+
+    if !target_missing {
+        if let Some(base) = base_manifest {
+            if winner_manifest == *base && prev_manifest.as_ref().is_none_or(|p| p == base) {
+                return Ok(());
+            }
+        } else if !sibling_manifests.is_empty()
+            && sibling_manifests.iter().all(|s| s == &winner_manifest)
+        {
+            return Ok(());
+        }
+    }
+
+    let mut merged = proj_manifest.clone();
+    merge_manifest_header(
+        &mut merged,
+        &winner_manifest,
+        base_manifest,
+        prev_manifest.as_ref(),
+        &sibling_manifests,
+    );
+    for page in &winner_manifest.pages {
+        if !merged.pages.iter().any(|p| p.id == page.id) {
+            merged.pages.push(page.clone());
+        }
+    }
+    if let (Some(base), Some(prev)) = (base_manifest, prev_manifest.as_ref()) {
+        merged.frames.retain(|lf| {
+            let added_only_by_prev = find_frame(&base.frames, &lf.id, &lf.file).is_none()
+                && find_frame(&winner_manifest.frames, &lf.id, &lf.file).is_none()
+                && find_frame(&prev.frames, &lf.id, &lf.file) == Some(lf);
+            !added_only_by_prev
+        });
+    }
+    for wf in &winner_manifest.frames {
+        let bf = base_manifest.and_then(|b| find_frame(&b.frames, &wf.id, &wf.file));
+        let pf = prev_manifest
+            .as_ref()
+            .and_then(|p| find_frame(&p.frames, &wf.id, &wf.file));
+        let is_target = ctx.target_frame_id == Some(wf.id.as_str())
+            || ctx.target_file == Some(wf.file.as_str());
+        let winner_changed = match base_manifest {
+            Some(_) => bf != Some(wf),
+            None => !(sibling_manifests
+                .iter()
+                .all(|s| find_frame(&s.frames, &wf.id, &wf.file) == Some(wf))
+                && !sibling_manifests.is_empty()),
+        };
+        if let Some(idx) = find_frame_index(&merged.frames, &wf.id, &wf.file) {
+            let reverting_prev = pf.is_some_and(|p| p != wf && *p == merged.frames[idx]);
+            if winner_changed || reverting_prev {
+                merged.frames[idx] = merge_frame_entry(&merged.frames[idx], wf, bf);
+            }
+        } else {
+            let newly_added = match base_manifest {
+                Some(_) => bf.is_none(),
+                None => !(sibling_manifests
+                    .iter()
+                    .all(|s| find_frame(&s.frames, &wf.id, &wf.file).is_some())
+                    && !sibling_manifests.is_empty()),
+            };
+            if newly_added || is_target {
+                merged.frames.push(wf.clone());
+            }
+        }
+    }
+
+    if merged != proj_manifest {
+        let mut body = serde_json::to_string_pretty(&merged)
+            .map_err(|err| format!("Serialize merged manifest.json: {err}"))?;
+        body.push('\n');
+        changes.insert(PathBuf::from("manifest.json"), Some(body.into_bytes()));
+    }
+    Ok(())
+}
+
+fn collect_candidate_promotion_changes(
+    ctx: &PromotionContext<'_>,
+    changes: &mut FileChanges,
+) -> Result<(), String> {
+    collect_promotion_files(ctx, Path::new(""), changes)?;
+    merge_manifest_for_promotion(ctx, changes)
 }
 
 pub fn promote_winner_in_dir(
@@ -673,8 +1015,28 @@ pub fn promote_winner_in_dir(
     }
     let winner_dir = candidate_dir(&race_dir, candidate_id)?;
     crate::checkpoints::read_manifest_only(&winner_dir)?;
+    let prev_winner_dir = session
+        .winner_candidate_id
+        .as_deref()
+        .filter(|prev| *prev != candidate_id)
+        .and_then(|prev| candidate_dir(&race_dir, prev).ok());
+    let sibling_dirs = session
+        .candidates
+        .iter()
+        .filter(|cand| cand.candidate_id != candidate_id)
+        .filter_map(|cand| candidate_dir(&race_dir, &cand.candidate_id).ok())
+        .collect();
+    let promo_ctx = PromotionContext {
+        proj_dir,
+        winner_dir: &winner_dir,
+        prev_winner_dir,
+        sibling_dirs,
+        baseline: read_baseline(&race_dir),
+        target_frame_id: session.target_frame_id.as_deref(),
+        target_file: session.target_file.as_deref(),
+    };
     let mut changes = FileChanges::new();
-    collect_promotion_files(&winner_dir, proj_dir, Path::new(""), &mut changes)?;
+    collect_candidate_promotion_changes(&promo_ctx, &mut changes)?;
 
     if session.winner_candidate_id.as_deref() != Some(candidate_id) {
         let previous_summary = metadata.winner_audit_summary.replace(winner.summary.clone());
@@ -1930,8 +2292,18 @@ mod tests {
         fs::write(cand_dir.join("pages/home.html"), "<!doctype html><body>Updated</body>").unwrap();
         fs::write(cand_dir.join("references/new-ref.png"), b"added-ref").unwrap();
 
+        let race_dir = dir.join("_races").join(&session.race_id);
+        let promo_ctx = PromotionContext {
+            proj_dir: &dir,
+            winner_dir: &cand_dir,
+            prev_winner_dir: None,
+            sibling_dirs: vec![PathBuf::from(&session.candidates[1].workspace_dir)],
+            baseline: read_baseline(&race_dir),
+            target_frame_id: session.target_frame_id.as_deref(),
+            target_file: session.target_file.as_deref(),
+        };
         let mut changes = FileChanges::new();
-        collect_promotion_files(&cand_dir, &dir, Path::new(""), &mut changes).unwrap();
+        collect_candidate_promotion_changes(&promo_ctx, &mut changes).unwrap();
         assert!(changes.contains_key(Path::new("pages/home.html")));
         assert!(changes.contains_key(Path::new("references/new-ref.png")));
         assert!(!changes.contains_key(Path::new("assets/unchanged.png")));
@@ -2069,5 +2441,137 @@ mod tests {
         assert_eq!(compact_card_effort(Some("Thinking: off")).as_deref(), Some("Off"));
         assert_eq!(compact_card_effort(Some("default")), None);
         assert_eq!(compact_card_effort(None), None);
+    }
+
+    fn run_post_race_switch_scenario(slug: &str, legacy_without_baseline: bool) {
+        let dir = temp_proj(slug);
+        fs::write(dir.join("_system/tokens.css"), ":root { --font-sans: system-ui; }\n").unwrap();
+        fs::write(dir.join("design.md"), "# Initial 1-screen design\n").unwrap();
+
+        let prompt = "clone this\n\nTarget screen: Home [f1] (pages/home.html). Make changes to this screen.";
+        let mut session = start_race_in_dir(
+            &dir,
+            slug,
+            prompt,
+            &["opencode".into(), "claude".into()],
+        )
+        .unwrap();
+        session.status = "completed".into();
+        for cand in &mut session.candidates {
+            cand.status = RaceCandidateStatus::Completed;
+        }
+        let race_dir = dir.join("_races").join(&session.race_id);
+        atomic_write_json(&race_dir.join("race.json"), &session).unwrap();
+        if legacy_without_baseline {
+            let _ = fs::remove_file(race_dir.join(BASELINE_FILE));
+        }
+
+        // Candidate 0 (Hydrogen) only edits pages/home.html.
+        let hydrogen = &session.candidates[0];
+        let hydrogen_dir = PathBuf::from(&hydrogen.workspace_dir);
+        fs::write(hydrogen_dir.join("pages/home.html"), "<!doctype html><body>HYDROGEN</body>").unwrap();
+
+        // Candidate 1 (Neon) edits pages/home.html AND _system/tokens.css.
+        let neon = &session.candidates[1];
+        let neon_dir = PathBuf::from(&neon.workspace_dir);
+        fs::write(neon_dir.join("pages/home.html"), "<!doctype html><body>NEON</body>").unwrap();
+        fs::write(neon_dir.join("_system/tokens.css"), ":root { --font-sans: Inter; }\n").unwrap();
+
+        let mut checkpoints = CheckpointStore::default();
+        promote_winner_in_dir(&dir, &session.race_id, &neon.candidate_id, &mut checkpoints).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("pages/home.html")).unwrap(), "<!doctype html><body>NEON</body>");
+        assert_eq!(fs::read_to_string(dir.join("_system/tokens.css")).unwrap(), ":root { --font-sans: Inter; }\n");
+
+        // User adds 2 new screens after the race, renames/moves f1, and updates design.md.
+        let mut live_manifest = crate::checkpoints::read_manifest_only(&dir).unwrap();
+        live_manifest.frames[0].title = "Gmail Plugin".into();
+        live_manifest.frames[0].x = 120;
+        let mut second_frame = live_manifest.frames[0].clone();
+        second_frame.id = "screen-2".into();
+        second_frame.title = "Google Publisher".into();
+        second_frame.file = "pages/screen-2.html".into();
+        second_frame.x = 560;
+        let mut third_frame = live_manifest.frames[0].clone();
+        third_frame.id = "screen-3".into();
+        third_frame.title = "Google Calendar".into();
+        third_frame.file = "pages/screen-3.html".into();
+        third_frame.x = 1000;
+        live_manifest.frames.push(second_frame);
+        live_manifest.frames.push(third_frame);
+        fs::write(dir.join("pages/screen-2.html"), "<!doctype html><body>PUBLISHER</body>").unwrap();
+        fs::write(dir.join("pages/screen-3.html"), "<!doctype html><body>CALENDAR</body>").unwrap();
+        fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&live_manifest).unwrap()).unwrap();
+        fs::write(dir.join("design.md"), "# Updated 3-screen design\n").unwrap();
+
+        // Now switch from Neon -> Hydrogen: must preserve screen-2/screen-3, live title/x, and design.md!
+        promote_winner_in_dir(&dir, &session.race_id, &hydrogen.candidate_id, &mut checkpoints).unwrap();
+        let after_switch = crate::checkpoints::read_manifest_only(&dir).unwrap();
+        let frame_ids: Vec<&str> = after_switch.frames.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(frame_ids, vec!["f1", "screen-2", "screen-3"]);
+        assert_eq!(after_switch.frames[0].title, "Gmail Plugin");
+        assert_eq!(after_switch.frames[0].x, 120);
+        assert_eq!(fs::read_to_string(dir.join("pages/home.html")).unwrap(), "<!doctype html><body>HYDROGEN</body>");
+        assert_eq!(fs::read_to_string(dir.join("design.md")).unwrap(), "# Updated 3-screen design\n");
+        assert_eq!(fs::read_to_string(dir.join("_system/tokens.css")).unwrap(), ":root { --font-sans: system-ui; }\n");
+
+        // User edits tokens.css manually, then switches back to Neon & back to Hydrogen -> manual edit survives when untouched!
+        if !legacy_without_baseline {
+            fs::write(dir.join("_system/tokens.css"), ":root { --font-sans: Custom; }\n").unwrap();
+            promote_winner_in_dir(&dir, &session.race_id, &neon.candidate_id, &mut checkpoints).unwrap();
+            assert_eq!(fs::read_to_string(dir.join("_system/tokens.css")).unwrap(), ":root { --font-sans: Inter; }\n");
+            fs::write(dir.join("_system/tokens.css"), ":root { --font-sans: UserPostSwitch; }\n").unwrap();
+            promote_winner_in_dir(&dir, &session.race_id, &hydrogen.candidate_id, &mut checkpoints).unwrap();
+            assert_eq!(
+                fs::read_to_string(dir.join("_system/tokens.css")).unwrap(),
+                ":root { --font-sans: UserPostSwitch; }\n"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn switching_race_winner_preserves_post_race_frames_and_newer_project_files() {
+        run_post_race_switch_scenario("post-race-switch-baseline", false);
+        run_post_race_switch_scenario("post-race-switch-legacy", true);
+    }
+
+    #[test]
+    fn promoting_viewport_override_race_updates_target_frame_without_dropping_newer_frames() {
+        let dir = temp_proj("viewport-post-frames");
+        let prompt = "Redesign desktop\n\nTarget screen: Home [f1] (pages/home.html).\n\nTarget viewport: Desktop Web [web/desktop-1440] (1440x900).";
+        let mut session = start_race_in_dir(&dir, "vp-demo", prompt, &["opencode".into(), "claude".into()]).unwrap();
+        session.status = "completed".into();
+        for cand in &mut session.candidates {
+            cand.status = RaceCandidateStatus::Completed;
+        }
+        atomic_write_json(&dir.join("_races").join(&session.race_id).join("race.json"), &session).unwrap();
+
+        // Add a second frame to the main project after starting the race, and move f1 on the canvas.
+        let mut live = crate::checkpoints::read_manifest_only(&dir).unwrap();
+        live.frames[0].x = 240;
+        let mut extra = live.frames[0].clone();
+        extra.id = "screen-2".into();
+        extra.title = "Extra".into();
+        extra.file = "pages/extra.html".into();
+        extra.x = 700;
+        live.frames.push(extra);
+        fs::write(dir.join("pages/extra.html"), "<!doctype html><body>EXTRA</body>").unwrap();
+        fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&live).unwrap()).unwrap();
+
+        let winner = &session.candidates[0];
+        fs::write(Path::new(&winner.workspace_dir).join("pages/home.html"), "<!doctype html><body>DESKTOP</body>").unwrap();
+
+        let mut checkpoints = CheckpointStore::default();
+        promote_winner_in_dir(&dir, &session.race_id, &winner.candidate_id, &mut checkpoints).unwrap();
+        let after = crate::checkpoints::read_manifest_only(&dir).unwrap();
+        assert_eq!(after.frames.len(), 2);
+        assert_eq!(after.frames[0].id, "f1");
+        assert_eq!(after.frames[0].width, 1440);
+        assert_eq!(after.frames[0].height, 900);
+        assert_eq!(after.frames[0].x, 240);
+        assert_eq!(after.frames[1].id, "screen-2");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
