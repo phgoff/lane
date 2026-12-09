@@ -3,18 +3,18 @@ import {
   Scroll, setColorScheme, signal, Text, token, untracked, View, WebView,
   type CompositeAnimation, type PinchEvent, type Point, type Signal, type ViewRef, type WebViewRef, type WheelEvent,
 } from "nsh";
-import { Button } from "nsh/base";
+import { Button, Input } from "nsh/base";
 import {
   activeFrameId, activePageId, activePreviewRaceCandidate, canPreviewGoBack, canPromoteRaceCandidate,
   clearPreviewTransition, framePreviewUrl, goBackInPreview, handleWebViewBridgeMessage, harnessIconId,
   isDeviceChromeEnabled, localFrameHtml, modelsForHarness, pendingPreviewTransition, playRaceCandidate,
   previewFrameStates, projectBySlug, promoteRaceWinnerForProject, raceCandidatePreviewUrl, racesForProject,
-  selectPreviewFrame, setCanvasTool, setPreviewFrameStates, toggleDeviceChrome, type PreviewTransition,
+  selectPreviewFrame, setCanvasTool, setPreviewFrameStates, setUiInputFocused, toggleDeviceChrome, type PreviewTransition,
 } from "../store";
 import { frameThumbnailUrl, latestFrameThumbnailUrl, snapshotRevisionForPreview } from "../store/index";
 import { raceThumbnailUrl, type ViewportCamera } from "../store/snapshots";
 import type { DesignFrame } from "../types";
-import { formatShortcut, HarnessIcon, UiButton, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
+import { formatShortcut, HarnessIcon, type IconName, UiButton, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
 import { chromeOffsets } from "../ui/device-catalog";
 import {
   assertNever, createGestureDisplayLink, createGestureIdleWatcher, createThrottledPublisher,
@@ -43,8 +43,65 @@ const MENU_ROW = "h-7 flex-row items-center justify-between rounded-md px-2 hove
 
 type EffTransition = PreviewTransition | "dismiss";
 type ZoomMode = "fit" | "fit-width" | "custom";
-type PreviewPopover = "none" | "screen" | "zoom";
+type PreviewPopover = "none" | "screen" | "viewport" | "zoom";
 type StageSize = { width: number; height: number };
+
+export interface PreviewViewportPreset {
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+  device: DesignFrame["device"];
+  profile: string;
+}
+
+export interface PreviewViewportOverride {
+  id: string;
+  width: number;
+  height: number;
+  device: DesignFrame["device"];
+  profile: string;
+}
+
+export const PREVIEW_VIEWPORT_PRESETS: readonly PreviewViewportPreset[] = [
+  { id: "mobile", label: "Mobile", width: 390, height: 844, device: "ios", profile: "iphone-15" },
+  { id: "mobile-lg", label: "Mobile Large", width: 430, height: 932, device: "ios", profile: "iphone-18-pro-max" },
+  { id: "tablet", label: "Tablet", width: 768, height: 1024, device: "ios", profile: "ipad-pro-11" },
+  { id: "laptop", label: "Laptop", width: 1280, height: 800, device: "web", profile: "web" },
+  { id: "desktop", label: "Desktop", width: 1440, height: 900, device: "web", profile: "web" },
+  { id: "wide", label: "Wide", width: 1920, height: 1080, device: "web", profile: "web" },
+];
+
+const clampViewportDim = (raw: string, fallback: number): number => {
+  const n = Math.round(Number.parseFloat(raw));
+  return Number.isFinite(n) ? Math.max(240, Math.min(3840, n)) : fallback;
+};
+
+export function resolvePreviewStageFrame(
+  frame: DesignFrame | null,
+  override: PreviewViewportOverride | null,
+): DesignFrame | null {
+  if (!frame || !override) return frame;
+  return {
+    ...frame,
+    width: override.width,
+    height: override.height,
+    device: override.device,
+    profile: override.profile,
+  };
+}
+
+function previewViewportIcon(width: number): IconName {
+  if (width < 640) return "Smartphone";
+  if (width < 1024) return "Tablet";
+  return "Monitor";
+}
+
+function viewportDeviceForWidth(width: number, fallback: DesignFrame): Pick<DesignFrame, "device" | "profile"> {
+  if (width < 640) return { device: "ios", profile: "iphone-15" };
+  if (width < 1024) return { device: "ios", profile: "ipad-pro-11" };
+  return fallback.device === "desktop" ? { device: "desktop", profile: "mac-window" } : { device: "web", profile: "web" };
+}
 type ActiveTransition = { fromId: string; toId: string; kind: EffTransition };
 type AnimKey = "inX" | "inY" | "inScale" | "inOpacity" | "outX" | "outY" | "outScale" | "outOpacity" | "scrim";
 type TransitionSpec = { duration: number; easing: [number, number, number, number]; tracks: ReadonlyArray<readonly [AnimKey, number, number]> };
@@ -369,10 +426,12 @@ function hashSummary(s?: string | null): string {
 function PreviewFrameLayer(props: {
   slug: string;
   frame: DesignFrame;
+  viewportOverride: () => PreviewViewportOverride | null;
   frames: () => DesignFrame[];
   isRust: () => boolean;
   isVisible: () => boolean;
   isActive: () => boolean;
+  popoverOpen: () => boolean;
   sampleWebViewAvailable: boolean;
   stageSize: () => StageSize;
   visitedFrameIds: () => string[];
@@ -386,6 +445,9 @@ function PreviewFrameLayer(props: {
 }) {
   const frameId = props.frame.id;
   cleanup(() => { props.previewRefs.delete(frameId); });
+  const effW = () => props.viewportOverride()?.width ?? props.frame.width;
+  const effH = () => props.viewportOverride()?.height ?? props.frame.height;
+  const isResized = () => effW() !== props.frame.width || effH() !== props.frame.height;
 
   const liveUrl = computed<string | null>((prev) => {
     if (!props.isRust()) return null;
@@ -411,7 +473,7 @@ function PreviewFrameLayer(props: {
   const sampleHtml = computed(() => (hasSample() ? localFrameHtml(props.slug, props.frame, colorScheme()) : undefined));
   const paint = trackFramePaint();
   const hasLoaded = () => paint.painted() !== null && paint.painted() === (liveUrl() ?? sampleHtml());
-  const pendingThumb = () => (props.isActive() && !hasLoaded() ? thumbUrl() : null);
+  const pendingThumb = () => (props.isActive() && !hasLoaded() && !isResized() ? thumbUrl() : null);
 
   effect(() => {
     if (props.isActive() && (hasLoaded() || Boolean(pendingThumb()) || (!liveUrl() && !hasSample()))) props.displayedFrame.set(frameId);
@@ -425,10 +487,10 @@ function PreviewFrameLayer(props: {
     <View
       class="absolute top-0 bg-card"
       style={{
-        left: onStage() ? 0 : -10000, width: props.frame.width, height: props.frame.height,
+        left: onStage() ? 0 : -10000, width: effW(), height: effH(),
         backgroundColor: props.frame.background ?? undefined, zIndex: layer().zIndex,
         transform: layer().transform, opacity: layer().opacity, boxShadow: layer().boxShadow,
-        pointerEvents: onStage() && props.isActive() ? "auto" : "none",
+        pointerEvents: onStage() && props.isActive() && !props.popoverOpen() ? "auto" : "none",
       }}
     >
       <If
@@ -467,7 +529,7 @@ function PreviewFrameLayer(props: {
       </If>
       <CanvasFrameTiles
         slug={props.slug} testIDPrefix={`live-preview-cover-${frameId}`} baseUrl={pendingThumb} active={props.isVisible}
-        frameX={() => 0} frameY={() => 0} width={() => props.frame.width} height={() => props.frame.height}
+        frameX={() => 0} frameY={() => 0} width={effW} height={effH}
         camera={props.previewTileCamera} zIndex={10}
       />
       <If when={layer().showScrim}><View class="absolute inset-0 bg-bezel pointer-events-none" style={{ opacity: props.transitions.anims.scrim }} /></If>
@@ -475,8 +537,228 @@ function PreviewFrameLayer(props: {
   );
 }
 
+function PreviewViewportMenu(props: {
+  open: () => boolean;
+  onOpenChange: (open: boolean) => void;
+  baseFrame: () => DesignFrame | null;
+  activeFrame: () => DesignFrame | null;
+  override: () => PreviewViewportOverride | null;
+  onSelect: (next: PreviewViewportOverride | null) => void;
+  onOpenCustom: () => void;
+}) {
+  const curW = () => props.activeFrame()?.width ?? 0;
+  const curH = () => props.activeFrame()?.height ?? 0;
+  const baseW = () => props.baseFrame()?.width ?? curW();
+  const baseH = () => props.baseFrame()?.height ?? curH();
+  const isOverridden = () => props.override() !== null;
+  const rotate = () => {
+    const cur = props.activeFrame(), base = props.baseFrame();
+    if (!cur || !base) return;
+    const nextW = cur.height, nextH = cur.width;
+    if (nextW === base.width && nextH === base.height) { props.onSelect(null); return; }
+    props.onSelect({ id: "rotated", width: nextW, height: nextH, ...viewportDeviceForWidth(nextW, base) });
+  };
+
+  return (
+    <UiPopover
+      open={props.open()}
+      onOpenChange={(e) => props.onOpenChange(e.open)}
+      placement="bottom"
+      align="center"
+      offset={4}
+      closeOnEscape
+      closeOnPressOutside
+      popupClass="w-56 gap-0.5 border p-1 shadow-md rounded-lg corner-squircle"
+      trigger={
+        <Button
+          testID="preview-viewport-menu"
+          accessibilityLabel="Preview viewport dimensions"
+          class="h-7 shrink-0 flex-row items-center gap-1.5 rounded-md border px-2 hover:bg-card corner-squircle"
+          classList={{
+            "border-accent/50 bg-selection-row": isOverridden(),
+            "border-hairline bg-field": !isOverridden(),
+          }}
+        >
+          <UiIcon name={previewViewportIcon(curW())} size={12} tone={isOverridden() ? "foreground" : "icon-muted"} />
+          <Text testID="preview-viewport-size" class={`text-foreground ${CAP} tabular-nums line-clamp-1`}>
+            {`${curW()} × ${curH()}`}
+          </Text>
+          <UiIcon name="ChevronDown" size={11} tone="icon-muted" />
+        </Button>
+      }
+    >
+      <View testID="preview-viewport-popover" class="gap-0.5">
+        <Button
+          testID="preview-viewport-original"
+          accessibilityLabel="Reset to frame size"
+          onPress={() => { props.onSelect(null); props.onOpenChange(false); }}
+          class={MENU_ROW}
+          classList={{ "bg-selection-row": !isOverridden() }}
+        >
+          <Text class={`text-foreground ${CTRL}`}>Frame size</Text>
+          <View class="flex-row items-center gap-1.5">
+            <Text class={`text-muted-foreground ${CAP} tabular-nums`}>{`${baseW()} × ${baseH()}`}</Text>
+            <If when={!isOverridden()}><UiIcon name="Check" size={12} tone="icon" /></If>
+          </View>
+        </Button>
+        <UiDivider />
+        <Each of={PREVIEW_VIEWPORT_PRESETS} key={(p) => p.id}>
+          {(preset) => {
+            const sel = () => props.override()?.id === preset().id;
+            return (
+              <Button
+                testID={`preview-viewport-preset-${preset().id}`}
+                accessibilityLabel={`Preview at ${preset().label} (${preset().width} by ${preset().height})`}
+                onPress={() => {
+                  const p = preset();
+                  props.onSelect({ id: p.id, width: p.width, height: p.height, device: p.device, profile: p.profile });
+                  props.onOpenChange(false);
+                }}
+                class={MENU_ROW}
+                classList={{ "bg-selection-row": sel() }}
+              >
+                <View class="flex-row items-center gap-1.5 min-w-0">
+                  <UiIcon name={previewViewportIcon(preset().width)} size={12} tone="icon-muted" />
+                  <Text class={`text-foreground ${CTRL} line-clamp-1`}>{preset().label}</Text>
+                </View>
+                <View class="flex-row items-center gap-1.5">
+                  <Text class={`text-muted-foreground ${CAP} tabular-nums`}>{`${preset().width} × ${preset().height}`}</Text>
+                  <If when={sel()}><UiIcon name="Check" size={12} tone="icon" /></If>
+                </View>
+              </Button>
+            );
+          }}
+        </Each>
+        <UiDivider />
+        <Button
+          testID="preview-viewport-rotate"
+          accessibilityLabel="Rotate viewport orientation"
+          onPress={() => { rotate(); props.onOpenChange(false); }}
+          class={MENU_ROW}
+        >
+          <Text class={`text-foreground ${CTRL}`}>Rotate</Text>
+          <Text class={`text-muted-foreground ${CAP} tabular-nums`}>{`${curH()} × ${curW()}`}</Text>
+        </Button>
+        <Button
+          testID="preview-viewport-custom"
+          accessibilityLabel="Custom viewport size"
+          onPress={() => { props.onOpenChange(false); props.onOpenCustom(); }}
+          class={MENU_ROW}
+        >
+          <Text class={`text-foreground ${CTRL}`}>Custom size…</Text>
+        </Button>
+      </View>
+    </UiPopover>
+  );
+}
+
+function PreviewCustomSizeBar(props: {
+  baseFrame: () => DesignFrame | null;
+  activeFrame: () => DesignFrame | null;
+  onApply: (next: PreviewViewportOverride) => void;
+  onClose: () => void;
+}) {
+  const initialW = props.activeFrame()?.width ?? 1280;
+  const initialH = props.activeFrame()?.height ?? 800;
+  const wDraft = signal(String(initialW));
+  const hDraft = signal(String(initialH));
+  let focused = false;
+  const setFocused = (next: boolean) => { if (focused !== next) { focused = next; setUiInputFocused(next); } };
+  cleanup(() => setFocused(false));
+
+  const apply = () => {
+    const base = props.baseFrame() ?? EMPTY_FRAME;
+    const cur = props.activeFrame();
+    const w = clampViewportDim(wDraft(), cur?.width ?? initialW);
+    const h = clampViewportDim(hDraft(), cur?.height ?? initialH);
+    setFocused(false);
+    props.onApply({ id: "custom", width: w, height: h, ...viewportDeviceForWidth(w, base) });
+    props.onClose();
+  };
+
+  return (
+    <View testID="preview-custom-size-bar" class="h-10 w-full shrink-0 flex-row items-center justify-center gap-2 border-b border-hairline bg-sidebar px-3">
+      <Text class={`text-muted-foreground ${CAP}`}>Viewport</Text>
+      <Input
+        testID="preview-custom-width-input"
+        autoFocus
+        accessibilityLabel="Preview width"
+        value={wDraft()}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onChange={({ value }) => wDraft.set(value)}
+        onSubmit={apply}
+        class={`h-6 w-20 rounded-md corner-squircle border border-hairline bg-field px-2 text-foreground tabular-nums focus:border-ring ${CTRL}`}
+      />
+      <Text class={`text-muted-foreground ${CAP}`}>×</Text>
+      <Input
+        testID="preview-custom-height-input"
+        accessibilityLabel="Preview height"
+        value={hDraft()}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onChange={({ value }) => hDraft.set(value)}
+        onSubmit={apply}
+        class={`h-6 w-20 rounded-md corner-squircle border border-hairline bg-field px-2 text-foreground tabular-nums focus:border-ring ${CTRL}`}
+      />
+      <UiButton testID="preview-custom-apply-btn" label="Apply" size="sm" variant="primary" onPress={apply} />
+      <UiIconButton icon="X" size={11} accessibilityLabel="Close custom size bar" tooltip="Close" onPress={() => { setFocused(false); props.onClose(); }} class="size-6" />
+    </View>
+  );
+}
+
+function PreviewZoomControls(props: {
+  open: () => boolean;
+  onOpenChange: (open: boolean) => void;
+  cam: ReturnType<typeof createPreviewCamera>;
+}) {
+  return (
+    <View testID="preview-zoom-controls" class="flex-row items-center gap-0.5 rounded-md border border-hairline bg-field p-0.5 corner-squircle">
+      <UiIconButton testID="preview-zoom-out" icon="Minus" size={12} accessibilityLabel="Zoom out preview" tooltip={`Zoom out (${formatShortcut("mod+-")})`} onPress={() => props.cam.stepZoom(-1)} class="size-6" />
+      <UiPopover
+        open={props.open()} onOpenChange={(e) => props.onOpenChange(e.open)}
+        placement="bottom" align="center" offset={4} closeOnEscape closeOnPressOutside
+        popupClass="w-40 gap-0.5 border p-1 shadow-md rounded-lg corner-squircle"
+        trigger={
+          <Button testID="preview-zoom-menu" accessibilityLabel="Preview zoom level" class="h-6 min-w-14 flex-row items-center justify-center gap-1 rounded-sm px-1.5 hover:bg-card">
+            <Text testID="preview-zoom-pct" class={`text-foreground ${CAP} tabular-nums`}>{`${props.cam.hudPct()}%`}</Text>
+            <UiIcon name="ChevronDown" size={11} tone="icon-muted" />
+          </Button>
+        }
+      >
+        <View class="gap-0.5">
+          <Button testID="preview-zoom-fit" accessibilityLabel="Fit preview to screen" onPress={() => { props.cam.setFit(); props.onOpenChange(false); }} class={MENU_ROW} classList={{ "bg-selection-row": props.cam.settled().mode === "fit" }}>
+            <Text class={`text-foreground ${CTRL}`}>Fit to screen</Text>
+            <Text class={`text-muted-foreground ${CAP}`}>{formatShortcut("mod+0")}</Text>
+          </Button>
+          <Button testID="preview-zoom-fit-width" accessibilityLabel="Fit preview to width" onPress={() => { props.cam.setFitWidth(); props.onOpenChange(false); }} class={MENU_ROW} classList={{ "bg-selection-row": props.cam.settled().mode === "fit-width" }}>
+            <Text class={`text-foreground ${CTRL}`}>Fit width</Text>
+            <If when={props.cam.settled().mode === "fit-width"}><UiIcon name="Check" size={12} tone="icon" /></If>
+          </Button>
+          <UiDivider />
+          <Each of={ZOOM_PRESETS} key={(p) => String(p)}>
+            {(preset) => {
+              const pct = () => Math.round(preset() * 100);
+              const sel = () => props.cam.settled().mode === "custom" && Math.abs(props.cam.settled().customZoom - preset()) < 0.01;
+              return (
+                <Button testID={`preview-zoom-preset-${pct()}`} accessibilityLabel={`Zoom preview to ${pct()}%`} onPress={() => { props.cam.setCustom(preset()); props.onOpenChange(false); }} class={MENU_ROW} classList={{ "bg-selection-row": sel() }}>
+                  <Text class={`text-foreground ${CTRL} tabular-nums`}>{`${pct()}%`}</Text>
+                  <If when={sel()}><UiIcon name="Check" size={12} tone="icon" /></If>
+                </Button>
+              );
+            }}
+          </Each>
+        </View>
+      </UiPopover>
+      <UiIconButton testID="preview-zoom-in" icon="Plus" size={12} accessibilityLabel="Zoom in preview" tooltip={`Zoom in (${formatShortcut("mod++")})`} onPress={() => props.cam.stepZoom(1)} class="size-6" />
+    </View>
+  );
+}
+
 export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sampleWebViewAvailable: boolean }) {
   const openPopover = signal<PreviewPopover>("none");
+  const viewportOverride = signal<PreviewViewportOverride | null>(null);
+  const customSizeOpen = signal(false);
   const promoting = signal(false);
   const stageSize = signal<StageSize>({ width: 0, height: 0 });
   const visitedFrameIds = signal<string[]>([]);
@@ -490,7 +772,8 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
   const isRust = () => entry()?.source === "rust";
   const frames = () => (entry()?.project.frames ?? []).filter((f) => f.page === activePageId() && !f.hidden);
   const currentFrame = () => frames().find((f) => f.id === activeFrameId()) ?? frames()[0] ?? null;
-  const activeStageFrame = () => frames().find((f) => f.id === displayedFrame()) ?? currentFrame() ?? frames()[0] ?? null;
+  const baseStageFrame = () => frames().find((f) => f.id === displayedFrame()) ?? currentFrame() ?? frames()[0] ?? null;
+  const activeStageFrame = computed(() => resolvePreviewStageFrame(baseStageFrame(), viewportOverride()));
   const race = () => racesForProject(props.slug).find((r) => r.raceId === activePreviewRaceCandidate()?.raceId);
   const candidate = () => race()?.candidates.find((c) => c.candidateId === activePreviewRaceCandidate()?.candidateId);
   const isWinner = () => Boolean(candidate() && race()?.winnerCandidateId === candidate()?.candidateId);
@@ -499,8 +782,15 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
   const activeStateName = () => { const cur = currentFrame(); return cur ? (previewFrameStates(props.slug, cur.id)?.activeState ?? activeStates()[0] ?? "") : ""; };
   const cam = createPreviewCamera(isVisible, activeStageFrame, stageSize);
 
+  const applyViewportOverride = (next: PreviewViewportOverride | null) => {
+    viewportOverride.set(next);
+    customSizeOpen.set(false);
+    cam.setFit();
+  };
+
   const resetOverlay = (resetPan: boolean) => {
     wasVisible = false; lastDisplayedId = null;
+    viewportOverride.set(null); customSizeOpen.set(false);
     transitions.clearHistory(); visitedFrameIds.set([]); displayedFrame.set(null); cam.resetSession(resetPan);
   };
   effect(() => { if (props.slug !== lastSlug) { lastSlug = props.slug; resetOverlay(true); } });
@@ -723,45 +1013,22 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
           </View>
 
           <View class="shrink-0 flex-row items-center gap-1.5">
-            <View testID="preview-zoom-controls" class="flex-row items-center gap-0.5 rounded-md border border-hairline bg-field p-0.5 corner-squircle">
-              <UiIconButton testID="preview-zoom-out" icon="Minus" size={12} accessibilityLabel="Zoom out preview" tooltip={`Zoom out (${formatShortcut("mod+-")})`} onPress={() => cam.stepZoom(-1)} class="size-6" />
-              <UiPopover
-                open={openPopover() === "zoom"} onOpenChange={(e) => openPopover.set(e.open ? "zoom" : "none")}
-                placement="bottom" align="center" offset={4} closeOnEscape closeOnPressOutside
-                popupClass="w-40 gap-0.5 border p-1 shadow-md rounded-lg corner-squircle"
-                trigger={
-                  <Button testID="preview-zoom-menu" accessibilityLabel="Preview zoom level" class="h-6 min-w-14 flex-row items-center justify-center gap-1 rounded-sm px-1.5 hover:bg-card">
-                    <Text testID="preview-zoom-pct" class={`text-foreground ${CAP} tabular-nums`}>{`${cam.hudPct()}%`}</Text>
-                    <UiIcon name="ChevronDown" size={11} tone="icon-muted" />
-                  </Button>
-                }
-              >
-                <View class="gap-0.5">
-                  <Button testID="preview-zoom-fit" accessibilityLabel="Fit preview to screen" onPress={() => { cam.setFit(); openPopover.set("none"); }} class={MENU_ROW} classList={{ "bg-selection-row": cam.settled().mode === "fit" }}>
-                    <Text class={`text-foreground ${CTRL}`}>Fit to screen</Text>
-                    <Text class={`text-muted-foreground ${CAP}`}>{formatShortcut("mod+0")}</Text>
-                  </Button>
-                  <Button testID="preview-zoom-fit-width" accessibilityLabel="Fit preview to width" onPress={() => { cam.setFitWidth(); openPopover.set("none"); }} class={MENU_ROW} classList={{ "bg-selection-row": cam.settled().mode === "fit-width" }}>
-                    <Text class={`text-foreground ${CTRL}`}>Fit width</Text>
-                    <If when={cam.settled().mode === "fit-width"}><UiIcon name="Check" size={12} tone="icon" /></If>
-                  </Button>
-                  <UiDivider />
-                  <Each of={ZOOM_PRESETS} key={(p) => String(p)}>
-                    {(preset) => {
-                      const pct = () => Math.round(preset() * 100);
-                      const sel = () => cam.settled().mode === "custom" && Math.abs(cam.settled().customZoom - preset()) < 0.01;
-                      return (
-                        <Button testID={`preview-zoom-preset-${pct()}`} accessibilityLabel={`Zoom preview to ${pct()}%`} onPress={() => { cam.setCustom(preset()); openPopover.set("none"); }} class={MENU_ROW} classList={{ "bg-selection-row": sel() }}>
-                          <Text class={`text-foreground ${CTRL} tabular-nums`}>{`${pct()}%`}</Text>
-                          <If when={sel()}><UiIcon name="Check" size={12} tone="icon" /></If>
-                        </Button>
-                      );
-                    }}
-                  </Each>
-                </View>
-              </UiPopover>
-              <UiIconButton testID="preview-zoom-in" icon="Plus" size={12} accessibilityLabel="Zoom in preview" tooltip={`Zoom in (${formatShortcut("mod++")})`} onPress={() => cam.stepZoom(1)} class="size-6" />
-            </View>
+            <If when={Boolean(activeStageFrame())}>
+              <PreviewViewportMenu
+                open={() => openPopover() === "viewport"}
+                onOpenChange={(open) => openPopover.set(open ? "viewport" : "none")}
+                baseFrame={baseStageFrame}
+                activeFrame={activeStageFrame}
+                override={viewportOverride}
+                onSelect={applyViewportOverride}
+                onOpenCustom={() => customSizeOpen.set(true)}
+              />
+            </If>
+            <PreviewZoomControls
+              open={() => openPopover() === "zoom"}
+              onOpenChange={(open) => openPopover.set(open ? "zoom" : "none")}
+              cam={cam}
+            />
             <UiIconButton testID="preview-pan-toggle" icon="Hand" accessibilityLabel="Pan zoomed preview" tooltip="Pan preview (H)" active={cam.panTool() || cam.spaceHeld()} disabled={!cam.pannable()} onPress={() => cam.panTool.update((v) => !v)} />
             <UiDivider vertical />
             <UiIconButton testID="preview-replay-motion" icon="RefreshCw" accessibilityLabel="Replay motion" tooltip="Replay motion" onPress={replayMotion} />
@@ -797,13 +1064,21 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
             <UiButton label="Exit preview" icon="X" size="sm" variant="ghost" onPress={exitPreview} />
           </View>
         </View>
+        <If when={customSizeOpen() && Boolean(activeStageFrame())}>
+          <PreviewCustomSizeBar
+            baseFrame={baseStageFrame}
+            activeFrame={activeStageFrame}
+            onApply={applyViewportOverride}
+            onClose={() => customSizeOpen.set(false)}
+          />
+        </If>
       </If>
 
       <View
         testID={isVisible() ? "live-preview-stage-canvas" : "live-preview-stage-canvas-cached"}
         ref={cam.setStageRef}
         class="min-h-0 absolute bottom-0 w-full bg-canvas overflow-hidden"
-        style={{ top: 44, left: isVisible() ? 0 : -20000, cursor: stageCursor() }}
+        style={{ top: customSizeOpen() ? 84 : 44, left: isVisible() ? 0 : -20000, cursor: stageCursor() }}
         {...stageHandlers}
         onLayout={(e) => {
           const { width, height } = e.bounds.size;
@@ -844,8 +1119,8 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
                       <Each of={frames()} key={(f) => f.id}>
                         {(frame) => (
                           <PreviewFrameLayer
-                            slug={props.slug} frame={frame()} frames={frames} isRust={isRust} isVisible={isVisible}
-                            isActive={() => currentFrame()?.id === frame().id} sampleWebViewAvailable={props.sampleWebViewAvailable}
+                            slug={props.slug} frame={frame()} viewportOverride={viewportOverride} frames={frames} isRust={isRust} isVisible={isVisible}
+                            isActive={() => currentFrame()?.id === frame().id} popoverOpen={() => openPopover() !== "none"} sampleWebViewAvailable={props.sampleWebViewAvailable}
                             stageSize={stageSize} visitedFrameIds={visitedFrameIds} displayedFrame={displayedFrame}
                             previewRefs={previewRefs} transitions={transitions} cam={cam}
                             previewTileCamera={previewTileCamera} candidate={candidate} webViewConfig={webViewConfig}

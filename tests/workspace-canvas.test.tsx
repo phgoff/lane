@@ -3,6 +3,7 @@ import { expect, open, test } from "nsh/test";
 import { createCanvasFrameIndex, indexCanvasFrames } from "../components/canvas-frame-index";
 import { canDirectDragPickedElement } from "../components/canvas-pointer";
 import { createCanvasVectorStage } from "../components/canvas-vector-stage";
+import { PREVIEW_VIEWPORT_PRESETS, resolvePreviewStageFrame } from "../components/LivePreviewOverlay";
 import {
   computeCanvasBounds,
   createWorkspaceCamera,
@@ -939,4 +940,55 @@ test("sample projects mount all starter frames immediately and stay warm while b
   // Switching to another workspace drops retainWarm and releases live WebViews.
   warm.set(false);
   expect(frames.some((f) => stage.shouldMountLiveWebView(f))).toBe(false);
+});
+
+test("Live Preview displays dimensions, switches responsive sizes, rotates, and applies custom viewport sizes", async () => {
+  const sampleWeb: DesignFrame = {
+    id: "web-page", page: "page-1", title: "Web page", file: "pages/web-page.html",
+    device: "web", profile: "web", width: 1280, height: 832, x: 0, y: 0, round: 1,
+    references: [], adopted: [], status: "draft", notes: "",
+  };
+  const mobilePreset = PREVIEW_VIEWPORT_PRESETS.find((p) => p.id === "mobile");
+  expect(mobilePreset).toBeTruthy();
+  if (mobilePreset) {
+    const overridden = resolvePreviewStageFrame(sampleWeb, mobilePreset);
+    expect(overridden?.width).toBe(390);
+    expect(overridden?.height).toBe(844);
+    expect(overridden?.device).toBe("ios");
+    expect(resolvePreviewStageFrame(sampleWeb, null)?.width).toBe(1280);
+  }
+
+  const app = await open("../App.tsx", DESKTOP_OPTS);
+  await app.press("Starter iOS App");
+  await app.press("id:frame-header-web-page");
+  await app.press("id:tool-play");
+  await app.waitFor("id:live-preview-stage");
+  await app.waitFor("id:preview-viewport-menu >> text:1280 × 832");
+
+  // Switch to Mobile responsive preset
+  await app.press("id:preview-viewport-menu");
+  await app.waitFor("id:preview-viewport-preset-mobile");
+  await app.press("id:preview-viewport-preset-mobile");
+  await app.waitFor("id:preview-viewport-menu >> text:390 × 844");
+
+  // Rotate orientation
+  await app.press("id:preview-viewport-menu");
+  await app.press("id:preview-viewport-rotate");
+  await app.waitFor("id:preview-viewport-menu >> text:844 × 390");
+
+  // Enter custom dimensions via the inline bar
+  await app.press("id:preview-viewport-menu");
+  await app.press("id:preview-viewport-custom");
+  await app.waitFor("id:preview-custom-size-bar");
+  await app.clear("id:preview-custom-width-input");
+  await app.type("id:preview-custom-width-input", "1024");
+  await app.clear("id:preview-custom-height-input");
+  await app.type("id:preview-custom-height-input", "768");
+  await app.press("id:preview-custom-apply-btn");
+  await app.waitFor("id:preview-viewport-menu >> text:1024 × 768");
+
+  // Reset to original frame size
+  await app.press("id:preview-viewport-menu");
+  await app.press("id:preview-viewport-original");
+  await app.waitFor("id:preview-viewport-menu >> text:1280 × 832");
 });
