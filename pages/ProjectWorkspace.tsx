@@ -233,6 +233,61 @@ function resolveDropOrigin(
   )) ?? init;
 }
 
+function WorkspaceTransferMenu(props: { onOpenImport: () => void; onOpenExportHtml: () => void }) {
+  const open = signal(false);
+  return (
+    <UiPopover
+      open={open()}
+      onOpenChange={(e) => open.set(e.open)}
+      placement="bottom"
+      align="end"
+      offset={6}
+      closeOnEscape
+      closeOnPressOutside
+      popupClass="w-60 gap-0.5 border p-1 rounded-[10px] corner-squircle shadow-md"
+      trigger={
+        <Button
+          testID="transfer-toolbar"
+          accessibilityLabel="Import and Export"
+          tooltip={open() ? undefined : toolTooltip("Import / Export")}
+          class="h-7 shrink-0 flex-row items-center gap-0.5 px-1.5 rounded-md corner-squircle hover:bg-field active:scale-[0.97]"
+          classList={{ "bg-selection-row": open() }}
+        >
+          <UiIcon name="Upload" size={13.5} tone={open() ? "foreground" : "icon"} />
+          <UiIcon name="ChevronDown" size={10} tone="icon-muted" />
+        </Button>
+      }
+    >
+      <View testID="transfer-menu-popover" class="gap-0.5">
+        <Button
+          testID="import-toolbar"
+          accessibilityLabel="Import"
+          onPress={() => { open.set(false); props.onOpenImport(); }}
+          class="flex-row items-center gap-2 px-2 py-1.5 rounded-md hover:bg-dropdown-hover/15"
+        >
+          <UiIcon name="Upload" size={13} tone="icon" />
+          <View class="flex-1 min-w-0">
+            <Text class={`text-foreground ${CTRL} font-[${token("weight-emphasis")}] line-clamp-1`}>Import</Text>
+            <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">Figma, SVG, HTML, tokens</Text>
+          </View>
+        </Button>
+        <Button
+          testID="export-html-toolbar"
+          accessibilityLabel="Export"
+          onPress={() => { open.set(false); props.onOpenExportHtml(); }}
+          class="flex-row items-center gap-2 px-2 py-1.5 rounded-md hover:bg-dropdown-hover/15"
+        >
+          <UiIcon name="Download" size={13} tone="icon" />
+          <View class="flex-1 min-w-0">
+            <Text class={`text-foreground ${CTRL} font-[${token("weight-emphasis")}] line-clamp-1`}>Export</Text>
+            <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">HTML, Figma SVG, React, tokens</Text>
+          </View>
+        </Button>
+      </View>
+    </UiPopover>
+  );
+}
+
 function WorkspaceHeader(props: { slug: string; leftWidth: number; onOpenImport: () => void; onOpenExportHtml: () => void; onDismissOverlays: () => void; pageControl: JSX.Element }) {
   return (
     <View onPressDown={props.onDismissOverlays} class="h-9 shrink-0 flex-row items-center border-b border-hairline bg-background">
@@ -256,8 +311,7 @@ function WorkspaceHeader(props: { slug: string; leftWidth: number; onOpenImport:
           <UiDivider vertical />
           <UiIconButton testID="tool-play" icon="Play" accessibilityLabel="Preview (P)" tooltip="Preview (P)" onPress={() => setCanvasTool("play")} />
           <UiIconButton testID="tool-race" icon="GitCompare" accessibilityLabel="Race" tooltip={isRaceBoardOpen() ? undefined : `Race Board (${formatShortcut("mod+r")})`} active={isRaceBoardOpen()} onPress={toggleRaceBoard} />
-          <UiIconButton testID="import-toolbar" icon="Upload" accessibilityLabel="Import" tooltip="Import from Figma, SVG, HTML, or tokens" onPress={props.onOpenImport} />
-          <UiIconButton testID="export-html-toolbar" icon="Download" accessibilityLabel="Export" tooltip="Export HTML, Figma SVG, code, or tokens" onPress={props.onOpenExportHtml} />
+          <WorkspaceTransferMenu onOpenImport={props.onOpenImport} onOpenExportHtml={props.onOpenExportHtml} />
           <UiDivider vertical />
           <UiIconButton testID="open-settings-btn" icon="Sliders" accessibilityLabel="Settings" tooltip={`Settings (${formatShortcut("mod+,")})`} onPress={openSettingsDialog} />
           <UiIconButton icon={colorScheme() === "dark" ? "Sun" : "Moon"} accessibilityLabel={colorScheme() === "dark" ? "Light" : "Dark"} tooltip={colorScheme() === "dark" ? "Switch to Light" : "Switch to Dark"} onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")} />

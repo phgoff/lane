@@ -377,7 +377,9 @@
       link.setAttribute("rel", "stylesheet"); link.setAttribute("href", href);
       s.replaceWith(link);
     });
-    clone.querySelectorAll("[data-lane-bridge],[data-lane-pick-ui],[data-lane-theme],[data-lane-safe-area],[data-lane-scrollbars]").forEach((n) => n.remove());
+    clone.querySelectorAll("[data-lane-bridge],[data-lane-pick-ui],[data-lane-theme],[data-lane-safe-area],[data-lane-scrollbars],[data-lane-live-tokens]").forEach((n) => n.remove());
+    for (const v of patchedTokenVars) clone.style.removeProperty(v);
+    if (!clone.getAttribute("style")?.trim()) clone.removeAttribute("style");
     let keptColorScheme = false;
     clone.querySelectorAll('meta[name="color-scheme"]').forEach((m) => {
       if (keptColorScheme) m.remove();
@@ -1141,6 +1143,66 @@
     safe(() => { if (typeof window.__lanePauseTimers === "function") window.__lanePauseTimers(next); });
     if (next) pauseRunningAnimations();
     else { for (const anim of pausedWebAnims) safe(() => anim.play()); pausedWebAnims.clear(); }
+  };
+
+  const patchedTokenVars = new Set();
+  window.__lanePatchTokenVar = (cssVar, hex) => safe(() => {
+    if (typeof cssVar !== "string" || !cssVar.startsWith("--")) return;
+    patchedTokenVars.add(cssVar);
+    document.documentElement.style.setProperty(cssVar, String(hex));
+    window.__laneRefreshPicked?.();
+  });
+
+  const findSystemStyleNodes = () => {
+    const out = [];
+    for (const node of Array.from(document.querySelectorAll("style[data-lane-inlined-href], link[rel='stylesheet'][href]"))) {
+      const href = node.getAttribute("data-lane-inlined-href") || node.getAttribute("href") || "";
+      const clean = href.split("?")[0] || "";
+      if (clean.endsWith("tokens.css")) out.push({ node, file: "tokens.css" });
+      else if (clean.endsWith("system.css")) out.push({ node, file: "system.css" });
+    }
+    return out;
+  };
+
+  const applyFetchedSystemStyle = (node, file, css) => {
+    if (node.tagName === "STYLE") { node.textContent = css; return; }
+    let live = document.head?.querySelector(`style[data-lane-live-tokens="${file}"]`);
+    if (!live) {
+      live = document.createElement("style");
+      live.setAttribute("data-lane-live-tokens", file);
+      node.insertAdjacentElement("afterend", live);
+    }
+    live.textContent = css;
+  };
+
+  let styleSyncSeq = 0;
+  window.__laneSyncSystemStylesheets = async (nextURL) => {
+    const seq = ++styleSyncSeq;
+    try {
+      const next = new URL(nextURL, location.href);
+      const match = /^(\/design-files\/[^/]+\/)/.exec(next.pathname);
+      if (!match) return false;
+      const base = `${next.origin}${match[1]}_system/`;
+      const rev = next.searchParams.get("v") || String(Date.now());
+      const targets = findSystemStyleNodes();
+      const files = Array.from(new Set(targets.map((t) => t.file)));
+      const fetched = new Map();
+      await Promise.all(files.map(async (file) => {
+        const res = await fetch(`${base}${file}?v=${encodeURIComponent(rev)}`, { cache: "no-store" });
+        if (res.ok) fetched.set(file, await res.text());
+      }));
+      if (seq !== styleSyncSeq) return true;
+      for (const v of patchedTokenVars) document.documentElement.style.removeProperty(v);
+      patchedTokenVars.clear();
+      for (const { node, file } of targets) {
+        if (fetched.has(file)) applyFetchedSystemStyle(node, file, fetched.get(file));
+      }
+      history.replaceState(history.state, "", next.href);
+      if (primarySelected()?.isConnected) requestAnimationFrame(() => window.__laneRefreshPicked?.());
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   window.__laneSetTheme = (mode) => {

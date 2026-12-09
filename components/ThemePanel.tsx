@@ -160,6 +160,7 @@ export function ThemePanel(props: {
                           >
                             <View class="gap-2">
                               <ColorArea
+                                testID="theme-color-area"
                                 class="h-28 w-full"
                                 panelClass="rounded-md"
                                 thumbClass="size-4 rounded-full border-2 border-switch-thumb shadow-xs"

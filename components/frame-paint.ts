@@ -1,5 +1,26 @@
 import { cleanup, signal, type WebViewRef } from "nsh";
 
+// Returns true when two loopback frame URLs point at the same HTML document revision
+// and differ only by the shared stylesheet hash (`<docHash>_<styleHash>`).
+export function isStylesheetOnlyUrlChange(prevUrl: string | null, nextUrl: string | null): boolean {
+  if (!prevUrl || !nextUrl || prevUrl === nextUrl) return false;
+  try {
+    const prev = new URL(prevUrl);
+    const next = new URL(nextUrl);
+    if (prev.origin !== next.origin || prev.pathname !== next.pathname) return false;
+    const prevRev = prev.searchParams.get("v");
+    const nextRev = next.searchParams.get("v");
+    if (!prevRev || !nextRev || prevRev === nextRev) return false;
+    const prevSep = prevRev.indexOf("_");
+    const nextSep = nextRev.indexOf("_");
+    if (prevSep <= 0 || nextSep <= 0) return false;
+    return prevRev.slice(0, prevSep) === nextRev.slice(0, nextSep) &&
+      prevRev.slice(prevSep + 1) !== nextRev.slice(nextSep + 1);
+  } catch {
+    return false;
+  }
+}
+
 // A navigation can finish before WebKit composites its first frame. Offscreen
 // WebViews can throttle animation frames, so a background tab must not hold up reveal.
 export function trackFramePaint() {

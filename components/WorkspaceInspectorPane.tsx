@@ -475,7 +475,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
     }
   };
   const livePatchTokenVar = (cssVar: string, hex: string) => {
-    const js = `document.documentElement.style.setProperty(${JSON.stringify(cssVar)}, ${JSON.stringify(hex)}); window.__laneRefreshPicked?.();`;
+    const js = `window.__lanePatchTokenVar ? window.__lanePatchTokenVar(${JSON.stringify(cssVar)}, ${JSON.stringify(hex)}) : (document.documentElement.style.setProperty(${JSON.stringify(cssVar)}, ${JSON.stringify(hex)}), window.__laneRefreshPicked?.());`;
     for (const ref of Object.values(props.canvas.webViewRefs)) ref?.injectJavaScript(js);
     props.canvas.mirrorFrameJs?.("", js);
   };

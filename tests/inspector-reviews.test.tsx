@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { createCanvasPointer, isPointInsidePickedRect } from "../components/canvas-pointer";
+import { isStylesheetOnlyUrlChange } from "../components/frame-paint";
 import { computeCanvasBounds, createWorkspaceCamera } from "../components/workspace-camera";
 import { estimateLayerRowOffsetY } from "../components/WorkspaceInspectorPane";
 import {
@@ -937,4 +938,32 @@ test("consecutive discrete element edits create separate undo steps while style 
     setActiveFrameId(null);
     setActiveProjectSlug(null);
   }
+});
+
+test("isStylesheetOnlyUrlChange distinguishes token-only stylesheet changes from document reloads", () => {
+  const base = "http://127.0.0.1:43820/design-files/demo/pages/home.html";
+  expect(
+    isStylesheetOnlyUrlChange(
+      `${base}?v=1111111111111111_aaaaaaaaaaaaaaaa&picker=2&theme=light`,
+      `${base}?v=1111111111111111_bbbbbbbbbbbbbbbb&picker=2&theme=light`,
+    ),
+  ).toBe(true);
+  expect(
+    isStylesheetOnlyUrlChange(
+      `${base}?v=1111111111111111_aaaaaaaaaaaaaaaa&picker=2&theme=light`,
+      `${base}?v=2222222222222222_aaaaaaaaaaaaaaaa&picker=2&theme=light`,
+    ),
+  ).toBe(false);
+  expect(
+    isStylesheetOnlyUrlChange(
+      `${base}?v=1111111111111111_aaaaaaaaaaaaaaaa&picker=2&theme=light`,
+      `${base}?v=1111111111111111_aaaaaaaaaaaaaaaa&picker=2&theme=light`,
+    ),
+  ).toBe(false);
+  expect(
+    isStylesheetOnlyUrlChange(
+      `${base}?v=1111111111111111_aaaaaaaaaaaaaaaa&picker=2&theme=light`,
+      `http://127.0.0.1:43820/design-files/demo/pages/other.html?v=1111111111111111_bbbbbbbbbbbbbbbb&picker=2&theme=light`,
+    ),
+  ).toBe(false);
 });

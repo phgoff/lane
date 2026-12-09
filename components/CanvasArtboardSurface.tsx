@@ -1,6 +1,6 @@
 import {
   batch, cleanup as onCleanup, colorScheme, computed, effect, Image, signal, Text, token,
-  View, WebView, type PixelSize, type Point, type WebViewRef,
+  untracked, View, WebView, type PixelSize, type Point, type WebViewRef,
 } from "nsh";
 import { nativePrepareCanvasFileDrops } from "../bridge/core";
 import {
@@ -21,7 +21,7 @@ import { CanvasFrameTiles } from "./CanvasFrameTiles";
 import type { CanvasPointerController, RectBox } from "./canvas-pointer";
 import { RACE_CANDIDATE_GAP, type CanvasRaceLayout, type CanvasVectorStage } from "./canvas-vector-stage";
 import { DeviceChromeShell } from "./DeviceChromeShell";
-import { trackFramePaint } from "./frame-paint";
+import { isStylesheetOnlyUrlChange, trackFramePaint } from "./frame-paint";
 import { RaceBuildingShimmer } from "./FrameWorkingIndicator";
 import { formatCandidateDisplay } from "./race-format";
 import { syncFrameWebViewConfig, type WorkspaceCamera } from "./workspace-camera";
@@ -144,7 +144,7 @@ function resolveFrameThumb(
     const thumb = frameThumbnailUrl(slug, copy.source, copy.sourceRevision, theme, tier);
     if (thumb) return { url: thumb, persistedClone };
   }
-  const own = rev ? frameThumbnailUrl(slug, frame, rev, theme, tier) : latestFrameThumbnailUrl(slug, frame, theme, tier);
+  const own = latestOrRevThumb(slug, frame, rev, theme, tier);
   if (own) return { url: own, persistedClone };
   const src = copy?.source ?? persisted;
   const stale = Boolean(copy && (!copy.sourceRevision || (copy.revision !== null && rev !== copy.revision)));
@@ -210,8 +210,23 @@ export function CanvasFrameArtboard(props: {
   const paint = trackFramePaint();
   const adopted = signal<{ url: string; source: string } | null>(null);
   const decoded = signal<string | null>(null);
-  const webViewSrc = () => { const e = adopted(); return e?.url === liveUrl() ? e.source : liveUrl(); };
+  const webViewSrc = computed<string | null>((prevSrc) => {
+    const next = liveUrl();
+    const e = adopted();
+    if (e?.url === next) return e.source;
+    const painted = paint.painted();
+    if (prevSrc && painted && next && isStylesheetOnlyUrlChange(painted, next)) return prevSrc;
+    return next;
+  });
+  const isStylesheetSyncing = () => {
+    const painted = paint.painted();
+    const next = liveUrl();
+    return Boolean(painted && next && isStylesheetOnlyUrlChange(painted, next));
+  };
   const ready = () => !(liveUrl() || sampleHtml()) || paint.painted() === (liveUrl() ?? sampleHtml());
+  const hideWebViewWhileLoading = () =>
+    !ready() && !isStylesheetSyncing() &&
+    (paint.painted() === null || metalCoversFrame() || (thumbUrl() !== null && decoded() === thumbUrl()));
   const offsets = () => chromeOffsets(props.frame, isDeviceChromeEnabled());
   const metalCoversFrame = () => Boolean(props.metalBackdrop?.()) && !dragged() && !isUnpresentedCopy(props.frame);
   // Keep DeviceChromeShell outer/inner backdrops transparent whenever Metal paints them underneath
@@ -295,6 +310,22 @@ export function CanvasFrameArtboard(props: {
                 });
               });
               onCleanup(() => { props.liveElementDeletes.delete(fid); delete props.webViewRefs[fid]; adopted.set(null); paint.reset(); });
+              effect(() => {
+                const next = liveUrl();
+                const prev = paint.painted();
+                const ref = props.webViewRefs[fid];
+                const src = untracked(webViewSrc);
+                if (!next || !prev || !src || !ref || !isStylesheetOnlyUrlChange(prev, next)) return;
+                const edit = { url: next, source: src };
+                adopted.set(edit);
+                paint.present(next);
+                const fallbackReload = () => {
+                  if (adopted() === edit) batch(() => { paint.reset(); adopted.set(null); });
+                };
+                void ref
+                  .evaluate(`window.__laneSyncSystemStylesheets?.(${JSON.stringify(next)})`, { timeout: 1500 })
+                  .then(({ value }) => { if (value !== true) fallbackReload(); }, fallbackReload);
+              });
               effect(() => { const r = rev(); if (r && ready()) scheduleFrameSnapshotCapture(props.slug, fid, r, colorScheme()); });
               return (
                 <View testID={`frame-view-visible-${fid}`} class="flex-1">
@@ -302,7 +333,7 @@ export function CanvasFrameArtboard(props: {
                     testID={`frame-webview-${fid}`} ref={(r) => { props.webViewRefs[fid] = r; }}
                     src={webViewSrc() ?? undefined} html={sampleHtml()} allowNavigation={["127.0.0.1", "localhost"]}
                     scrollable={props.currentTool() === "play"}
-                    style={{ opacity: paint.painted() === null && !ready() ? 0.001 : 1 }}
+                    style={{ opacity: hideWebViewWhileLoading() ? 0.001 : 1 }}
                     onLoad={(e) => {
                       if (adopted()?.url !== e.url) { savedEditRev = null; adopted.set(null); }
                       const ref = props.webViewRefs[fid];

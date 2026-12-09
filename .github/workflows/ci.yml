@@ -45,6 +45,7 @@ jobs:
       run_macos: ${{ steps.scope.outputs.run_macos }}
       run_linux_package: ${{ steps.scope.outputs.run_linux_package }}
       run_windows: ${{ steps.scope.outputs.run_windows }}
+      run_package: ${{ steps.scope.outputs.run_package }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -61,8 +62,14 @@ jobs:
               - '.github/workflows/**'
               - 'nsh.json'
               - 'tsconfig.json'
+              - 'desktop/**'
+              - 'assets/**'
+            rust_native:
+              - 'ext/core/**/*.rs'
+              - 'ext/core/**/*.m'
+              - 'ext/core/**/*.h'
               - 'ext/core/Cargo.*'
-            rust:
+            rust_tests:
               - 'ext/core/**'
             frontend:
               - '*.ts'
@@ -76,27 +83,16 @@ jobs:
               - 'ui/**'
               - 'theme.json'
               - 'e2e/headless-frame-bridge.ts'
+              - 'ext/core/src/picker_bridge.js'
             models:
               - '.agents/skills/verify-*/**'
-            native_package:
-              - 'ext/core/**'
-              - '*.ts'
-              - '*.tsx'
-              - 'bridge/**'
-              - 'components/**'
-              - 'desktop/**'
-              - 'pages/**'
-              - 'store/**'
-              - 'ui/**'
-              - 'theme.json'
-              - 'assets/**'
-              - 'nsh.json'
 
       - id: scope
         shell: bash
         run: |
           event="${{ github.event_name }}"
           job="${{ inputs.job }}"
+          full_label="${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}"
           set_out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
           if [ "$event" = "workflow_dispatch" ]; then
             set_out run_static "$([ "$job" = "all" ] && echo true || echo false)"
@@ -106,7 +102,8 @@ jobs:
             set_out run_macos "$([ "$job" = "macos" ] || [ "$job" = "all" ] && echo true || echo false)"
             set_out run_linux_package "$([ "$job" = "linux-package" ] || [ "$job" = "all" ] && echo true || echo false)"
             set_out run_windows "$([ "$job" = "windows" ] || [ "$job" = "all" ] && echo true || echo false)"
-          elif [ "$event" = "push" ] || [ "$event" = "merge_group" ] || [ "${{ steps.filter.outputs.full }}" = "true" ]; then
+            set_out run_package true
+          elif [ "$event" = "push" ] || [ "$event" = "merge_group" ] || [ "${{ steps.filter.outputs.full }}" = "true" ] || [ "$full_label" = "true" ]; then
             set_out run_static true
             set_out run_rust true
             set_out run_models true
@@ -114,18 +111,20 @@ jobs:
             set_out run_macos true
             set_out run_linux_package true
             set_out run_windows true
+            set_out run_package true
           else
-            rust="${{ steps.filter.outputs.rust }}"
+            rust_native="${{ steps.filter.outputs.rust_native }}"
+            rust_tests="${{ steps.filter.outputs.rust_tests }}"
             frontend="${{ steps.filter.outputs.frontend }}"
             models="${{ steps.filter.outputs.models }}"
-            native_package="${{ steps.filter.outputs.native_package }}"
             set_out run_static true
-            set_out run_rust "$rust"
-            set_out run_models "$([ "$models" = "true" ] || [ "$rust" = "true" ] || [ "$frontend" = "true" ] && echo true || echo false)"
-            set_out run_nsh "$([ "$frontend" = "true" ] || [ "$rust" = "true" ] && echo true || echo false)"
-            set_out run_macos "$native_package"
-            set_out run_linux_package "$native_package"
-            set_out run_windows "$native_package"
+            set_out run_rust "$rust_tests"
+            set_out run_models "$([ "$models" = "true" ] || [ "$rust_tests" = "true" ] || [ "$frontend" = "true" ] && echo true || echo false)"
+            set_out run_nsh "$([ "$frontend" = "true" ] || [ "$rust_tests" = "true" ] && echo true || echo false)"
+            set_out run_macos "$rust_native"
+            set_out run_linux_package false
+            set_out run_windows "$rust_native"
+            set_out run_package false
           fi
 
   static-and-hygiene:
@@ -267,7 +266,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run_macos == 'true'
     runs-on: macos-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       CARGO_PROFILE_RUNNER_LTO: "off"
       CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "16"
@@ -285,7 +284,13 @@ jobs:
           workspaces: ext/core -> target
           shared-key: macos-rust-core
 
+      - name: Test macOS Objective-C/AppKit Rust crate
+        run: |
+          cargo test --locked --manifest-path ext/core/Cargo.toml --quiet
+          cargo clippy --locked --manifest-path ext/core/Cargo.toml --all-targets -- -D warnings
+
       - uses: actions/cache@v6
+        if: needs.changes.outputs.run_package == 'true'
         with:
           path: .nsh/rust/target
           key: nsh-macos-rust-target-${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
@@ -293,6 +298,7 @@ jobs:
             nsh-macos-rust-target-
 
       - uses: actions/cache@v6
+        if: needs.changes.outputs.run_package == 'true'
         id: nsh-macos-cache
         with:
           path: |
@@ -301,19 +307,19 @@ jobs:
           key: nsh-cli-0.9-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.toml', 'nsh.json') }}
 
       - name: Install latest stable nsh CLI (0.9.0+)
-        if: steps.nsh-macos-cache.outputs.cache-hit != 'true'
+        if: needs.changes.outputs.run_package == 'true' && steps.nsh-macos-cache.outputs.cache-hit != 'true'
         run: curl -fsSL https://nsh.dev/install.sh | sh
 
       - name: Add nsh to PATH
+        if: needs.changes.outputs.run_package == 'true'
         run: |
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
 
-      - name: Test macOS Objective-C/AppKit Rust crate & package .app
+      - name: Package macOS .app bundle
+        if: needs.changes.outputs.run_package == 'true'
         run: |
           nsh --version
-          cargo test --locked --manifest-path ext/core/Cargo.toml --quiet
-          cargo clippy --locked --manifest-path ext/core/Cargo.toml --all-targets -- -D warnings
           nsh package --target macos
           test -d ".nsh/out/Lane.app"
 
@@ -395,7 +401,16 @@ jobs:
           workspaces: ext/core -> target
           shared-key: windows-rust-core
 
+      - name: Run Windows Rust tests & clippy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked --manifest-path ext/core/Cargo.toml
+          cargo clippy --locked --manifest-path ext/core/Cargo.toml --all-targets -- -D warnings
+
       - uses: actions/cache@v6
+        if: needs.changes.outputs.run_package == 'true'
         with:
           path: |
             ~/.cargo/registry/index
@@ -408,6 +423,7 @@ jobs:
             nsh-windows-rust-target-
 
       - name: Install latest stable nsh CLI (0.9.0+)
+        if: needs.changes.outputs.run_package == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -426,13 +442,12 @@ jobs:
           }
           nsh --version
 
-      - name: Run Windows Rust tests, clippy, nsh check/build & package
+      - name: Run Windows NSH check, build & .zip package
+        if: needs.changes.outputs.run_package == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo test --locked --manifest-path ext/core/Cargo.toml
-          cargo clippy --locked --manifest-path ext/core/Cargo.toml --all-targets -- -D warnings
           nsh check
           nsh build
           nsh package --target windows
