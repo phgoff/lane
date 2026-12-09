@@ -1,8 +1,96 @@
-import { colorScheme, computed, platform, Scroll, setColorScheme, signal, Text, token, View } from "nsh";
+import { colorScheme, computed, Scroll, setColorScheme, signal, Text, token, View } from "nsh";
 import { Button, TitleBar } from "nsh/base";
 import { closeProjectTab, nav, openedProjectSlugs, openProjectsHome, openProjectWorkspace } from "../nav";
-import { projectBySlug } from "../store";
-import { toolTooltip, UiIcon, UiIconButton } from "../ui";
+import {
+  openSettingsDialog,
+  projectBySlug,
+  restartToApplyUpdate,
+  updateProgressPercent,
+  updateState,
+} from "../store";
+import { isMacOs, toolTooltip, UiIcon, UiIconButton } from "../ui";
+import { ThinkingOrb } from "../ui/ThinkingOrb";
+
+function formatDownloadingPillLabel(received: number, total: number | null): string {
+  const pct = updateProgressPercent(received, total);
+  return pct !== null ? `Updating ${pct}%` : "Updating…";
+}
+
+function TitleBarUpdatePill() {
+  const availableState = () => {
+    const s = updateState();
+    return s.kind === "available" ? s : null;
+  };
+  const downloadingState = () => {
+    const s = updateState();
+    return s.kind === "downloading" ? s : null;
+  };
+  const readyState = () => {
+    const s = updateState();
+    return s.kind === "ready" ? s : null;
+  };
+
+  return (
+    <>
+      <If when={availableState()}>
+        {(s) => (
+          <Button
+            testID="titlebar-update-pill"
+            accessibilityLabel={`Update v${s().update.version}`}
+            tooltip={toolTooltip(`Update to v${s().update.version}`)}
+            onPress={() => openSettingsDialog("updates")}
+            class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-accent/25 bg-accent/12 px-2 hover:bg-accent/18 active:scale-[0.97] transition-transform duration-150"
+          >
+            <UiIcon name="Download" size={11} tone="accent" />
+            <Text
+              class={`text-accent text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums font-[${token("weight-emphasis")}]`}
+            >
+              {`Update v${s().update.version}`}
+            </Text>
+          </Button>
+        )}
+      </If>
+
+      <If when={downloadingState()}>
+        {(s) => (
+          <Button
+            testID="titlebar-update-pill"
+            accessibilityLabel={formatDownloadingPillLabel(s().received, s().total)}
+            tooltip={toolTooltip("View update progress")}
+            onPress={() => openSettingsDialog("updates")}
+            class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-accent/25 bg-accent/12 px-2 hover:bg-accent/18 active:scale-[0.97] transition-transform duration-150"
+          >
+            <ThinkingOrb active state="working" size={11} />
+            <Text
+              class={`text-accent text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums font-[${token("weight-emphasis")}]`}
+            >
+              {formatDownloadingPillLabel(s().received, s().total)}
+            </Text>
+          </Button>
+        )}
+      </If>
+
+      <If when={readyState()}>
+        {(s) => (
+          <Button
+            testID="titlebar-update-pill"
+            accessibilityLabel="Restart to update"
+            tooltip={toolTooltip(`Install v${s().update.version} and relaunch`)}
+            onPress={() => void restartToApplyUpdate()}
+            class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full bg-accent px-2.5 hover:opacity-90 active:scale-[0.97] transition-transform duration-150"
+          >
+            <UiIcon name="RefreshCw" size={11} tone="accent-foreground" />
+            <Text
+              class={`text-accent-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
+            >
+              Restart to update
+            </Text>
+          </Button>
+        )}
+      </If>
+    </>
+  );
+}
 
 export function WindowNavigation() {
   const hoveredSlug = signal<string | null>(null);
@@ -15,7 +103,7 @@ export function WindowNavigation() {
   const openedProjects = computed(() => openedProjectSlugs()
     .map(projectBySlug)
     .filter((project) => project !== undefined));
-  const Bar = platform.os === "macos" ? TitleBar : View;
+  const Bar = isMacOs() ? TitleBar : View;
 
   return (
     <Bar testID="window-navigation" class="h-[34px] shrink-0 flex-row items-center border-b border-hairline bg-sidebar">
@@ -92,14 +180,17 @@ export function WindowNavigation() {
             </Scroll>
           </If>
         </View>
-        <If when={isProjects()}>
-          <UiIconButton
-            icon={colorScheme() === "dark" ? "Sun" : "Moon"}
-            accessibilityLabel={colorScheme() === "dark" ? "Switch to Light" : "Switch to Dark"}
-            tooltip={colorScheme() === "dark" ? "Switch to Light" : "Switch to Dark"}
-            onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")}
-          />
-        </If>
+        <View class="shrink-0 flex-row items-center gap-1.5">
+          <TitleBarUpdatePill />
+          <If when={isProjects()}>
+            <UiIconButton
+              icon={colorScheme() === "dark" ? "Sun" : "Moon"}
+              accessibilityLabel={colorScheme() === "dark" ? "Switch to Light" : "Switch to Dark"}
+              tooltip={colorScheme() === "dark" ? "Switch to Light" : "Switch to Dark"}
+              onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")}
+            />
+          </If>
+        </View>
       </View>
     </Bar>
   );

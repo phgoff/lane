@@ -15,21 +15,39 @@ import {
 import { nativeMcpTestServer } from "../bridge/mcp";
 import { openProjectsHome } from "../nav";
 import {
+  activeSettingsTab,
   agentHarnesses,
   applyAgentSettings,
+  armInstallOnQuit,
+  cancelUpdateDownload,
+  checkForAppUpdates,
   closeSettingsDialog,
+  currentAppVersionInfo,
   currentDesignRoot,
   currentFrameServerOrigin,
+  downloadAppUpdate,
+  formatUpdateBytes,
   hydrateCatalogCache,
   INSPECTOR_SHORTCUTS,
+  isUpdaterSupported,
   modelsForHarness,
+  normalizeUpdateChannel,
   REASONING_EFFORTS,
   refreshAgentHarnesses,
   restartFrameServer,
+  restartToApplyUpdate,
+  setAutoCheckUpdates,
   setSaveStatus,
+  setSettingsTab,
+  setUpdateChannel,
   showToast,
+  skipUpdateVersion,
+  updateProgressPercent,
+  updateState,
+  type UpdateChannel,
+  type UpdateState,
 } from "../store";
-import { HarnessIcon, toolTooltip, UiButton, UiIcon, UiIconButton, UiInput, UiSelect } from "../ui";
+import { formatShortcut, HarnessIcon, toolTooltip, UiButton, UiIcon, UiIconButton, UiInput, UiSegmented, UiSelect } from "../ui";
 import { ThinkingOrb } from "../ui/ThinkingOrb";
 import { HARNESS_ICON_OPTIONS } from "../ui/Icons";
 
@@ -43,8 +61,8 @@ const TABS = [
   { id: "ai-assets", label: "AI Assets", icon: "Sparkles" },
   { id: "storage", label: "Storage & Paths", icon: "Archive" },
   { id: "shortcuts", label: "Shortcuts", icon: "Command" },
+  { id: "updates", label: "Updates", icon: "Download" },
 ] as const;
-type Tab = (typeof TABS)[number]["id"];
 
 const DEFAULT_SETTINGS: LaneSettings = {
   projectsRoot: "",
@@ -83,30 +101,35 @@ const AI_ASSET_PROVIDERS: SelectItem[] = [
   { value: "gemini", title: "Gemini" },
 ];
 
-const SHORTCUTS = [
-  { title: "Canvas", rows: [
-    { label: "Select, pan, comment, or preview", keys: "V / H / C / P" },
-    { label: "Fit canvas to frames", keys: "⇧1" },
-    { label: "Zoom in, out, or reset", keys: "⌘+ / ⌘− / ⌘0" },
-    { label: "Nudge selection by 1 or 10 px", keys: "Arrows / ⇧ Arrows" },
-    { label: "Copy, cut, or paste the selection", keys: "⌘C / ⌘X / ⌘V" },
-    { label: "Duplicate selection", keys: "⌘D" },
-    { label: "Delete selection", keys: "⌫" },
-    { label: "Undo or redo", keys: "⌘Z / ⇧⌘Z" },
-    { label: "Exit tool or clear selection", keys: "Esc" },
-  ] },
-  { title: "App", rows: [
-    { label: "Command palette", keys: "⌘K" },
-    { label: "Settings", keys: "⌘," },
-    ...INSPECTOR_SHORTCUTS.map(({ label, shortcut }) => ({ label: `Open ${label} tab`, keys: keymap.label(shortcut) })),
-    { label: "Toggle agent chat", keys: "⌘\\ / ⌘J" },
-    { label: "Toggle Race Board", keys: "⌘R" },
-    { label: "Toggle inspector", keys: "⇧⌘I" },
-    { label: "Queue a message during a turn", keys: "⌘↵" },
-    { label: "Switch light or dark appearance", keys: "⇧⌘D" },
-    { label: "Reload projects", keys: "⇧⌘R" },
-  ] },
-];
+function buildShortcutGroups() {
+  return [
+    { title: "Canvas", rows: [
+      { label: "Select, pan, comment, or preview", keys: formatShortcut("v / h / c / p") },
+      { label: "Fit canvas to frames", keys: formatShortcut("shift+1") },
+      { label: "Zoom in, out, or reset", keys: formatShortcut("mod++ / mod+- / mod+0") },
+      { label: "Nudge selection by 1 or 10 px", keys: formatShortcut("Arrows / shift+Arrows") },
+      { label: "Copy, cut, or paste the selection", keys: formatShortcut("mod+c / mod+x / mod+v") },
+      { label: "Duplicate selection", keys: formatShortcut("mod+d") },
+      { label: "Delete selection", keys: formatShortcut("backspace") },
+      { label: "Undo or redo", keys: formatShortcut("mod+z / mod+shift+z") },
+      { label: "Exit tool or clear selection", keys: formatShortcut("esc") },
+    ] },
+    { title: "App", rows: [
+      { label: "Command palette", keys: formatShortcut("mod+k") },
+      { label: "Settings", keys: formatShortcut("mod+,") },
+      ...INSPECTOR_SHORTCUTS.map(({ label, shortcut }) => ({
+        label: `Open ${label} tab`,
+        keys: formatShortcut(shortcut),
+      })),
+      { label: "Toggle agent chat", keys: formatShortcut("mod+\\ / mod+j") },
+      { label: "Toggle Race Board", keys: formatShortcut("mod+r") },
+      { label: "Toggle inspector", keys: formatShortcut("mod+shift+i") },
+      { label: "Queue a message during a turn", keys: formatShortcut("mod+enter") },
+      { label: "Switch light or dark appearance", keys: formatShortcut("mod+shift+d") },
+      { label: "Reload projects", keys: formatShortcut("mod+shift+r") },
+    ] },
+  ];
+}
 
 interface CommandEditor {
   command: string;
@@ -693,6 +716,404 @@ function CommandFields(props: {
   );
 }
 
+function formatOsBadge(os: string): string {
+  if (os === "macos") return "macOS";
+  if (os === "windows") return "Windows";
+  if (os === "linux") return "Linux";
+  return os;
+}
+
+function formatCheckedAt(timestamp: number): string {
+  const diff = Math.max(0, Date.now() - timestamp);
+  if (diff < 60_000) return "Checked just now";
+  const minutes = Math.floor(diff / 60_000);
+  if (minutes < 60) return `Checked ${minutes}m ago`;
+  return `Checked ${Math.floor(minutes / 60)}h ago`;
+}
+
+function formatDownloadMeta(received: number, total: number | null): string {
+  const pct = updateProgressPercent(received, total);
+  if (pct !== null && total !== null) {
+    return `${pct}% · ${formatUpdateBytes(received)} / ${formatUpdateBytes(total)}`;
+  }
+  return formatUpdateBytes(received);
+}
+
+function UpdateReleaseNotes(props: { notes?: string | null }) {
+  const trimmed = () => props.notes?.trim() ?? "";
+  return (
+    <If when={Boolean(trimmed())}>
+      <View class="rounded-lg border border-hairline bg-field px-3 py-2">
+        <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
+          {trimmed()}
+        </Text>
+      </View>
+    </If>
+  );
+}
+
+function AboutLaneCard(props: { channel: UpdateChannel }) {
+  const info = () => currentAppVersionInfo();
+  const versionLine = () => {
+    const v = info();
+    return v.build !== null ? `v${v.version} (build ${v.build})` : `v${v.version}`;
+  };
+  const buildBadge = () => {
+    const v = info();
+    if (v.isLocalNightly) return "Local Nightly";
+    if (v.isDev) return "Dev";
+    if (props.channel === "nightly") return "Nightly";
+    return null;
+  };
+
+  return (
+    <View class="gap-2">
+      <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>
+        About Lane
+      </Text>
+      <View testID="updates-about-card" class={SETTINGS_CARD}>
+        <View class="min-h-10 flex-row items-center justify-between gap-2 py-2.5">
+          <View class="min-w-0 flex-1 gap-0.5">
+            <View class="flex-row items-center gap-2">
+              <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) tabular-nums font-[${token("weight-emphasis")}]`}>
+                {`Lane ${versionLine()}`}
+              </Text>
+              <If when={Boolean(buildBadge())}>
+                <View class="shrink-0 rounded-md bg-field px-1.5 py-0.5">
+                  <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">
+                    {buildBadge() ?? ""}
+                  </Text>
+                </View>
+              </If>
+            </View>
+            <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) tabular-nums">
+              {`NSH runtime ${info().nshVersion}`}
+            </Text>
+          </View>
+          <View class="shrink-0 rounded-md border border-hairline bg-field px-2 py-0.5">
+            <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">
+              {formatOsBadge(info().os)}
+            </Text>
+          </View>
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function downloadFillWidth(received: number, total: number | null): `${number}%` {
+  const pct = updateProgressPercent(received, total);
+  return `${pct ?? 12}%`;
+}
+
+function SoftwareUpdateStateBody(props: {
+  state: UpdateState;
+  channel: UpdateChannel;
+  supported: boolean;
+  onCheck: () => void;
+  onSkipVersion: (version: string) => void;
+}) {
+  const info = () => currentAppVersionInfo();
+  const unsupportedCopy = () => {
+    if (info().isLocalNightly) return "In-app updates are disabled in local Nightly builds.";
+    if (info().isDev) return "In-app updates are disabled in development builds.";
+    return "In-app updates are unavailable in this build.";
+  };
+  const upToDateState = () => (props.state.kind === "up-to-date" ? props.state : null);
+  const availableState = () => (props.state.kind === "available" ? props.state : null);
+  const downloadingState = () => (props.state.kind === "downloading" ? props.state : null);
+  const readyState = () => (props.state.kind === "ready" ? props.state : null);
+  const errorState = () => (props.state.kind === "error" ? props.state : null);
+
+  return (
+    <View>
+      <If when={props.state.kind === "idle"}>
+        <View class="min-h-12 flex-row items-center justify-between gap-3 py-3">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">
+              {props.supported ? "Ready to check for updates" : "Updates unavailable"}
+            </Text>
+            <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
+              {props.supported ? "Signed updates are verified automatically before install." : unsupportedCopy()}
+            </Text>
+          </View>
+          <UiButton
+            testID="updates-check-btn"
+            label="Check for Updates"
+            icon="RefreshCw"
+            size="sm"
+            onPress={props.onCheck}
+          />
+        </View>
+      </If>
+
+      <If when={props.state.kind === "checking"}>
+        <View class="min-h-12 flex-row items-center justify-between gap-3 py-3">
+          <View class="flex-1 min-w-0 flex-row items-center gap-2.5">
+            <ThinkingOrb active state="working" size={14} />
+            <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">
+              Checking for updates…
+            </Text>
+          </View>
+          <UiButton label="Checking…" size="sm" disabled onPress={props.onCheck} />
+        </View>
+      </If>
+
+      <If when={upToDateState()}>
+        {(s) => (
+          <View class="min-h-12 flex-row items-center justify-between gap-3 py-3">
+            <View class="flex-1 min-w-0 flex-row items-center gap-2.5">
+              <UiIcon name="CheckCircle2" size={15} tone="live" />
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">
+                  Lane is up to date
+                </Text>
+                <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) tabular-nums">
+                  {`v${info().version} · ${formatCheckedAt(s().checkedAt)}`}
+                </Text>
+              </View>
+            </View>
+            <UiButton
+              testID="updates-check-btn"
+              label="Check for Updates"
+              icon="RefreshCw"
+              size="sm"
+              onPress={props.onCheck}
+            />
+          </View>
+        )}
+      </If>
+
+      <If when={availableState()}>
+        {(s) => (
+          <View class="gap-3 py-3">
+            <View class="flex-row items-center justify-between gap-2">
+              <View class="flex-row items-center gap-2 min-w-0">
+                <UiIcon name="Download" size={14} tone="accent" />
+                <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) tabular-nums font-[${token("weight-emphasis")}]`}>
+                  {`Lane v${s().update.version} is available`}
+                </Text>
+              </View>
+              <If when={s().channel === "nightly"}>
+                <View class="shrink-0 rounded-md bg-field px-1.5 py-0.5">
+                  <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">
+                    Nightly
+                  </Text>
+                </View>
+              </If>
+            </View>
+            <UpdateReleaseNotes notes={s().update.notes} />
+            <View class="flex-row items-center justify-end gap-2">
+              <UiButton
+                testID="updates-skip-btn"
+                label="Skip"
+                size="sm"
+                variant="ghost"
+                onPress={() => props.onSkipVersion(s().update.version)}
+              />
+              <If
+                when={s().update.canInstall}
+                else={
+                  <UiButton
+                    testID="updates-download-manual-btn"
+                    label="Download manually"
+                    icon="Download"
+                    size="sm"
+                    variant="primary"
+                    onPress={() => void downloadAppUpdate()}
+                  />
+                }
+              >
+                <UiButton
+                  testID="updates-download-btn"
+                  label="Download & Install"
+                  icon="Download"
+                  size="sm"
+                  variant="primary"
+                  onPress={() => void downloadAppUpdate()}
+                />
+              </If>
+            </View>
+          </View>
+        )}
+      </If>
+
+      <If when={downloadingState()}>
+        {(s) => (
+          <View class="gap-2.5 py-3">
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) tabular-nums font-[${token("weight-emphasis")}]`}>
+                {`Downloading Lane v${s().update.version}…`}
+              </Text>
+              <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) tabular-nums">
+                {formatDownloadMeta(s().received, s().total)}
+              </Text>
+            </View>
+            <View class="h-1.5 w-full overflow-hidden rounded-full bg-slider-track">
+              <View
+                class="h-full rounded-full bg-accent"
+                style={{ width: downloadFillWidth(s().received, s().total) }}
+              />
+            </View>
+            <View class="flex-row justify-end">
+              <UiButton
+                testID="updates-cancel-download-btn"
+                label="Cancel"
+                size="sm"
+                variant="ghost"
+                onPress={cancelUpdateDownload}
+              />
+            </View>
+          </View>
+        )}
+      </If>
+
+      <If when={readyState()}>
+        {(s) => (
+          <View class="gap-3 py-3">
+            <View class="flex-row items-center gap-2">
+              <UiIcon name="CheckCircle2" size={15} tone="live" />
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) tabular-nums font-[${token("weight-emphasis")}]`}>
+                  {`Lane v${s().update.version} is ready to install`}
+                </Text>
+                <If when={s().installOnQuitArmed}>
+                  <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
+                    Scheduled to install automatically when you quit Lane.
+                  </Text>
+                </If>
+              </View>
+            </View>
+            <UpdateReleaseNotes notes={s().update.notes} />
+            <View class="flex-row items-center justify-end gap-2">
+              <UiButton
+                testID="updates-install-on-quit-btn"
+                label={s().installOnQuitArmed ? "Install on Quit Armed" : "Install on Quit"}
+                accessibilityLabel="Install on Quit"
+                size="sm"
+                variant="secondary"
+                disabled={s().installOnQuitArmed}
+                onPress={() => void armInstallOnQuit()}
+              />
+              <UiButton
+                testID="updates-restart-btn"
+                label="Restart to Update"
+                icon="RefreshCw"
+                size="sm"
+                variant="primary"
+                onPress={() => void restartToApplyUpdate()}
+              />
+            </View>
+          </View>
+        )}
+      </If>
+
+      <If when={errorState()}>
+        {(s) => (
+          <View class="gap-2.5 py-3">
+            <View class="flex-row items-start gap-2">
+              <UiIcon name="AlertTriangle" size={14} tone="destructive" />
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>
+                  Update check failed
+                </Text>
+                <Text class="text-destructive text-(--type-control-size)/(--type-control-leading)">
+                  {s().message}
+                </Text>
+              </View>
+            </View>
+            <View class="flex-row justify-end">
+              <UiButton
+                testID="updates-retry-btn"
+                label="Retry"
+                icon="RefreshCw"
+                size="sm"
+                onPress={props.onCheck}
+              />
+            </View>
+          </View>
+        )}
+      </If>
+    </View>
+  );
+}
+
+function UpdatesTab(props: {
+  autoCheckUpdates: boolean;
+  channel: UpdateChannel;
+  onAutoCheckChange: (enabled: boolean) => void;
+  onChannelChange: (channel: UpdateChannel) => void;
+  onSkipVersion: (version: string) => void;
+}) {
+  const supported = () => isUpdaterSupported();
+  const state = () => updateState();
+
+  return (
+    <View testID="settings-updates-tab" class="gap-4">
+      <AboutLaneCard channel={props.channel} />
+
+      <View class="gap-2">
+        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>
+          Software Update
+        </Text>
+        <View testID="updates-status-card" class={SETTINGS_CARD}>
+          <SoftwareUpdateStateBody
+            state={state()}
+            channel={props.channel}
+            supported={supported()}
+            onCheck={() => void checkForAppUpdates({ quiet: false, channel: props.channel })}
+            onSkipVersion={props.onSkipVersion}
+          />
+        </View>
+      </View>
+
+      <View class="gap-2">
+        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>
+          Preferences
+        </Text>
+        <View class={SETTINGS_CARD}>
+          <View class="min-h-10 flex-row items-center justify-between gap-2 py-2.5">
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">
+                Check for updates automatically
+              </Text>
+              <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
+                Checks quietly in the background shortly after Lane launches.
+              </Text>
+            </View>
+            <SettingsToggle
+              testID="updates-auto-check-toggle"
+              label="Check for updates automatically"
+              value={props.autoCheckUpdates}
+              onChange={props.onAutoCheckChange}
+            />
+          </View>
+          <View class="flex-row items-center justify-between gap-3 border-t border-hairline py-2.5">
+            <View class="flex-1 min-w-0 gap-0.5">
+              <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">
+                Release channel
+              </Text>
+              <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
+                Nightly receives rolling prereleases with early improvements.
+              </Text>
+            </View>
+            <UiSegmented
+              testID="updates-channel-selector"
+              compact
+              value={props.channel}
+              options={[
+                { id: "stable", label: "Stable", testID: "updates-channel-stable" },
+                { id: "nightly", label: "Nightly", testID: "updates-channel-nightly" },
+              ]}
+              onChange={props.onChannelChange}
+            />
+          </View>
+        </View>
+      </View>
+    </View>
+  );
+}
+
 export function SettingsDialog() {
   hydrateCatalogCache();
   let initialSettings = DEFAULT_SETTINGS;
@@ -704,7 +1125,8 @@ export function SettingsDialog() {
   }
   const draft = signal(initialSettings);
   const configFiles = nativeConfigFilePaths();
-  const tab = signal<Tab>("general");
+  const tab = activeSettingsTab;
+  const shortcutGroups = buildShortcutGroups();
   const builtinMcpUrl = () => {
     const origin = currentFrameServerOrigin();
     return origin ? `${origin}/mcp` : null;
@@ -976,11 +1398,11 @@ export function SettingsDialog() {
     error.set("");
     try {
       if (harnessEditor()) {
-        tab.set("agents");
+        setSettingsTab("agents");
         applyHarnessEdit();
       }
       if (serverEditor()) {
-        tab.set("mcp");
+        setSettingsTab("mcp");
         applyServerEdit();
       }
       const previousRoot = currentDesignRoot();
@@ -1041,7 +1463,7 @@ export function SettingsDialog() {
                   accessibilityLabel={section().label}
                   class="h-8 shrink-0 flex-row items-center gap-2 rounded-md px-2.5"
                   classList={{ "bg-selection-row": tab() === section().id, "hover:bg-field": tab() !== section().id }}
-                  onPress={() => tab.set(section().id)}
+                  onPress={() => setSettingsTab(section().id)}
                 >
                   <UiIcon name={section().icon} size={13} tone={tab() === section().id ? "foreground" : "icon"} />
                   <Text
@@ -1671,7 +2093,7 @@ export function SettingsDialog() {
                     </If>
 
                     <If when={tab() === "shortcuts"}>
-                      <Each of={SHORTCUTS} key={(group) => group.title}>
+                      <Each of={shortcutGroups} key={(group) => group.title}>
                         {(group) => (
                           <View class="gap-2">
                             <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>{group().title}</Text>
@@ -1690,6 +2112,25 @@ export function SettingsDialog() {
                           </View>
                         )}
                       </Each>
+                    </If>
+
+                    <If when={tab() === "updates"}>
+                      <UpdatesTab
+                        autoCheckUpdates={draft().autoCheckUpdates !== false}
+                        channel={normalizeUpdateChannel(draft().updateChannel)}
+                        onAutoCheckChange={(enabled) => {
+                          patchDraft({ autoCheckUpdates: enabled });
+                          void setAutoCheckUpdates(enabled);
+                        }}
+                        onChannelChange={(channel) => {
+                          patchDraft({ updateChannel: channel });
+                          void setUpdateChannel(channel);
+                        }}
+                        onSkipVersion={(version) => {
+                          patchDraft({ skippedUpdateVersion: version });
+                          void skipUpdateVersion(version);
+                        }}
+                      />
                     </If>
                   </View>
                 </Scroll>

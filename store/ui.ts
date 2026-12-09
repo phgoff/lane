@@ -41,6 +41,29 @@ export type CanvasMode =
 export type WorkspaceOverlay =
   | { kind: "none" } | { kind: "palette" } | { kind: "race" } | { kind: "compare"; refId: string | null };
 
+export type SettingsTab =
+  | "general"
+  | "agents"
+  | "mcp"
+  | "ai-assets"
+  | "storage"
+  | "shortcuts"
+  | "updates";
+
+const SETTINGS_TABS: readonly SettingsTab[] = [
+  "general",
+  "agents",
+  "mcp",
+  "ai-assets",
+  "storage",
+  "shortcuts",
+  "updates",
+];
+
+function isSettingsTab(value: unknown): value is SettingsTab {
+  return typeof value === "string" && SETTINGS_TABS.some((tab) => tab === value);
+}
+
 export const INSPECTOR_SHORTCUTS = [
   { tab: "inspect", label: "Properties", shortcut: "mod+1", keywords: ["frames", "layers", "canvas"] },
   { tab: "theme", label: "Theme", shortcut: "mod+2", keywords: ["color", "tokens", "oklch"] },
@@ -85,6 +108,7 @@ const rightInspectorWidthSignal = signal(284);
 const showChatDrawer = signal(true);
 const overlaySignal = signal<WorkspaceOverlay>({ kind: "none" });
 const showSettingsDialog = signal(false);
+const settingsTabSignal = signal<SettingsTab>("general");
 const selectedCommentIdSignal = signal<string | null>(null);
 const pendingComposerInsertSignal = signal<string | null>(null);
 const referencePreviewSignal = signal<ReferencePreviewPayload | null>(null);
@@ -396,8 +420,20 @@ export const setActiveCompareRefId = (id: string | null) =>
   overlaySignal.update((o) => (o.kind === "compare" ? { kind: "compare", refId: id } : o));
 
 export const isSettingsOpen = () => showSettingsDialog();
-export const openSettingsDialog = () => showSettingsDialog.set(true);
-export const closeSettingsDialog = () => showSettingsDialog.set(false);
+export const activeSettingsTab = () => settingsTabSignal();
+export const setSettingsTab = (tab: SettingsTab) => settingsTabSignal.set(tab);
+export function openSettingsDialog(tab?: SettingsTab): void {
+  batch(() => {
+    settingsTabSignal.set(isSettingsTab(tab) ? tab : "general");
+    showSettingsDialog.set(true);
+  });
+}
+export function closeSettingsDialog(): void {
+  batch(() => {
+    showSettingsDialog.set(false);
+    settingsTabSignal.set("general");
+  });
+}
 export const activeCommentId = () => selectedCommentIdSignal();
 export const setActiveCommentId = (id: string | null) => selectedCommentIdSignal.set(id);
 export const pendingComposerInsert = () => pendingComposerInsertSignal();

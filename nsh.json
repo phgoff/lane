@@ -12,5 +12,12 @@
   "window": {
     "minSize": { "width": 1080, "height": 700 },
     "defaultPosition": "center"
+  },
+  "updater": {
+    "github": "phgoff/lane",
+    "publicKey": "464DWVe8cNI6eJQ03Mt3iGlgD3Of1zlSUSg6wJXXX4M=",
+    "channels": {
+      "nightly": "https://github.com/phgoff/lane/releases/download/nightly/latest.json"
+    }
   }
 }

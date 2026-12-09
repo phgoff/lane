@@ -4,3 +4,5 @@ node_modules/
 .DS_Store
 .e2e-shots/
 .lane-dev/
+*.secret
+keys/

@@ -5,6 +5,7 @@ import { openProjectsHome } from "../nav";
 import {
   canRedo,
   canUndo,
+  checkForAppUpdates,
   closeCommandPalette,
   compactChatSession,
   compactionBlockedReason,
@@ -28,14 +29,11 @@ import {
   toggleRightInspector,
   undoProject,
 } from "../store";
-import { UiButton, UiIcon } from "../ui";
+import { formatShortcut, UiButton, UiIcon } from "../ui";
 
 function formatShortcutHint(shortcut?: string | null): string {
   if (!shortcut) return "";
-  return shortcut
-    .replace("mod+shift+", "⇧⌘")
-    .replace("mod+", "⌘")
-    .toUpperCase();
+  return formatShortcut(shortcut);
 }
 
 export function CommandPalette(props: { slug: string }) {
@@ -117,6 +115,12 @@ export function CommandPalette(props: { slug: string }) {
       keywords: ["agents", "mcp", "paths", "preferences"],
     },
     {
+      id: "check-updates",
+      label: "Check for Updates",
+      group: "App",
+      keywords: ["update", "version", "upgrade", "release", "nightly"],
+    },
+    {
       id: "export-html",
       label: "Export HTML",
       group: "Export",
@@ -167,6 +171,10 @@ export function CommandPalette(props: { slug: string }) {
     },
     "toggle-race": () => toggleRaceBoard(),
     "open-settings": () => openSettingsDialog(),
+    "check-updates": () => {
+      openSettingsDialog("updates");
+      void checkForAppUpdates({ quiet: false });
+    },
     "export-html": () => exportWorkspaceHtml(props.slug),
     "export-prototype": () => exportWorkspaceHtml(props.slug, true),
     "export-png": () => {

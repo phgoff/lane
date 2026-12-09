@@ -1,0 +1,457 @@
+import { expect, open, test } from "nsh/test";
+import type { LaneSettings } from "../bridge/core";
+import { buildApplicationMenuItems } from "../desktop/menu";
+import {
+  armInstallOnQuit,
+  cancelUpdateDownload,
+  checkForAppUpdates,
+  downloadAppUpdate,
+  formatUpdateBytes,
+  isUpdaterSupported,
+  resetUpdaterStateForTests,
+  restartToApplyUpdate,
+  setAutoCheckUpdates,
+  setUpdateChannel,
+  setUpdaterAdapterForTests,
+  skipUpdateVersion,
+  updateProgressPercent,
+  updateState,
+} from "../store/updater";
+import { CORE_MODULE_STUBS, DESKTOP_OPTS } from "./helpers";
+
+function readChannelArg(data: unknown): string | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const ch: unknown = Reflect.get(data, "channel");
+  return typeof ch === "string" ? ch : undefined;
+}
+
+function makeTestSettings(overrides: Partial<LaneSettings> = {}): LaneSettings {
+  return {
+    projectsRoot: "",
+    assetsRoot: "",
+    cacheRoot: "",
+    defaultHarness: "opencode",
+    defaultModel: "",
+    defaultReasoningEffort: "default",
+    lastChatHarness: "",
+    lastChatModel: "",
+    lastChatReasoningEffort: "",
+    lastModelsByHarness: {},
+    followUpMode: "steer",
+    autoApprove: true,
+    autoCompact: true,
+    favoriteModels: [],
+    disabledHarnesses: [],
+    customHarnesses: [],
+    mcpServers: [],
+    aiAssetProvider: "none",
+    xaiApiKey: "",
+    xaiModel: "",
+    falApiKey: "",
+    falModel: "",
+    geminiApiKey: "",
+    geminiModel: "",
+    autoCheckUpdates: true,
+    updateChannel: "stable",
+    skippedUpdateVersion: "",
+    ...overrides,
+  };
+}
+
+const PACKAGED_APP_INFO = {
+  id: "dev.lane.app",
+  name: "Lane",
+  version: "1.0.0",
+  build: 1,
+  development: false,
+};
+
+const PACKAGED_SHELL_INFO = {
+  version: "1.0.0",
+  build: 1,
+  nshVersion: "0.9.0",
+  packages: false,
+};
+
+test("TitleBar update pill and Settings Updates flow through available, ready, install-on-quit, and restart", async () => {
+  let downloadCalled = false;
+  let shutdownCalled = false;
+  let installOnQuitCalled = false;
+  let installAndRestartCalled = false;
+
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    clock: {},
+    modules: {
+      nsh: {
+        appInfo: PACKAGED_APP_INFO,
+      },
+      "nsh/updater": {
+        shellInfo: PACKAGED_SHELL_INFO,
+        checkForUpdate: () => ({
+          version: "1.2.0",
+          notes: "Signed desktop builds and faster canvas.",
+          url: "https://github.com/phgoff/lane/releases/tag/v1.2.0",
+          canInstall: true,
+          shell: false,
+        }),
+        downloadUpdate: () => {
+          downloadCalled = true;
+          return null;
+        },
+        installOnQuit: () => {
+          installOnQuitCalled = true;
+          return null;
+        },
+        installAndRestart: () => {
+          installAndRestartCalled = true;
+          return null;
+        },
+      },
+      "lane/core": {
+        ...CORE_MODULE_STUBS,
+        "DesignCore.shutdown": () => {
+          shutdownCalled = true;
+          return null;
+        },
+      },
+    },
+  });
+
+  expect(app.shows("id:titlebar-update-pill")).toBe(false);
+  await app.clock?.runFor(4100);
+  await app.waitFor("id:titlebar-update-pill >> text:Update v1.2.0");
+
+  // Clicking the TitleBar pill jumps directly to Settings -> Updates.
+  await app.press("id:titlebar-update-pill");
+  await app.waitFor("id:settings-updates-tab");
+  expect(app.shows("text:Lane v1.2.0 is available")).toBe(true);
+  expect(app.shows("text:Signed desktop builds and faster canvas.")).toBe(true);
+  expect(app.shows("id:updates-download-btn")).toBe(true);
+
+  // Download completes -> transitions to ready state in Settings & TitleBar pill.
+  await app.press("id:updates-download-btn");
+  await app.waitUntil(() => downloadCalled);
+  await app.waitFor("text:Lane v1.2.0 is ready to install");
+  expect(app.shows("id:updates-restart-btn")).toBe(true);
+  expect(app.shows("id:updates-install-on-quit-btn")).toBe(true);
+
+  // Closing Settings reveals the primary Restart to update TitleBar pill.
+  await app.press("role:button[Close settings]");
+  await app.waitFor("id:titlebar-update-pill >> text:Restart to update");
+
+  // Reopen Settings -> Updates and verify Install on Quit and Restart to Update.
+  await app.press("id:open-settings-btn");
+  await app.press("id:settings-tab-updates");
+  await app.press("id:updates-install-on-quit-btn");
+  await app.waitUntil(() => installOnQuitCalled);
+  await app.waitFor("text:Scheduled to install automatically when you quit Lane.");
+  expect(app.enabled("id:updates-install-on-quit-btn")).toBe(false);
+
+  await app.press("id:updates-restart-btn");
+  await app.waitUntil(() => shutdownCalled && installAndRestartCalled);
+});
+
+test("canInstall: false routes to Download manually and opens the release URL", async () => {
+  const releaseUrl = "https://github.com/phgoff/lane/releases/tag/v1.3.0";
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    clock: {},
+    modules: {
+      ...DESKTOP_OPTS.modules,
+      nsh: {
+        appInfo: PACKAGED_APP_INFO,
+      },
+      "nsh/updater": {
+        shellInfo: PACKAGED_SHELL_INFO,
+        checkForUpdate: () => ({
+          version: "1.3.0",
+          notes: "Manual installer package required on this system.",
+          url: releaseUrl,
+          canInstall: false,
+          shell: false,
+        }),
+      },
+    },
+  });
+
+  await app.clock?.runFor(4100);
+  await app.waitFor("id:titlebar-update-pill >> text:Update v1.3.0");
+  await app.press("id:titlebar-update-pill");
+  await app.waitFor("id:updates-download-manual-btn");
+  expect(app.shows("id:updates-download-btn")).toBe(false);
+
+  await app.press("id:updates-download-manual-btn");
+  await app.waitUntil(() => app.openedUrls().includes(releaseUrl));
+});
+
+test("cancelling an active update download streams progress and returns cleanly to available state", async () => {
+  let aborted = false;
+  const sampleUpdate = {
+    version: "1.2.1",
+    notes: "Patch release.",
+    url: "https://github.com/phgoff/lane/releases/tag/v1.2.1",
+    canInstall: true,
+    shell: false,
+  };
+
+  try {
+    setUpdaterAdapterForTests({
+      appInfo: () => PACKAGED_APP_INFO,
+      shellInfo: () => PACKAGED_SHELL_INFO,
+      getSettings: () => makeTestSettings(),
+      checkForUpdate: async () => sampleUpdate,
+      downloadUpdate: (onProgress, opts) =>
+        new Promise<void>((_resolve, reject) => {
+          onProgress?.({ received: 42 * 1024 * 1024, total: 100 * 1024 * 1024 });
+          opts?.signal?.addEventListener(
+            "abort",
+            () => {
+              aborted = true;
+              const err = new Error("Aborted");
+              err.name = "AbortError";
+              reject(err);
+            },
+            { once: true },
+          );
+        }),
+    });
+
+    resetUpdaterStateForTests();
+    await checkForAppUpdates({ quiet: false });
+    expect(updateState()).toMatchObject({ kind: "available", update: sampleUpdate });
+
+    const pending = downloadAppUpdate();
+    expect(updateState()).toMatchObject({
+      kind: "downloading",
+      received: 42 * 1024 * 1024,
+      total: 100 * 1024 * 1024,
+    });
+    const current = updateState();
+    expect(
+      current.kind === "downloading" ? updateProgressPercent(current.received, current.total) : null,
+    ).toBe(42);
+
+    cancelUpdateDownload();
+    await pending;
+    expect(aborted).toBe(true);
+    expect(updateState()).toMatchObject({ kind: "available", update: sampleUpdate });
+  } finally {
+    setUpdaterAdapterForTests(null);
+    resetUpdaterStateForTests();
+  }
+});
+
+test("switching Stable <-> Nightly channel persists updateChannel and checks the selected channel", async () => {
+  const savedChannels: string[] = [];
+  const checkedChannels: Array<string | undefined> = [];
+
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    clock: {},
+    modules: {
+      nsh: {
+        appInfo: PACKAGED_APP_INFO,
+      },
+      "nsh/updater": {
+        shellInfo: PACKAGED_SHELL_INFO,
+        checkForUpdate: (data: unknown) => {
+          const channel = readChannelArg(data);
+          checkedChannels.push(channel);
+          if (channel === "nightly") {
+            return {
+              version: "1.3.0-nightly.1",
+              notes: "Rolling nightly build.",
+              url: "https://github.com/phgoff/lane/releases/tag/nightly",
+              canInstall: true,
+              shell: false,
+            };
+          }
+          return {
+            version: "1.2.0",
+            notes: "Stable release.",
+            url: "https://github.com/phgoff/lane/releases/tag/v1.2.0",
+            canInstall: true,
+            shell: false,
+          };
+        },
+      },
+      "lane/core": {
+        ...CORE_MODULE_STUBS,
+        "DesignCore.saveSettings": (settings: unknown) => {
+          if (typeof settings === "object" && settings !== null) {
+            const ch: unknown = Reflect.get(settings, "updateChannel");
+            if (typeof ch === "string") savedChannels.push(ch);
+          }
+          return settings;
+        },
+      },
+    },
+  });
+
+  await app.press("id:open-settings-btn");
+  await app.press("id:settings-tab-updates");
+  await app.waitFor("id:updates-check-btn");
+  await app.press("id:updates-check-btn");
+  await app.waitFor("text:Lane v1.2.0 is available");
+  expect(checkedChannels).toEqual([undefined]);
+
+  await app.press("id:updates-channel-nightly");
+  await app.waitUntil(() => savedChannels.includes("nightly"));
+  await app.waitFor("id:updates-check-btn");
+
+  await app.press("id:updates-check-btn");
+  await app.waitFor("text:Lane v1.3.0-nightly.1 is available");
+  expect(checkedChannels).toEqual([undefined, "nightly"]);
+});
+
+test("Windows renders Ctrl+ shortcuts, Command Palette includes Check for Updates, and menus adapt per OS", async () => {
+  const macMenus = buildApplicationMenuItems(true);
+  const macTopLabels = macMenus.map((item) => ("label" in item ? item.label : ""));
+  expect(macTopLabels).toEqual(["Lane", "File", "Edit", "Studio"]);
+
+  const winMenus = buildApplicationMenuItems(false);
+  const winTopLabels = winMenus.map((item) => ("label" in item ? item.label : ""));
+  expect(winTopLabels).toEqual(["File", "Edit", "Studio", "Help"]);
+
+  const helpMenu = winMenus[3];
+  const helpSubmenu = helpMenu && "submenu" in helpMenu ? (helpMenu.submenu ?? []) : [];
+  const helpLabels = helpSubmenu
+    .map((entry) => (entry && typeof entry === "object" && "label" in entry ? entry.label : ""))
+    .filter(Boolean);
+  expect(helpLabels).toContain("Check for Updates…");
+  expect(helpLabels).toContain("About Lane");
+
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    platform: "windows",
+  });
+
+  await app.press("id:open-settings-btn");
+  await app.press("id:settings-tab-shortcuts");
+  await app.waitFor("text:Ctrl+K");
+  expect(app.texts()).toContain("Ctrl+,");
+  expect(app.texts()).not.toContain("⌘K");
+  await app.press("role:button[Close settings]");
+
+  await app.press("Starter iOS App");
+  await app.waitFor("iOS home");
+  await app.keyboard.press("mod+k");
+  await app.waitFor("Command palette");
+  await app.waitFor("text:Check for Updates");
+  await app.press("text:Check for Updates");
+  await app.waitFor("id:settings-updates-tab");
+  expect(app.texts()).toContain("Windows");
+});
+
+test("store/updater enforces dev/local-nightly guards, quiet skip/error rules, and shutdown-before-restart order", async () => {
+  const saved: LaneSettings[] = [];
+  const callOrder: string[] = [];
+  let currentSettings = makeTestSettings();
+
+  try {
+    // Development build is never eligible for in-app updates.
+    setUpdaterAdapterForTests({
+      appInfo: () => ({ id: "dev.lane.app", name: "Lane", version: "1.0.0", build: 1, development: true }),
+      shellInfo: () => ({ version: "1.0.0", build: 1, nshVersion: "0.9.0", packages: false }),
+    });
+    expect(isUpdaterSupported()).toBe(false);
+
+    // Local Nightly sandbox (dev.lane.app.nightly) is protected from overwriting with prod.
+    setUpdaterAdapterForTests({
+      appInfo: () => ({ id: "dev.lane.app.nightly", name: "Lane Nightly", version: "1.0.0", build: 1, development: false }),
+      shellInfo: () => ({ version: "1.0.0", build: 1, nshVersion: "0.9.0", packages: false }),
+    });
+    expect(isUpdaterSupported()).toBe(false);
+
+    // Null shell version (unpackaged run) is unsupported.
+    setUpdaterAdapterForTests({
+      appInfo: () => ({ id: "dev.lane.app", name: "Lane", version: "1.0.0", build: 1, development: false }),
+      shellInfo: () => ({ version: null, build: null, nshVersion: "0.9.0", packages: false }),
+    });
+    expect(isUpdaterSupported()).toBe(false);
+
+    // Production packaged build supports updates, quiet check swallows offline error, manual check surfaces it.
+    let failCheck = true;
+    const sampleUpdate = {
+      version: "1.4.0",
+      notes: "Release notes",
+      url: "https://github.com/phgoff/lane/releases/tag/v1.4.0",
+      canInstall: true,
+      shell: false,
+    };
+
+    setUpdaterAdapterForTests({
+      appInfo: () => ({ id: "dev.lane.app", name: "Lane", version: "1.0.0", build: 1, development: false }),
+      shellInfo: () => ({ version: "1.0.0", build: 1, nshVersion: "0.9.0", packages: false }),
+      getSettings: () => currentSettings,
+      saveSettings: async (next) => {
+        currentSettings = next;
+        saved.push(next);
+        return next;
+      },
+      checkForUpdate: async () => {
+        if (failCheck) throw new Error("Offline");
+        return sampleUpdate;
+      },
+      downloadUpdate: async (onProgress, opts) => {
+        onProgress?.({ received: 50, total: 100 });
+        if (opts?.signal?.aborted) {
+          const err = new Error("Aborted");
+          err.name = "AbortError";
+          throw err;
+        }
+      },
+      shutdownCore: () => {
+        callOrder.push("shutdownCore");
+      },
+      installAndRestart: async () => {
+        callOrder.push("installAndRestart");
+      },
+      installOnQuit: async () => {
+        callOrder.push("installOnQuit");
+      },
+    });
+
+    expect(isUpdaterSupported()).toBe(true);
+    expect(updateProgressPercent(42, 100)).toBe(42);
+    expect(updateProgressPercent(42, null)).toBe(null);
+    expect(formatUpdateBytes(10 * 1024 * 1024)).toBe("10.0 MB");
+
+    resetUpdaterStateForTests();
+    await checkForAppUpdates({ quiet: true });
+    expect(updateState().kind).toBe("idle");
+
+    await checkForAppUpdates({ quiet: false });
+    expect(updateState()).toMatchObject({ kind: "error", message: "Offline", channel: "stable" });
+
+    // Skipped version is suppressed on quiet check, shown on manual check.
+    failCheck = false;
+    await skipUpdateVersion("1.4.0");
+    expect(currentSettings.skippedUpdateVersion).toBe("1.4.0");
+    await checkForAppUpdates({ quiet: true });
+    expect(updateState().kind).toBe("idle");
+
+    await checkForAppUpdates({ quiet: false });
+    expect(updateState()).toMatchObject({ kind: "available", update: sampleUpdate });
+
+    // Download -> ready -> armInstallOnQuit -> restartToApplyUpdate runs shutdownCore BEFORE installAndRestart.
+    await downloadAppUpdate();
+    expect(updateState()).toMatchObject({ kind: "ready", installOnQuitArmed: false });
+    await armInstallOnQuit();
+    expect(updateState()).toMatchObject({ kind: "ready", installOnQuitArmed: true });
+    await restartToApplyUpdate();
+    expect(callOrder).toEqual(["installOnQuit", "shutdownCore", "installAndRestart"]);
+
+    // Channel & auto-check persistence.
+    await setUpdateChannel("nightly");
+    await setAutoCheckUpdates(false);
+    expect(currentSettings.updateChannel).toBe("nightly");
+    expect(currentSettings.autoCheckUpdates).toBe(false);
+    expect(saved.length).toBeGreaterThanOrEqual(3);
+    cancelUpdateDownload();
+  } finally {
+    resetUpdaterStateForTests();
+    setUpdaterAdapterForTests(null);
+  }
+});
