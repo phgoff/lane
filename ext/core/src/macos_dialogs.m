@@ -379,7 +379,11 @@ static void dlEnsureComposerHighlightObserver(void) {
     static DLComposerHighlightObserver *observer = nil;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        gDLComposerStorageMap = [NSMapTable weakToWeakObjectsMapTable];
+        // Pointer-identity keys are mandatory: NSTextStorage inherits content-based -hash/-isEqual:
+        // from NSAttributedString, so object-personality map lookups miss immediately after any edit.
+        gDLComposerStorageMap = [NSMapTable
+            mapTableWithKeyOptions:(NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality)
+                      valueOptions:(NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality)];
         observer = [[DLComposerHighlightObserver alloc] init];
         [NSNotificationCenter.defaultCenter addObserver:observer
                                                selector:@selector(handleTextStorageWillProcessEditing:)
