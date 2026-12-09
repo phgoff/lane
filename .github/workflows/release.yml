@@ -4,8 +4,8 @@ on:
   push:
     tags:
       - 'v*'
-  schedule:
-    - cron: '0 4 * * *'
+  # Nightly builds are triggered manually via workflow_dispatch (channel: nightly)
+  # to avoid burning private-repo runner minutes on an automatic daily 3-OS cron.
   workflow_dispatch:
     inputs:
       channel:

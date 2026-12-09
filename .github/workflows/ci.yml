@@ -7,13 +7,26 @@ on:
     branches: [main]
   merge_group:
   workflow_dispatch:
+    inputs:
+      job:
+        description: 'Run only a specific job (saves private-repo minutes) or all'
+        required: true
+        default: windows
+        type: choice
+        options:
+          - windows
+          - linux-package
+          - macos
+          - nsh
+          - rust
+          - all
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.job || 'auto' }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -25,11 +38,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     outputs:
-      full: ${{ steps.scope.outputs.full }}
-      rust: ${{ steps.scope.outputs.rust }}
-      frontend: ${{ steps.scope.outputs.frontend }}
-      models: ${{ steps.scope.outputs.models }}
-      native_package: ${{ steps.scope.outputs.native_package }}
+      run_static: ${{ steps.scope.outputs.run_static }}
+      run_rust: ${{ steps.scope.outputs.run_rust }}
+      run_models: ${{ steps.scope.outputs.run_models }}
+      run_nsh: ${{ steps.scope.outputs.run_nsh }}
+      run_macos: ${{ steps.scope.outputs.run_macos }}
+      run_linux_package: ${{ steps.scope.outputs.run_linux_package }}
+      run_windows: ${{ steps.scope.outputs.run_windows }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -79,22 +94,44 @@ jobs:
       - id: scope
         shell: bash
         run: |
-          if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ steps.filter.outputs.full }}" = "true" ]; then
-            echo "full=true" >> "$GITHUB_OUTPUT"
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-            echo "frontend=true" >> "$GITHUB_OUTPUT"
-            echo "models=true" >> "$GITHUB_OUTPUT"
-            echo "native_package=true" >> "$GITHUB_OUTPUT"
+          event="${{ github.event_name }}"
+          job="${{ inputs.job }}"
+          set_out() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
+          if [ "$event" = "workflow_dispatch" ]; then
+            set_out run_static "$([ "$job" = "all" ] && echo true || echo false)"
+            set_out run_rust "$([ "$job" = "rust" ] || [ "$job" = "all" ] && echo true || echo false)"
+            set_out run_models "$([ "$job" = "all" ] && echo true || echo false)"
+            set_out run_nsh "$([ "$job" = "nsh" ] || [ "$job" = "all" ] && echo true || echo false)"
+            set_out run_macos "$([ "$job" = "macos" ] || [ "$job" = "all" ] && echo true || echo false)"
+            set_out run_linux_package "$([ "$job" = "linux-package" ] || [ "$job" = "all" ] && echo true || echo false)"
+            set_out run_windows "$([ "$job" = "windows" ] || [ "$job" = "all" ] && echo true || echo false)"
+          elif [ "$event" != "pull_request" ] || [ "${{ steps.filter.outputs.full }}" = "true" ]; then
+            # Automatic pushes/PRs run only cheap 1x Ubuntu verification jobs.
+            # Heavy native packaging jobs (10x macOS, 2x Windows, Linux release) run on demand via workflow_dispatch or release.yml.
+            set_out run_static true
+            set_out run_rust true
+            set_out run_models true
+            set_out run_nsh true
+            set_out run_macos false
+            set_out run_linux_package false
+            set_out run_windows false
           else
-            echo "full=false" >> "$GITHUB_OUTPUT"
-            echo "rust=${{ steps.filter.outputs.rust }}" >> "$GITHUB_OUTPUT"
-            echo "frontend=${{ steps.filter.outputs.frontend }}" >> "$GITHUB_OUTPUT"
-            echo "models=${{ steps.filter.outputs.models }}" >> "$GITHUB_OUTPUT"
-            echo "native_package=${{ steps.filter.outputs.native_package }}" >> "$GITHUB_OUTPUT"
+            rust="${{ steps.filter.outputs.rust }}"
+            frontend="${{ steps.filter.outputs.frontend }}"
+            models="${{ steps.filter.outputs.models }}"
+            set_out run_static true
+            set_out run_rust "$rust"
+            set_out run_models "$([ "$models" = "true" ] || [ "$rust" = "true" ] || [ "$frontend" = "true" ] && echo true || echo false)"
+            set_out run_nsh "$([ "$frontend" = "true" ] || [ "$rust" = "true" ] && echo true || echo false)"
+            set_out run_macos false
+            set_out run_linux_package false
+            set_out run_windows false
           fi
 
   static-and-hygiene:
     name: Static, NSH & privacy audit
+    needs: changes
+    if: needs.changes.outputs.run_static == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -107,7 +144,7 @@ jobs:
   rust-test-and-clippy:
     name: Rust tests & clippy
     needs: changes
-    if: needs.changes.outputs.full == 'true' || needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -140,11 +177,7 @@ jobs:
   tla-models:
     name: TLA+ state-machine models
     needs: changes
-    if: >-
-      needs.changes.outputs.full == 'true' ||
-      needs.changes.outputs.models == 'true' ||
-      needs.changes.outputs.rust == 'true' ||
-      needs.changes.outputs.frontend == 'true'
+    if: needs.changes.outputs.run_models == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -170,10 +203,7 @@ jobs:
   nsh-check-build-test:
     name: NSH check, build & headless tests
     needs: changes
-    if: >-
-      needs.changes.outputs.full == 'true' ||
-      needs.changes.outputs.frontend == 'true' ||
-      needs.changes.outputs.rust == 'true'
+    if: needs.changes.outputs.run_nsh == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -234,7 +264,7 @@ jobs:
   macos-native-build:
     name: macOS native Rust & .app bundle
     needs: changes
-    if: needs.changes.outputs.full == 'true' || needs.changes.outputs.native_package == 'true'
+    if: needs.changes.outputs.run_macos == 'true'
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
@@ -286,7 +316,7 @@ jobs:
   linux-native-package:
     name: Linux native GTK4 & WebKitGTK package
     needs: changes
-    if: needs.changes.outputs.full == 'true' || needs.changes.outputs.native_package == 'true'
+    if: needs.changes.outputs.run_linux_package == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -338,7 +368,7 @@ jobs:
   windows-native-build:
     name: Windows native Rust, NSH & .zip package
     needs: changes
-    if: needs.changes.outputs.full == 'true' || needs.changes.outputs.native_package == 'true'
+    if: needs.changes.outputs.run_windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -419,24 +449,24 @@ jobs:
       - name: Verify required checks
         shell: bash
         run: |
-          full="${{ needs.changes.outputs.full }}"
           check_job() {
             name="$1"
-            result="$2"
+            required="$2"
+            result="$3"
             if [ "$result" = "success" ]; then
               return 0
             fi
-            if [ "$result" = "skipped" ] && [ "$full" != "true" ] && [ "$name" != "static-and-hygiene" ]; then
+            if [ "$result" = "skipped" ] && [ "$required" != "true" ]; then
               return 0
             fi
-            echo "FAIL: job '$name' ended with status '$result' (full=$full)" >&2
+            echo "FAIL: job '$name' ended with status '$result' (required=$required)" >&2
             return 1
           }
-          check_job "static-and-hygiene" "${{ needs.static-and-hygiene.result }}"
-          check_job "rust-test-and-clippy" "${{ needs.rust-test-and-clippy.result }}"
-          check_job "tla-models" "${{ needs.tla-models.result }}"
-          check_job "nsh-check-build-test" "${{ needs.nsh-check-build-test.result }}"
-          check_job "macos-native-build" "${{ needs.macos-native-build.result }}"
-          check_job "linux-native-package" "${{ needs.linux-native-package.result }}"
-          check_job "windows-native-build" "${{ needs.windows-native-build.result }}"
-          echo "All required CI checks passed."
+          check_job "static-and-hygiene" "${{ needs.changes.outputs.run_static }}" "${{ needs.static-and-hygiene.result }}"
+          check_job "rust-test-and-clippy" "${{ needs.changes.outputs.run_rust }}" "${{ needs.rust-test-and-clippy.result }}"
+          check_job "tla-models" "${{ needs.changes.outputs.run_models }}" "${{ needs.tla-models.result }}"
+          check_job "nsh-check-build-test" "${{ needs.changes.outputs.run_nsh }}" "${{ needs.nsh-check-build-test.result }}"
+          check_job "macos-native-build" "${{ needs.changes.outputs.run_macos }}" "${{ needs.macos-native-build.result }}"
+          check_job "linux-native-package" "${{ needs.changes.outputs.run_linux_package }}" "${{ needs.linux-native-package.result }}"
+          check_job "windows-native-build" "${{ needs.changes.outputs.run_windows }}" "${{ needs.windows-native-build.result }}"
+          echo "All requested CI checks passed."
