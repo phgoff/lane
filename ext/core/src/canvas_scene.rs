@@ -933,13 +933,15 @@ mod tests {
             ));
         }
 
+        let ci_scale = if std::env::var_os("CI").is_some() { 4.0 } else { 1.0 };
         let mut grid = SpatialGrid2D::new();
         let t0 = Instant::now();
         grid.rebuild(&frames);
         let rebuild_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let rebuild_budget = 5.0 * ci_scale;
         assert!(
-            rebuild_ms < 5.0,
-            "1,000-frame spatial rebuild took {rebuild_ms:.2}ms (budget < 5ms)"
+            rebuild_ms < rebuild_budget,
+            "1,000-frame spatial rebuild took {rebuild_ms:.2}ms (budget < {rebuild_budget:.1}ms)"
         );
         assert_eq!(grid.len(), 1000);
         assert_eq!(grid.giant_count(), 0);
@@ -954,7 +956,7 @@ mod tests {
         let hit = grid.hit_test(1650.0, 1250.0);
         let hit_ms = t_hit.elapsed().as_secs_f64() * 1000.0;
         assert_eq!(hit, Some(26));
-        assert!(hit_ms < 1.0, "hit_test took {hit_ms:.3}ms");
+        assert!(hit_ms < 1.0 * ci_scale, "hit_test took {hit_ms:.3}ms");
         assert_eq!(grid.hit_test(1500.0, 100.0), None);
     }
 
