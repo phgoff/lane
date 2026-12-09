@@ -34,6 +34,9 @@ export interface LaneSettings extends NativeLaneSettings {
   falModel: string;
   geminiApiKey: string;
   geminiModel: string;
+  autoCheckUpdates: boolean;
+  updateChannel: string;
+  skippedUpdateVersion: string;
 }
 
 export function nativeConfigFilePaths() {
@@ -505,11 +508,21 @@ function readOptionalBool(obj: object, key: string, fallback: boolean): boolean 
   return typeof val === "boolean" ? val : fallback;
 }
 
+function readOptionalString(obj: object, key: string, fallback: string): string {
+  if (!(key in obj)) return fallback;
+  const val: unknown = Reflect.get(obj, key);
+  return typeof val === "string" ? val : fallback;
+}
+
 export function nativeGetSettings(): LaneSettings {
   const raw = DesignCore.getSettings();
+  const channel = readOptionalString(raw, "updateChannel", "stable");
   return {
     ...raw,
     autoCompact: readOptionalBool(raw, "autoCompact", true),
+    autoCheckUpdates: readOptionalBool(raw, "autoCheckUpdates", true),
+    updateChannel: channel === "nightly" ? "nightly" : "stable",
+    skippedUpdateVersion: readOptionalString(raw, "skippedUpdateVersion", ""),
   };
 }
 
@@ -520,10 +533,16 @@ export function nativeSetAutoApprove(enabled: boolean): boolean {
 export function nativeSaveSettings(
   settings: LaneSettings,
 ): Promise<LaneSettings> {
-  return Promise.resolve(DesignCore.saveSettings(settings)).then((saved) => ({
-    ...saved,
-    autoCompact: readOptionalBool(saved, "autoCompact", settings.autoCompact),
-  }));
+  return Promise.resolve(DesignCore.saveSettings(settings)).then((saved) => {
+    const channel = readOptionalString(saved, "updateChannel", settings.updateChannel || "stable");
+    return {
+      ...saved,
+      autoCompact: readOptionalBool(saved, "autoCompact", settings.autoCompact),
+      autoCheckUpdates: readOptionalBool(saved, "autoCheckUpdates", settings.autoCheckUpdates),
+      updateChannel: channel === "nightly" ? "nightly" : "stable",
+      skippedUpdateVersion: readOptionalString(saved, "skippedUpdateVersion", settings.skippedUpdateVersion),
+    };
+  });
 }
 
 export function nativeCommentsList(slug: string): PersistedComment[] {

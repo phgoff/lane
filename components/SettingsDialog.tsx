@@ -71,6 +71,9 @@ const DEFAULT_SETTINGS: LaneSettings = {
   falModel: "",
   geminiApiKey: "",
   geminiModel: "",
+  autoCheckUpdates: true,
+  updateChannel: "stable",
+  skippedUpdateVersion: "",
 };
 
 const AI_ASSET_PROVIDERS: SelectItem[] = [

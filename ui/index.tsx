@@ -12,7 +12,7 @@ export function toolTooltip(
 ) {
   const trimmed = text?.trim();
   if (!trimmed) return undefined;
-  const match = /^(.*?)\s*\(([^)]{1,16})\)$/.exec(trimmed);
+  const match = /^(.*?)\s*\(([^)]{1,20})\)$/.exec(trimmed);
   const isShortShortcut = Boolean(match && trimmed.length <= 56);
   const labelPart = isShortShortcut && match ? match[1] : trimmed;
   const keycapPart = isShortShortcut && match ? match[2] : null;
@@ -492,3 +492,14 @@ export function UiCard(props: { children?: JSX.Element; class?: string; glass?: 
 }
 
 export { HarnessIcon, type IconName, type IconTone, UiIcon } from "./Icons";
+export {
+  basenamePath,
+  dirnamePath,
+  formatShortcut,
+  isDesktopOs,
+  isLinuxOs,
+  isMacOs,
+  isPrimaryModifier,
+  isWindowsOs,
+  type ModifierFlagsLike,
+} from "./platform";

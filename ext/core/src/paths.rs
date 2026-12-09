@@ -169,6 +169,16 @@ pub struct LaneSettings {
     pub fal_model: String,
     pub gemini_api_key: String,
     pub gemini_model: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default = "default_update_channel")]
+    pub update_channel: String,
+    #[serde(default)]
+    pub skipped_update_version: String,
+}
+
+fn default_update_channel() -> String {
+    "stable".into()
 }
 
 impl Default for LaneSettings {
@@ -198,6 +208,9 @@ impl Default for LaneSettings {
             fal_model: String::new(),
             gemini_api_key: String::new(),
             gemini_model: String::new(),
+            auto_check_updates: true,
+            update_channel: default_update_channel(),
+            skipped_update_version: String::new(),
         }
     }
 }
@@ -289,6 +302,9 @@ fn validate_settings(settings: &LaneSettings) -> Result<(), String> {
         "none" | "xai" | "fal" | "gemini"
     ) {
         return Err("Choose a valid AI asset provider (none, xai, fal, or gemini).".into());
+    }
+    if !matches!(settings.update_channel.as_str(), "stable" | "nightly") {
+        return Err("Choose a valid update channel (stable or nightly).".into());
     }
     Ok(())
 }
