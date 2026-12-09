@@ -1,4 +1,4 @@
-import type { CanvasReference, DesignProject, PersistedComment } from "lane/core";
+import type { CanvasReference, DesignProject, PersistedComment, RaceCandidateStatus } from "lane/core";
 import { open } from "nsh/test";
 import { SEMANTIC_COLOR_ROLES } from "../store";
 
@@ -150,6 +150,8 @@ export const STUB_RACE_SESSION = {
   createdMs: 1732500000000,
   status: "active",
   winnerCandidateId: null,
+  blindMode: false,
+  blindRevealed: false,
   candidates: [
     {
       candidateId: "cand-1-opencode",
@@ -157,10 +159,13 @@ export const STUB_RACE_SESSION = {
       label: "OpenCode",
       workspaceDir:
         "/tmp/lane-test/projects/starter-ios-app/_races/race-1/cand-1-opencode",
-      status: "ready",
+      status: "ready" as RaceCandidateStatus,
       auditErrors: 0,
       auditWarnings: 0,
+      auditDiagnostics: [],
       summary: "Isolated candidate ready · 0E / 0W",
+      revision: 0,
+      toolCalls: 0,
     },
     {
       candidateId: "cand-2-claude",
@@ -168,10 +173,13 @@ export const STUB_RACE_SESSION = {
       label: "Claude Code",
       workspaceDir:
         "/tmp/lane-test/projects/starter-ios-app/_races/race-1/cand-2-claude",
-      status: "ready",
+      status: "ready" as RaceCandidateStatus,
       auditErrors: 0,
       auditWarnings: 1,
+      auditDiagnostics: [],
       summary: "Isolated candidate ready · 0E / 1W",
+      revision: 0,
+      toolCalls: 0,
     },
   ],
 };
@@ -376,7 +384,7 @@ export const CORE_MODULE_STUBS = {
     summary: "Shared system active · 0 kits installed",
   },
   "DesignCore.loadFrameHtml": "<!doctype html><html><body><div class=\"cloned\">Cloned Frame</div></body></html>",
-  "DesignCore.pickOpenFiles": () => [],
+  "DesignCore.pickOpenFiles": [],
   "DesignCore.prepareCanvasFileDrops": true,
   "DesignCore.auditCanvasDragTargets": "{\"viewportFound\":true,\"rootHasFileDrop\":true,\"hijackingViews\":[]}",
   "DesignCore.exportHtml": { path: "/tmp/starter-ios-app-ios-home.html", warnings: [] },

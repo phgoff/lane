@@ -860,7 +860,7 @@ test("inline-edit overlay repositions caret inside target and unselects cleanly 
     });
 
     // Clicking inside the inline-edited paragraph keeps inline edit active and repositions caret.
-    ptr.startFramePickPressDown(frame, { x: 150, y: 240 }, { x: 150, y: 240 });
+    ptr.startFramePickPressDown(frame, { x: 150, y: 240 }, { x: 150, y: 240 }, { platform: false, shift: false });
     expect(webViewFocusCount).toBe(1);
     expect(clearCount).toBe(0);
     expect(isDomInlineEditing()).toBe(true);
@@ -869,7 +869,7 @@ test("inline-edit overlay repositions caret inside target and unselects cleanly 
     expect(isDomInlineEditing()).toBe(true);
 
     // Clicking outside the inline-edited paragraph (white space below it) exits editing and unselects cleanly.
-    ptr.startFramePickPressDown(frame, { x: 150, y: 340 }, { x: 150, y: 340 });
+    ptr.startFramePickPressDown(frame, { x: 150, y: 340 }, { x: 150, y: 340 }, { platform: false, shift: false });
     expect(clearCount).toBe(1);
     expect(viewportFocusCount).toBe(1);
     expect(isDomInlineEditing()).toBe(false);

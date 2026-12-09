@@ -41,8 +41,24 @@ export function ColorTokenPopover(props: {
   const snap = () => studioTokensForProject(props.slug);
   const dark = () => colorScheme() === "dark";
 
+  const resolveCssColor = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const varMatch = /^var\(\s*(--[a-z0-9-]+)(?:\s*,\s*([^)]+))?\s*\)$/i.exec(trimmed);
+    if (!varMatch) return trimmed;
+    const cssVar = varMatch[1];
+    const role = snap().roles.find((r) => r.cssVar === cssVar);
+    if (role) return (dark() ? role.darkHex : role.lightHex).toUpperCase();
+    const fallback = (varMatch[2] ?? "").trim();
+    if (fallback && !fallback.startsWith("var(")) return fallback;
+    if (cssVar === "--border-subtle") return token("hairline");
+    return null;
+  };
+
+  const swatchColor = () => resolveCssColor(props.displayValue || props.value || "") || "transparent";
+
   const hexValue = () => {
-    const clean = (props.displayValue || props.value || "").trim();
+    const clean = resolveCssColor(props.displayValue || props.value || "") ?? "";
     if (/^#[0-9a-f]{6}$/i.test(clean)) return clean.toUpperCase();
     return DEFAULT_PICKER_HEX.toUpperCase();
   };
@@ -113,7 +129,7 @@ export function ColorTokenPopover(props: {
         if (!props.disabled) props.onOpenChange(!props.open);
       }}
       class="size-3.5 shrink-0 border border-hairline rounded-sm corner-squircle"
-      style={{ backgroundColor: props.displayValue || props.value || "transparent" }}
+      style={{ backgroundColor: swatchColor() }}
     />
   );
 
@@ -148,8 +164,7 @@ export function ColorTokenPopover(props: {
               <View
                 class="shrink-0 border border-hairline size-3.5 rounded-sm"
                 style={{
-                  backgroundColor:
-                    props.displayValue || props.value || "transparent",
+                  backgroundColor: swatchColor(),
                 }}
               />
               <Text

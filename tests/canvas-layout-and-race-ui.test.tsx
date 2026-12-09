@@ -28,6 +28,9 @@ function makeFrame(id: string, x: number, y: number, width: number, height: numb
     height,
     x,
     y,
+    round: 1,
+    references: [],
+    adopted: [],
     status: "draft",
   };
 }

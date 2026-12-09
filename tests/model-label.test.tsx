@@ -1,13 +1,14 @@
 import { expect, test } from "nsh/test";
 import { formatCompactEffortLabel, formatCompactModelName } from "../components/model-label";
 import { formatCandidateDisplay } from "../components/race-format";
-import type { RaceCandidate, RaceSession } from "../types";
+import type { RaceCandidate, RaceSession } from "../bridge/race";
 
 const makeRace = (overrides: Partial<RaceSession> = {}): RaceSession => ({
   raceId: "race-1",
+  slug: "starter-ios-app",
   prompt: "Redesign onboarding",
-  status: "done",
-  createdAt: 0,
+  status: "completed",
+  createdMs: 0,
   blindMode: false,
   blindRevealed: false,
   candidates: [],
@@ -20,10 +21,14 @@ const makeCandidate = (overrides: Partial<RaceCandidate> = {}): RaceCandidate =>
   label: "Pro · gemini-4-neon · medium",
   model: "gemini-4-neon",
   effort: "medium",
-  status: "done",
+  workspaceDir: "/tmp/lane-test/projects/starter-ios-app/_races/race-1/cand-1",
+  status: "completed",
   revision: 1,
   auditErrors: 0,
   auditWarnings: 0,
+  auditDiagnostics: [],
+  summary: "Clean",
+  toolCalls: 0,
   ...overrides,
 });
 

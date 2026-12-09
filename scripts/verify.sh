@@ -393,8 +393,8 @@ RUST_RC=0
 NSH_RC=0
 
 (
-  cargo test --locked --manifest-path ext/core/Cargo.toml --quiet
-  cargo clippy --locked --manifest-path ext/core/Cargo.toml --all-targets -- -D warnings
+  cargo test --locked --manifest-path ext/core/Cargo.toml --quiet \
+    && cargo clippy --locked --manifest-path ext/core/Cargo.toml --all-targets -- -D warnings
 ) >"$LOG_DIR/rust.log" 2>&1 || RUST_RC=$?
 
 if [ -f ".nsh/rust/.built" ]; then
@@ -405,8 +405,7 @@ fi
 
 if [ "$RUST_RC" -eq 0 ]; then
   (
-    nsh check
-    nsh build
+    nsh check && nsh build
   ) >"$LOG_DIR/nsh.log" 2>&1 || NSH_RC=$?
 fi
 

@@ -820,7 +820,7 @@ function ChatMessageRow(props: {
             <If when={Boolean(userParsed().text.trim())}>
               <TextView
                 markdown={userParsed().text}
-                markdownOptions={USER_MESSAGE_MARKDOWN_OPTIONS}
+                options={USER_MESSAGE_MARKDOWN_OPTIONS}
                 extensions={USER_MESSAGE_SKILL_EXTENSIONS}
                 selectable
                 classes={props.classes.user}
