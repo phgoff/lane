@@ -14,7 +14,7 @@ import {
 import { frameThumbnailUrl, latestFrameThumbnailUrl, snapshotRevisionForPreview } from "../store/index";
 import { raceThumbnailUrl, type ViewportCamera } from "../store/snapshots";
 import type { DesignFrame } from "../types";
-import { HarnessIcon, UiButton, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
+import { formatShortcut, HarnessIcon, UiButton, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
 import { chromeOffsets } from "../ui/device-catalog";
 import {
   assertNever, createGestureDisplayLink, createGestureIdleWatcher, createThrottledPublisher,
@@ -724,7 +724,7 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
 
           <View class="shrink-0 flex-row items-center gap-1.5">
             <View testID="preview-zoom-controls" class="flex-row items-center gap-0.5 rounded-md border border-hairline bg-field p-0.5 corner-squircle">
-              <UiIconButton testID="preview-zoom-out" icon="Minus" size={12} accessibilityLabel="Zoom out preview" tooltip="Zoom out (⌘-)" onPress={() => cam.stepZoom(-1)} class="size-6" />
+              <UiIconButton testID="preview-zoom-out" icon="Minus" size={12} accessibilityLabel="Zoom out preview" tooltip={`Zoom out (${formatShortcut("mod+-")})`} onPress={() => cam.stepZoom(-1)} class="size-6" />
               <UiPopover
                 open={openPopover() === "zoom"} onOpenChange={(e) => openPopover.set(e.open ? "zoom" : "none")}
                 placement="bottom" align="center" offset={4} closeOnEscape closeOnPressOutside
@@ -739,7 +739,7 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
                 <View class="gap-0.5">
                   <Button testID="preview-zoom-fit" accessibilityLabel="Fit preview to screen" onPress={() => { cam.setFit(); openPopover.set("none"); }} class={MENU_ROW} classList={{ "bg-selection-row": cam.settled().mode === "fit" }}>
                     <Text class={`text-foreground ${CTRL}`}>Fit to screen</Text>
-                    <Text class={`text-muted-foreground ${CAP}`}>⌘0</Text>
+                    <Text class={`text-muted-foreground ${CAP}`}>{formatShortcut("mod+0")}</Text>
                   </Button>
                   <Button testID="preview-zoom-fit-width" accessibilityLabel="Fit preview to width" onPress={() => { cam.setFitWidth(); openPopover.set("none"); }} class={MENU_ROW} classList={{ "bg-selection-row": cam.settled().mode === "fit-width" }}>
                     <Text class={`text-foreground ${CTRL}`}>Fit width</Text>
@@ -760,7 +760,7 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
                   </Each>
                 </View>
               </UiPopover>
-              <UiIconButton testID="preview-zoom-in" icon="Plus" size={12} accessibilityLabel="Zoom in preview" tooltip="Zoom in (⌘+)" onPress={() => cam.stepZoom(1)} class="size-6" />
+              <UiIconButton testID="preview-zoom-in" icon="Plus" size={12} accessibilityLabel="Zoom in preview" tooltip={`Zoom in (${formatShortcut("mod++")})`} onPress={() => cam.stepZoom(1)} class="size-6" />
             </View>
             <UiIconButton testID="preview-pan-toggle" icon="Hand" accessibilityLabel="Pan zoomed preview" tooltip="Pan preview (H)" active={cam.panTool() || cam.spaceHeld()} disabled={!cam.pannable()} onPress={() => cam.panTool.update((v) => !v)} />
             <UiDivider vertical />

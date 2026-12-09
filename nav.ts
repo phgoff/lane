@@ -1,7 +1,8 @@
 // Navigation stack state created once at module level so pages survive hot updates.
 // Stable route objects let the desktop launcher keep the workspace and its WKWebViews mounted.
-import { batch, platform, signal, UrlScheme } from "nsh";
+import { batch, signal, UrlScheme } from "nsh";
 import { createNavStack } from "nsh/base";
+import { isDesktopOs } from "./ui/platform";
 import { syncActiveChatSessionAgent } from "./store/agent";
 import { projectBySlug, refreshFileRevisions, selectProjectDefaults, syncProjectRevision } from "./store/projects";
 import {
@@ -65,7 +66,7 @@ function rememberWorkspacePage(): void {
 
 function recentWorkspaces(except?: Route) {
   // Keep one neighbouring native workspace warm without retaining every tab's WebViews.
-  return platform.os === "macos" ? nav.routes().filter(r => r.name === "workspace" && r !== except).slice(-1) : [];
+  return isDesktopOs() ? nav.routes().filter(r => r.name === "workspace" && r !== except).slice(-1) : [];
 }
 
 function showWorkspace(slug: string): void {

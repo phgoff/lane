@@ -16,6 +16,7 @@ import {
 } from "../bridge/core";
 import type { CanvasReference, DesignComment, McpSearchCard } from "../types";
 import { assertNever } from "../ui/activity-classifier";
+import { basenamePath } from "../ui/platform";
 import {
   activeTurnIdForProject,
   isAgentBusy,
@@ -548,7 +549,7 @@ export function importCanvasReferenceFile(
     }
   }
 
-  return addDroppedReference(slug, pageId, cleanPath.split("/").pop() ?? "reference.png", cleanPath, rx, ry);
+  return addDroppedReference(slug, pageId, basenamePath(cleanPath) || "reference.png", cleanPath, rx, ry);
 }
 
 function resolveImportedImageName(file: File): string | null {
@@ -655,7 +656,7 @@ export function resolvePinReferenceSource(
   resolvedThumbUrl?: string | null,
 ): PinnedReferenceSource | null {
   const rawFilePath = card.filePath?.trim();
-  if (rawFilePath && rawFilePath.startsWith("/")) {
+  if (rawFilePath && (rawFilePath.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rawFilePath) || rawFilePath.startsWith("\\\\"))) {
     return { kind: "local-file", path: rawFilePath };
   }
   if (
@@ -739,7 +740,7 @@ export function cardThumbnailUrl(
   const raw = card.thumbnailUrl?.trim();
   if (raw) return referenceAssetUrl(slug, raw);
   const fp = card.filePath?.trim();
-  if (fp && !fp.startsWith("/") && !fp.includes("..") && !fp.includes("\\")) {
+  if (fp && !fp.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(fp) && !fp.includes("..") && !fp.includes("\\")) {
     return referenceAssetUrl(slug, `/_plugin/asset?path=${encodeURIComponent(fp)}`);
   }
   return null;

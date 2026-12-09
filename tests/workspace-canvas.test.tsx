@@ -458,7 +458,7 @@ test("canvas shortcuts zoom after the backdrop takes focus", async () => {
   const app = await open("../App.tsx", DESKTOP_OPTS);
   await app.press("Starter iOS App");
   await app.waitFor("iOS home");
-  await app.press("id:canvas-backdrop");
+  await app.press("id:canvas-backdrop", { position: { x: 8, y: 8 } });
   await app.keyboard.press("mod+0");
   await app.waitFor("100%");
   await app.keyboard.press("plus");

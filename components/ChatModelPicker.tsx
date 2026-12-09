@@ -26,7 +26,7 @@ import {
   setAutoApprove,
   toggleFavoriteModel,
 } from "../store";
-import { HarnessIcon, UiIcon, UiIconButton, UiPopover, toolTooltip } from "../ui";
+import { formatShortcut, HarnessIcon, UiIcon, UiIconButton, UiPopover, toolTooltip } from "../ui";
 import { StarIcon } from "../ui/Icons";
 import { formatCompactModelName } from "./model-label";
 
@@ -418,7 +418,7 @@ export function ChatModelPicker(props: {
                             <Text
                               class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums"
                             >
-                              {`⌘${idx() + 1}`}
+                              {formatShortcut(`mod+${idx() + 1}`)}
                             </Text>
                           </View>
                         </If>

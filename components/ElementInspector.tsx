@@ -4,6 +4,7 @@ import { ColorTokenPopover } from "./ColorTokenPopover";
 import { studioTokensForProject } from "../store";
 import type { PickedElement } from "../types";
 import {
+  formatShortcut,
   UiButton,
   UiIcon,
   UiIconButton,
@@ -574,14 +575,14 @@ export function ElementInspector(props: {
           <UiIconButton
             icon="Copy"
             accessibilityLabel="Copy element"
-            tooltip="Copy element (⌘C)"
+            tooltip={`Copy element (${formatShortcut("mod+c")})`}
             onPress={props.onCopy}
           />
           <UiIconButton
             testID="delete-element"
             icon="Trash2"
             accessibilityLabel="Delete element"
-            tooltip="Delete element (⌫)"
+            tooltip={`Delete element (${formatShortcut("delete")})`}
             disabled={props.disabled}
             onPress={() => props.onDelete(el().selector)}
           />

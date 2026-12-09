@@ -17,8 +17,8 @@ import {
 } from "../store";
 import type { CanvasReference, DesignComment, DesignFrame, FrameStatus, LayerKind, LayerNode } from "../types";
 import {
-  UiButton, UiDivider, UiIcon, UiIconButton, UiInput, UiPillField, UiPopover, UiPropRow,
-  UiSegmented, UiSelect, type IconName,
+  formatShortcut, isPrimaryModifier, UiButton, UiDivider, UiIcon, UiIconButton, UiInput, UiPillField,
+  UiPopover, UiPropRow, UiSegmented, UiSelect, type IconName, type ModifierFlagsLike,
 } from "../ui";
 import type { DevicePresetSpec } from "../ui/device-catalog";
 import { glassStyle } from "../ui/glass";
@@ -438,7 +438,12 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
   const frameFonts = signal<Record<string, string>>({});
   const layerLimits = signal<Record<string, number>>({});
   const defaultCollapsed = computed(() => props.canvas.allPageFrames().length > EAGER_FRAME_ROW_LIMIT);
+  let frameRowAdditive: boolean | null = null;
   let layerRowAdditive: boolean | null = null;
+  const isAdditivePress = (mods?: ModifierFlagsLike): boolean =>
+    mods !== undefined
+      ? Boolean(mods.shift || isPrimaryModifier(mods))
+      : Boolean(nativeShiftKeyHeld() || nativeCommandKeyHeld());
 
   const pickedSet = computed<ReadonlySet<string>>(() => new Set(pickedElements().map((i) => i.selector)));
   const selectedLayerSel = computed(() => pickedElements().at(-1)?.selector ?? null);
@@ -500,7 +505,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
           </View>
           <View class="flex-row items-center gap-1">
             <UiIconButton icon="MessageSquare" size={13} accessibilityLabel="Comments" tooltip="Comments" active={activeInspectorTab() === "comments"} onPress={() => setInspectorTab("comments")} class="size-6" />
-            <UiIconButton icon="X" size={13} accessibilityLabel="Close inspector" tooltip="Close inspector (⇧⌘I)" onPress={toggleRightInspector} class="size-6" />
+            <UiIconButton icon="X" size={13} accessibilityLabel="Close inspector" tooltip={`Close inspector (${formatShortcut("mod+shift+i")})`} onPress={toggleRightInspector} class="size-6" />
           </View>
         </View>
 
@@ -543,14 +548,23 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                         <View class="gap-0.5">
                           <View
                             testID={`layer-tree-frame-${fid}`} ref={(r) => autoScroll.registerRow(fid, r)}
+                            onPressDown={(e) => { frameRowAdditive = isAdditivePress(e.modifiers); }}
                             onContextMenu={(e) => props.actions.frameContextMenu(frame(), e.pagePosition)}
                             class="group h-7 flex-row items-center gap-1 px-1.5 rounded-md"
                             classList={{ "bg-selection-row": isSel(), "hover:bg-field": !isSel(), "opacity-50": Boolean(frame().hidden) }}
                           >
-                            <Button accessibilityLabel={expanded() ? `Collapse ${frame().title}` : `Expand ${frame().title}`} onPress={() => toggleFrameTreeExpanded(props.slug, fid, defaultCollapsed())} class="size-4 shrink-0 items-center justify-center rounded">
+                            <Button accessibilityLabel={expanded() ? `Collapse ${frame().title}` : `Expand ${frame().title}`} onPress={() => { frameRowAdditive = null; toggleFrameTreeExpanded(props.slug, fid, defaultCollapsed()); }} class="size-4 shrink-0 items-center justify-center rounded">
                               <If when={allLayers().length > 0}><UiIcon name={expanded() ? "ChevronDown" : "ChevronRight"} size={10} tone="icon-muted" /></If>
                             </Button>
-                            <Button onPress={() => (nativeCommandKeyHeld() ? toggleFrameInSelection(fid) : setActiveFrameId(fid))} class="flex-1 min-w-0 flex-row items-center gap-1.5">
+                            <Button
+                              onPress={() => {
+                                const add = frameRowAdditive !== null ? frameRowAdditive : Boolean(nativeShiftKeyHeld() || nativeCommandKeyHeld());
+                                frameRowAdditive = null;
+                                if (add) toggleFrameInSelection(fid);
+                                else setActiveFrameId(fid);
+                              }}
+                              class="flex-1 min-w-0 flex-row items-center gap-1.5"
+                            >
                               <UiIcon name="Frame" size={12} tone={isSel() ? "foreground" : "icon-muted"} />
                               <Text class={`flex-1 text-foreground ${CTRL} line-clamp-1 font-[${token("weight-light")}]`}>{frame().title}</Text>
                             </Button>
@@ -574,17 +588,13 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                                 return (
                                   <View
                                     testID={`layer-tree-row-${fid}-${layer().selector}`} ref={(r) => autoScroll.registerRow(key, r)}
-                                    onPressDown={(e) => {
-                                      layerRowAdditive = e.modifiers !== undefined
-                                        ? Boolean(e.modifiers.shift || e.modifiers.platform)
-                                        : Boolean(nativeShiftKeyHeld() || nativeCommandKeyHeld());
-                                    }}
+                                    onPressDown={(e) => { layerRowAdditive = isAdditivePress(e.modifiers); }}
                                     class="h-7 flex-row items-center gap-1 pr-1.5 rounded-md"
                                     classList={{ "bg-selection-row": picked(), "hover:bg-field": !picked() }}
                                     style={{ paddingLeft: 12 + Math.min(layer().depth, 8) * 10 }}
                                   >
                                     <If when={layer().childCount > 0} else={<View class="size-3.5 shrink-0" />}>
-                                      <Button accessibilityLabel={open() ? "Collapse layer" : "Expand layer"} onPress={() => toggleLayerExpanded(props.slug, fid, layer().selector)} class="size-3.5 items-center justify-center rounded hover:bg-card">
+                                      <Button accessibilityLabel={open() ? "Collapse layer" : "Expand layer"} onPress={() => { layerRowAdditive = null; toggleLayerExpanded(props.slug, fid, layer().selector); }} class="size-3.5 items-center justify-center rounded hover:bg-card">
                                         <UiIcon name={open() ? "ChevronDown" : "ChevronRight"} size={11} tone="icon-muted" />
                                       </Button>
                                     </If>

@@ -8,6 +8,7 @@ import {
 } from "../store";
 import type { CanvasReference, DesignFrame, PickedElement } from "../types";
 import { chromeOffsets } from "../ui/device-catalog";
+import { isPrimaryModifier, type ModifierFlagsLike } from "../ui/platform";
 import { assertNever } from "./camera-input";
 import { computeFrameGuides, snapFrameCoordinates, type FrameMeasureGuide, type FrameRect, type WorkspaceCamera } from "./workspace-camera";
 
@@ -73,9 +74,9 @@ export interface CanvasPointerDeps {
   dismissTransientUi: () => void;
 }
 
-export function resolvePressModifiers(modifiers?: { platform?: boolean; shift?: boolean }) {
+export function resolvePressModifiers(modifiers?: ModifierFlagsLike, os?: string) {
   return {
-    cmd: modifiers !== undefined ? Boolean(modifiers.platform) : nativeCommandKeyHeld(),
+    cmd: modifiers !== undefined ? isPrimaryModifier(modifiers, os) : nativeCommandKeyHeld(),
     shift: modifiers !== undefined ? Boolean(modifiers.shift) : nativeShiftKeyHeld(),
   };
 }
@@ -590,7 +591,7 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
       camera.focusViewport();
       state = { kind: "race-drag", raceId, startX: pt.x, startY: pt.y, origX, origY, dx: 0, dy: 0, active: false, moved: false };
     },
-    startFrameHeaderPressDown: (frame: DesignFrame, pt: Point, mods?: { platform?: boolean; shift?: boolean }) => {
+    startFrameHeaderPressDown: (frame: DesignFrame, pt: Point, mods?: ModifierFlagsLike) => {
       deps.dismissTransientUi();
       const m = resolvePressModifiers(mods);
       if (m.cmd || m.shift) { toggleAdditiveFrame(frame.id); return; }
@@ -607,7 +608,7 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
         state = { kind: "frame-drag", frameId: frame.id, startX: pt.x, startY: pt.y, origX: frame.x, origY: frame.y, dx: 0, dy: 0, active: false, moved: false, dragged: null, others: [] };
       }
     },
-    startFrameSurfacePressDown: (frame: DesignFrame, pt: Point, pos: Point, mods?: { platform?: boolean; shift?: boolean }) => {
+    startFrameSurfacePressDown: (frame: DesignFrame, pt: Point, pos: Point, mods?: ModifierFlagsLike) => {
       camera.focusViewport(); deps.dismissTransientUi();
       const m = resolvePressModifiers(mods);
       if (m.cmd || m.shift) { toggleAdditiveFrame(frame.id); return; }
@@ -631,7 +632,7 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
         startWorldX: camera.screenToDocX(vp.x), startWorldY: camera.screenToDocY(vp.y), active: false, clickFrameId: frame.id,
       };
     },
-    startFramePickPressDown: (frame: DesignFrame, pt: Point, pos: Point, mods?: { platform?: boolean; shift?: boolean }) => {
+    startFramePickPressDown: (frame: DesignFrame, pt: Point, pos: Point, mods?: ModifierFlagsLike) => {
       deps.dismissTransientUi();
       const wasSame = deps.activeFrameId() === frame.id;
       const x = Math.max(0, Math.min(frame.width, pos.x)), y = Math.max(0, Math.min(frame.height, pos.y));
@@ -670,7 +671,7 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
       }
       clearHover(frameId);
     },
-    startRefPressDown: (ref: CanvasReference, pt: Point, mods?: { platform?: boolean; shift?: boolean }) => {
+    startRefPressDown: (ref: CanvasReference, pt: Point, mods?: ModifierFlagsLike) => {
       if (deps.currentTool() === "hand" || deps.isSpaceHeld()) return;
       camera.focusViewport(); setActiveFrameId(null);
       const m = resolvePressModifiers(mods);

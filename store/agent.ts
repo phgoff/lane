@@ -20,6 +20,7 @@ import type {
   PickedElement, ReasoningEffort, TraceStep, TurnChange, TurnUsage,
 } from "../types";
 import { classifyCanvasActivity, formatSelectorLabel, type AgentCanvasActivity, type AgentCanvasPhase } from "../ui/activity-classifier";
+import { basenamePath } from "../ui/platform";
 import {
   clearAllAgentTargetsForProject, extractSelectorClues, finishAgentFrameWork, finishAllAgentWorkForProject,
   liveAgentTargetsForFrame, matchLayersForClues, reconcileAgentLayerDiff, setAgentBuildingTargets,
@@ -2969,7 +2970,7 @@ export async function exportRaceCardForProject(
       void Clipboard.writeText(outPath);
     } catch {
     }
-    const filename = outPath.split("/").pop() || "race-card.png";
+    const filename = basenamePath(outPath) || "race-card.png";
     showToast(`Saved ${filename} (path copied)`);
     return outPath;
   } catch (err) {

@@ -13,7 +13,7 @@ import type { AgentCanvasPhase } from "../store/agent";
 import { frameThumbnailUrl, latestFrameThumbnailUrl, scheduleFrameSnapshotCapture, snapshotRevisionForPreview } from "../store/index";
 import { raceThumbnailUrl, scheduleRaceSnapshotCapture } from "../store/snapshots";
 import type { CanvasReference, DesignFrame } from "../types";
-import { HarnessIcon, UiIcon } from "../ui";
+import { HarnessIcon, isWindowsOs, UiIcon } from "../ui";
 import { chromeOffsets } from "../ui/device-catalog";
 import { AgentCanvasCursor } from "./AgentCanvasCursor";
 import { CommentPinList, type NumberedComment } from "./CanvasCommentLayer";
@@ -28,6 +28,34 @@ import { syncFrameWebViewConfig, type WorkspaceCamera } from "./workspace-camera
 
 const CTRL = "text-(--type-control-size)/(--type-control-leading)";
 const CAP = "text-(--type-caption-size)/(--type-caption-leading)";
+export const WINDOWS_WEBVIEW2_NOTICE =
+  "Microsoft Edge WebView2 Runtime is required to render live frames on Windows";
+
+export function isWindowsWebView2UnavailableError(
+  err?: { code?: string; message?: string } | null,
+  os?: string,
+): boolean {
+  return isWindowsOs(os) && err?.code === "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM";
+}
+
+function WebView2UnavailableNotice(props: { testID?: string }) {
+  return (
+    <View
+      testID={props.testID}
+      class="absolute inset-0 z-20 items-center justify-center bg-card/95 p-6 pointer-events-none"
+    >
+      <View class="max-w-72 items-center gap-2 rounded-xl border border-hairline bg-popover px-4 py-3 shadow-sm corner-squircle">
+        <UiIcon name="AlertTriangle" size={18} tone="destructive" />
+        <Text class={`text-foreground text-center ${CTRL} font-[${token("weight-emphasis")}]`}>
+          {WINDOWS_WEBVIEW2_NOTICE}
+        </Text>
+        <Text class={`text-muted-foreground text-center ${CAP}`}>
+          Install Microsoft Edge WebView2 Runtime and restart Lane.
+        </Text>
+      </View>
+    </View>
+  );
+}
 const CORNER_POSITIONS = [
   "-left-[3.5px] -top-[3.5px]", "-right-[3.5px] -top-[3.5px]",
   "-left-[3.5px] -bottom-[3.5px]", "-right-[3.5px] -bottom-[3.5px]",
@@ -153,6 +181,7 @@ function shouldRenderAgentCursor(
 export function CanvasFrameArtboard(props: {
   slug: string; frame: DesignFrame; camera: WorkspaceCamera; pointer: CanvasPointerController; stage: CanvasVectorStage;
   foreground: () => boolean; isRustSource: () => boolean; sampleWebViewAvailable: () => boolean; metalBackdrop?: () => boolean;
+  suppressLiveWebViews?: () => boolean; onWebViewRuntimeUnavailable?: () => void;
   currentTool: () => string; activePageId: () => string; activeFrameId: () => string | null;
   isTurnBusy: () => boolean; isSelected: () => boolean; isWorking: () => boolean;
   allowSingleCursor?: () => boolean;
@@ -169,7 +198,10 @@ export function CanvasFrameArtboard(props: {
   const liveUrl = computed<string | null>((prev) => (props.isRustSource() ? framePreviewUrl(props.slug, props.frame.file, prev) : null));
   const hasSample = () => !props.isRustSource() && props.sampleWebViewAvailable();
   const sampleHtml = computed(() => (hasSample() ? localFrameHtml(props.slug, props.frame, colorScheme()) : undefined));
-  const mountWebView = computed(() => (Boolean(liveUrl()) || hasSample()) && props.stage.shouldMountLiveWebView(props.frame));
+  const mountWebView = computed(() =>
+    !props.suppressLiveWebViews?.() && (Boolean(liveUrl()) || hasSample()) && props.stage.shouldMountLiveWebView(props.frame),
+  );
+  const webViewUnavailable = signal(false);
   const rev = computed(() => { const u = liveUrl(); return u ? snapshotRevisionForPreview(u) : null; });
   const thumbTier = () => (props.metalBackdrop?.() && props.frame.height > 1600 ? "lo" as const : "hi" as const);
   const thumbInfo = computed(() => resolveFrameThumb(props.slug, props.frame, rev(), colorScheme(), props.framesById(), thumbTier()));
@@ -288,7 +320,13 @@ export function CanvasFrameArtboard(props: {
                         if (props.stage.shouldPauseWebViewNow(fid)) ref?.injectJavaScript("window.__laneSetCanvasPaused?.(true);");
                       });
                     }}
-                    onError={() => { if (!thumbUrl() || decoded() !== thumbUrl()) paint.present(liveUrl() ?? sampleHtml() ?? null); }}
+                    onError={(e) => {
+                      if (isWindowsWebView2UnavailableError(e)) {
+                        webViewUnavailable.set(true);
+                        props.onWebViewRuntimeUnavailable?.();
+                      }
+                      if (!thumbUrl() || decoded() !== thumbUrl()) paint.present(liveUrl() ?? sampleHtml() ?? null);
+                    }}
                     onMessage={(e: { data?: string }) => {
                       if (typeof e?.data !== "string") return;
                       if (props.foreground() && props.camera.handleFrameInput(e.data, () => ({ x: props.camera.docToWorldX(props.frame.x) + offsets().padLeft, y: props.camera.docToWorldY(props.frame.y) + offsets().padTop }))) return;
@@ -319,6 +357,10 @@ export function CanvasFrameArtboard(props: {
               frameX={() => props.frame.x} frameY={() => props.frame.y} width={() => props.frame.width} height={() => props.frame.height}
               camera={props.camera.liveTileCamera} onBaseLoad={(url) => decoded.set(url)}
             />
+          </If>
+
+          <If when={webViewUnavailable()}>
+            <WebView2UnavailableNotice testID={`frame-webview2-notice-${props.frame.id}`} />
           </If>
 
           <If when={mountWebView() && props.currentTool() === "select"}>
@@ -401,6 +443,7 @@ export function CanvasFrameArtboard(props: {
 export function CanvasRaceSectionArtboards(props: {
   slug: string; layout: CanvasRaceLayout; camera: WorkspaceCamera; pointer: CanvasPointerController;
   stage: CanvasVectorStage; foreground: () => boolean; isRustSource: () => boolean; metalBackdrop?: () => boolean;
+  suppressLiveWebViews?: () => boolean; onWebViewRuntimeUnavailable?: () => void;
 }) {
   const dragged = () => { const v = props.pointer.visual(); return v.kind === "race-drag" && v.raceId === props.layout.race.raceId; };
   const tf = () => (dragged() ? [{ translateX: props.pointer.dragDxAnim }, { translateY: props.pointer.dragDyAnim }] : undefined);
@@ -435,7 +478,7 @@ export function CanvasRaceSectionArtboards(props: {
           const failed = () => cand().status === "failed";
           const showBuildingStage = () => running() && rev() === 0;
           const url = computed<string | null>((prev) =>
-            props.isRustSource() && !showBuildingStage() && props.stage.liveRaceCandidateKeys().has(key())
+            !props.suppressLiveWebViews?.() && props.isRustSource() && !showBuildingStage() && props.stage.liveRaceCandidateKeys().has(key())
               ? raceCandidatePreviewUrl(props.slug, props.layout.race.raceId, cand().candidateId, props.layout.candFile, prev, `r${rev()}:${cand().status}`)
               : null,
           );
@@ -507,6 +550,9 @@ export function CanvasRaceSectionArtboards(props: {
                             if (props.layout.race.status !== "running" && cand().status !== "running") {
                               scheduleRaceSnapshotCapture(props.slug, props.layout.race.raceId, cand().candidateId, props.layout.candFile, theme, props.layout.candW, props.layout.candH, rev());
                             }
+                          }}
+                          onError={(e) => {
+                            if (isWindowsWebView2UnavailableError(e)) props.onWebViewRuntimeUnavailable?.();
                           }}
                           onMessage={(e: { data?: string }) => {
                             if (typeof e?.data === "string") props.camera.handleFrameInput(e.data, () => ({ x: props.camera.docToWorldX(cx()), y: props.camera.docToWorldY(props.layout.rowY) }));

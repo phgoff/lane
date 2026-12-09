@@ -2,7 +2,6 @@ import { glassStyle } from "../ui/glass";
 import { SUBTLE_SCROLLBAR_THEME } from "../ui/scrollbar";
 import {
   computed,
-  platform,
   type Point,
   Scroll,
   type ScrollRef,
@@ -33,7 +32,7 @@ import {
   setProjectArchived,
 } from "../store";
 import type { DesignProjectSummary } from "../types";
-import { UiButton, UiDivider, UiIcon, UiInput, UiPopover } from "../ui";
+import { isDesktopOs, UiButton, UiDivider, UiIcon, UiInput, UiPopover } from "../ui";
 
 const FILTER_THRESHOLD = 8;
 
@@ -291,7 +290,7 @@ export function ProjectList() {
   };
 
   return (
-    <NavPage title="Lane" animation={platform.os === "macos" ? "none" : "default"}>
+    <NavPage title="Lane" animation={isDesktopOs() ? "none" : "default"}>
       <View
         class="flex-1 min-h-0 items-center px-6 pt-12 pb-8 bg-canvas"
       >

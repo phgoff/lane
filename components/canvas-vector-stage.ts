@@ -17,6 +17,7 @@ import { currentLoopbackOrigin } from "../store/projects";
 import { hasRaceThumbnail, isFrameInPaddedViewport, scheduleRaceSnapshotCapture, snapshotEpochForProject } from "../store/snapshots";
 import type { DesignFrame } from "../types";
 import { chromeOffsets } from "../ui/device-catalog";
+import { isMacOs } from "../ui/platform";
 import {
   effectiveLiveFrameLimit, GIANT_INTERACTIVE_ZOOM, isGiantFrame, selectLiveFrameIds,
   selectLiveRaceCandidateKeys, type RaceCandidateViewportItem, type WorkspaceCamera,
@@ -369,7 +370,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
     if (idleUnloadTimer !== undefined) clearTimeout(idleUnloadTimer);
     if (prewarmTimer !== undefined) clearTimeout(prewarmTimer);
     camera.setCameraFrameListener(null);
-    nativeVectorStageDestroy(vectorStageId);
+    if (isMacOs()) nativeVectorStageDestroy(vectorStageId);
   });
 
   const retainWarm = deps.retainWarm ?? deps.foreground;
@@ -433,7 +434,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
   });
 
   const stageActive = computed(() =>
-    deps.foreground() && deps.isRustSource() && camera.initialCameraReady() && !isInlineEditing() &&
+    isMacOs() && deps.foreground() && deps.isRustSource() && camera.initialCameraReady() && !isInlineEditing() &&
     !deps.isDraggingAny() && deps.currentTool() !== "play" && deps.currentTool() !== "comment",
   );
   const stageCovering = computed(() => stageActive() && camera.liveZoom() >= 0.999);
@@ -472,7 +473,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
       }
     }
     const wantStagePaused = g || pausePrimaryStageStatic();
-    if ((warmed || c) && wantStagePaused !== lastStagePaused) {
+    if (isMacOs() && (warmed || c) && wantStagePaused !== lastStagePaused) {
       lastStagePaused = wantStagePaused;
       nativeVectorStageEval(vectorStageId, "", `window.__laneSetCanvasPaused?.(${wantStagePaused});`);
     }
@@ -528,13 +529,19 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
   });
 
   const syncStageCamera = (px: number, py: number, z: number, active: boolean, force = false) => {
-    if ((!warmed && !sentVisible) || (!force && z < 0.86 && !sentVisible)) return;
+    if (!isMacOs() || (!warmed && !sentVisible) || (!force && z < 0.86 && !sentVisible)) return;
     const vp = untracked(camera.viewportSize);
     sentVisible = active && z >= 0.86;
     nativeVectorStageSetCamera(vectorStageId, px, py, z, vp.width, vp.height, active);
   };
-  camera.setCameraFrameListener((px, py, z) => syncStageCamera(px, py, z, untracked(stageActive)));
-  effect(() => { void camera.viewportSize(); syncStageCamera(camera.panX, camera.panY, camera.zoom, stageActive(), true); });
+  if (isMacOs()) {
+    camera.setCameraFrameListener((px, py, z) => syncStageCamera(px, py, z, untracked(stageActive)));
+  }
+  effect(() => {
+    if (!isMacOs()) return;
+    void camera.viewportSize();
+    syncStageCamera(camera.panX, camera.panY, camera.zoom, stageActive(), true);
+  });
 
   const clearIdleUnload = () => {
     if (idleUnloadTimer !== undefined) { clearTimeout(idleUnloadTimer); idleUnloadTimer = undefined; }
@@ -542,7 +549,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
 
   const unloadStageNow = (origin: string, destroy = false) => {
     clearIdleUnload();
-    if (!warmed && !(destroy && shellPrewarmed)) return;
+    if (!isMacOs() || (!warmed && !(destroy && shellPrewarmed))) return;
     warmed = false; sentVisible = false; lastSyncKey = ""; lastStagePaused = null;
     if (untracked(activePrimaryStageId) !== null) activePrimaryStageId.set(null);
     if (destroy) {
@@ -597,7 +604,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
   };
 
   const canSyncStage = (origin: string | null, vp: { width: number; height: number }) =>
-    Boolean(origin) && deps.isRustSource() && deps.foreground() && camera.initialCameraReady() &&
+    isMacOs() && Boolean(origin) && deps.isRustSource() && deps.foreground() && camera.initialCameraReady() &&
     deps.currentTool() !== "play" && vp.width >= 16 && vp.height >= 16;
 
   effect(() => {
@@ -655,7 +662,9 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
       if (!perfReportEnabled) return;
       const vp = untracked(camera.viewportSize), o = camera.viewportPageOrigin;
       const center = { x: o.x + vp.width * pivot[0], y: o.y + vp.height * pivot[1] };
-      nativeVectorStageEval(vectorStageId, "__DL_PERF_START__", JSON.stringify({ phase, frames: total, file: `perf-${++perfSeq}-${phase}.json` }));
+      if (isMacOs()) {
+        nativeVectorStageEval(vectorStageId, "__DL_PERF_START__", JSON.stringify({ phase, frames: total, file: `perf-${++perfSeq}-${phase}.json` }));
+      }
       let i = 0;
       const tick = () => {
         if (i >= total) return;
@@ -679,10 +688,10 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
       if (untracked(isGesturing) && rawData.includes('"design:layers"')) { pendingLayers.set(frameId, { slug: deps.slug, frameId, rawData, callbacks }); return true; }
       return false;
     },
-    mirrorJs: (frameId: string, script: string) => { if (camera.zoom >= 0.995 && untracked(stageActive)) nativeVectorStageEval(vectorStageId, frameId, script); },
-    isStageCoveringFrame: (frameId: string) => stageCovering() && activePrimaryStageId() === frameId,
-    unlock120Hz: () => nativeVectorStageEval(vectorStageId, "__DL_UNLOCK_120HZ__", ""),
-    focusNativeWebView: (frameId: string) => nativeVectorStageEval(vectorStageId, "__DL_FOCUS_WEBVIEW__", `frame-webview-${frameId}`),
+    mirrorJs: (frameId: string, script: string) => { if (isMacOs() && camera.zoom >= 0.995 && untracked(stageActive)) nativeVectorStageEval(vectorStageId, frameId, script); },
+    isStageCoveringFrame: (frameId: string) => isMacOs() && stageCovering() && activePrimaryStageId() === frameId,
+    unlock120Hz: () => { if (isMacOs()) nativeVectorStageEval(vectorStageId, "__DL_UNLOCK_120HZ__", ""); },
+    focusNativeWebView: (frameId: string) => { if (isMacOs()) nativeVectorStageEval(vectorStageId, "__DL_FOCUS_WEBVIEW__", `frame-webview-${frameId}`); },
   };
 }
 

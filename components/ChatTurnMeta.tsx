@@ -2,7 +2,7 @@ import { signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { agentHarnessLabel, formatCompactTokens, harnessIconId, projectBySlug, selectPreviewFrame } from "../store";
 import type { ChatCompaction, ChatHandoff, TurnChange } from "../types";
-import { HarnessIcon, UiButton, UiIcon } from "../ui";
+import { basenamePath, HarnessIcon, UiButton, UiIcon } from "../ui";
 import { formatCompactModelName } from "./model-label";
 
 const captionCls = "text-(--type-caption-size)/(--type-caption-leading)";
@@ -17,13 +17,13 @@ export function TurnChangesBar(props: {
     const base = `${count} ${count === 1 ? "file" : "files"} changed`;
     if (count !== 1) return base;
     const raw = props.changes[0]?.path ?? "";
-    const fileName = raw.split("/").filter(Boolean).pop() || raw;
+    const fileName = basenamePath(raw) || raw;
     return fileName ? `${base} · ${fileName}` : base;
   };
 
   const focusFileOnCanvas = (changePath: string) => {
     const frames = projectBySlug(props.slug)?.project.frames ?? [];
-    const normalized = changePath.replace(/^\.\//, "");
+    const normalized = changePath.replace(/\\/g, "/").replace(/^\.\//, "");
     const match = frames.find((f) => f.file === normalized || normalized.endsWith(`/${f.file}`) || f.file.endsWith(`/${normalized}`));
     if (match) selectPreviewFrame(match);
   };

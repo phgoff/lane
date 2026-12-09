@@ -16,7 +16,7 @@ interface DisplayTimelineRow {
   status: "running" | "done" | "error"; inspectText: string | null; isProse: boolean;
 }
 
-const MCP_SCHEMA_RE = /^(?:File|Read)\s+.*\/mcp\/([^/\s]+)\/([^/\s]+)\.json$/i;
+const MCP_SCHEMA_RE = /^(?:File|Read)\s+.*[\\/]mcp[\\/]([^\\/\s]+)[\\/]([^\\/\s]+)\.json$/i;
 const INTERNAL_NOISE_RE = /^(?:Reusing warm agent session|Run update_steps|update_steps|Starting agent session)$/i;
 const captionCls = "text-(--type-caption-size)/(--type-caption-leading)";
 const THINKING_PLACEHOLDER: DisplayTimelineRow = {
@@ -48,17 +48,22 @@ function formatStepLabel(label: string): string {
   const trimmed = label.trim();
   const mcpSchema = trimmed.match(MCP_SCHEMA_RE);
   if (mcpSchema) return `Tool schema · ${mcpSchema[1]}/${mcpSchema[2]}`;
-  const longPath = trimmed.match(/^(File|Read|Write|Edit)\s+(\.\.\/.+|\/Users\/.+)$/);
-  return longPath ? `${longPath[1]} ${longPath[2].split("/").filter(Boolean).slice(-2).join("/")}` : trimmed;
+  const longPath = trimmed.match(/^(File|Read|Write|Edit)\s+(\.\.[\\/].+|\/(?:Users|home|tmp|var|opt)[\\/].+|[A-Za-z]:[\\/].+)$/);
+  return longPath ? `${longPath[1]} ${longPath[2].split(/[\\/]/).filter(Boolean).slice(-2).join("/")}` : trimmed;
 }
 
 function cleanStepMeta(label: string, meta?: string): string | null {
   const trimmed = meta?.trim() ?? "";
-  if (!trimmed || trimmed === "." || trimmed === "/" || trimmed === label || label.endsWith(trimmed)) return null;
+  if (!trimmed || trimmed === "." || trimmed === "/" || trimmed === "\\" || trimmed === label || label.endsWith(trimmed)) return null;
   const noExt = stripExt(trimmed);
   if (noExt && (label.endsWith(noExt) || label.includes(noExt))) return null;
-  if (trimmed.startsWith("../../../") || (trimmed.startsWith("/") && trimmed.split("/").filter(Boolean).length > 3)) {
-    const tail = trimmed.split("/").filter(Boolean).slice(-2).join("/");
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  const isDeepPath =
+    trimmed.startsWith("../../../") ||
+    trimmed.startsWith("..\\..\\..\\") ||
+    ((trimmed.startsWith("/") || /^[A-Za-z]:[\\/]/.test(trimmed)) && parts.length > 3);
+  if (isDeepPath) {
+    const tail = parts.slice(-2).join("/");
     return !tail || label.endsWith(tail) || label.includes(stripExt(tail)) ? null : tail;
   }
   return trimmed;

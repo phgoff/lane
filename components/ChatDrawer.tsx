@@ -1,6 +1,6 @@
 import {
   Canvas, cleanup, Clipboard, colorScheme, computed, effect, type InputRef, keymap, List, type ListRef,
-  platform, reduceMotion, Scroll, signal, Text, token, untracked, View, type ViewProps,
+  reduceMotion, Scroll, signal, Text, token, untracked, View, type ViewProps,
 } from "nsh";
 import {
   Button, Input, Switch, TextView, type MarkdownExtension, type MarkdownOptions, type TextViewClasses,
@@ -25,7 +25,10 @@ import {
   type ContextMeterLevel, type SelectionContextChip, type SessionContextSnapshot,
 } from "../store";
 import type { AgentActivityStep, ChatMessage, McpSearchCard, SkillSummary } from "../types";
-import { HarnessIcon, type IconTone, toolTooltip, UiButton, UiCard, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
+import {
+  formatShortcut, HarnessIcon, type IconTone, isDesktopOs, isMacOs, isPrimaryModifier, isWindowsOs,
+  type ModifierFlagsLike, toolTooltip, UiButton, UiCard, UiDivider, UiIcon, UiIconButton, UiPopover,
+} from "../ui";
 import { assertNever, formatSelectorLabel } from "../ui/activity-classifier";
 import { glassStyle } from "../ui/glass";
 import { SUBTLE_SCROLLBAR_THEME } from "../ui/scrollbar";
@@ -709,7 +712,7 @@ function ChatComposerToolbar(props: {
           else={
             <Button
               testID="chat-send" accessibilityLabel={props.sendsToQueue ? "Queue message" : "Send"} disabled={!props.canSend}
-              tooltip={props.busy ? toolTooltip(props.sendsToQueue ? "Queue message (⌘↵)" : "Steer (↵)", "top") : undefined}
+              tooltip={props.busy ? toolTooltip(props.sendsToQueue ? `Queue message (${formatShortcut("mod+enter")})` : `Steer (${formatShortcut("enter")})`, "top") : undefined}
               onPress={props.onSend}
               class="size-7 shrink-0 items-center justify-center disabled:opacity-35 rounded-full"
               classList={{ "bg-accent": props.canSend && props.sendsToQueue, "bg-primary": props.canSend && !props.sendsToQueue, "bg-field": !props.canSend }}
@@ -753,7 +756,7 @@ function ChatMessageRow(props: {
   const turnUndoTooltip = () => {
     if (props.busy || canStepTurn()) return undefined;
     return !props.msg.reverted && canUndo()
-      ? "Undo newer changes first (⌘Z)"
+      ? `Undo newer changes first (${formatShortcut("mod+z")})`
       : "History is only available in the current session";
   };
 
@@ -1060,12 +1063,17 @@ export function ChatDrawer(props: {
   const isBusy = computed(() => isAgentBusy(props.slug));
   const handoff = computed(() => pendingChatHandoff(props.slug));
   const canSend = computed(() => Boolean(chatDraft().trim()) || attachedFiles().length > 0);
-  const macWindow = platform.os === "macos" ? currentWindow() : undefined;
+  const desktopWindow = isDesktopOs() ? currentWindow() : undefined;
+  const pollsNativeModifier = isMacOs() || isWindowsOs();
   const sendsToQueue = () => isBusy() && (queueModifier() || currentFollowUpMode() === "queue" || !canSteerActiveChat(props.slug));
-  const queueKeyHeld = (m: { platform: boolean; control: boolean }) => (platform.os === "macos" || platform.os === "ios" ? m.platform : m.control || m.platform);
+  const queueKeyHeld = (m: ModifierFlagsLike) => isPrimaryModifier(m);
 
   effect(() => {
-    if (!composerFocused() || !isBusy() || !canSend() || !macWindow?.state()?.focused) { queueModifier.set(false); return; }
+    if (!composerFocused() || !isBusy() || !canSend() || (desktopWindow && !desktopWindow.state()?.focused)) {
+      queueModifier.set(false);
+      return;
+    }
+    if (!pollsNativeModifier) return;
     const readCommand = () => queueModifier.set(nativeCommandKeyHeld());
     readCommand();
     const interval = setInterval(readCommand, 120);
@@ -1292,8 +1300,8 @@ export function ChatDrawer(props: {
                         unbindQueue ??= keymap.bind("mod+enter", () => submitChat("queue"), { when: "always", overFocused: true });
                       }}
                       onBlur={clearQueueShortcut}
-                      onKeyDown={(e) => { if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers)); }}
-                      onKeyUp={(e) => { if (!macWindow) queueModifier.set(queueKeyHeld(e.modifiers)); }}
+                      onKeyDown={(e) => { if (!pollsNativeModifier) queueModifier.set(queueKeyHeld(e.modifiers)); }}
+                      onKeyUp={(e) => { if (!pollsNativeModifier) queueModifier.set(queueKeyHeld(e.modifiers)); }}
                       multiline submitBehavior="submit"
                       onContentSizeChange={({ size }) => composerHeight.set(Math.min(96, Math.max(32, Math.ceil(size.height) + 8)))}
                       placeholder="Ask anything. @ frames, $ skills" accessibilityLabel="Ask the agent…"
@@ -1312,7 +1320,7 @@ export function ChatDrawer(props: {
                       props.onSquadPickerOpenChange?.(false);
                       dismissAutocomplete();
                     }}
-                    onSend={() => { const held = macWindow ? isBusy() && nativeCommandKeyHeld() : queueModifier(); submitChat(held ? "queue" : undefined); }}
+                    onSend={() => { const held = pollsNativeModifier ? isBusy() && nativeCommandKeyHeld() : queueModifier(); submitChat(held ? "queue" : undefined); }}
                     onStop={() => cancelActiveTurn(props.slug)}
                   />
                 </View>

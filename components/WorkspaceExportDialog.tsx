@@ -1,7 +1,7 @@
 import { signal, Text, token, View } from "nsh";
 import { Input } from "nsh/base";
 import { activeFrameId, exportWorkspaceHtml, pickExportSavePath, selectedFrameIds, setUiInputFocused } from "../store";
-import { UiButton, UiIconButton, UiSegmented } from "../ui";
+import { basenamePath, dirnamePath, UiButton, UiIconButton, UiSegmented } from "../ui";
 import { glassStyle } from "../ui/glass";
 
 const CTRL = "text-(--type-control-size)/(--type-control-leading)";
@@ -23,8 +23,11 @@ export function createWorkspaceExportDialog(getSlug: () => string) {
 export function WorkspaceExportDialog(props: { slug: string; pageFrameCount: number; dialog: ReturnType<typeof createWorkspaceExportDialog> }) {
   const submit = () => { exportWorkspaceHtml(props.slug, props.dialog.scope() === "all", props.dialog.destination()); props.dialog.close(); };
   const chooseFolder = () => {
-    const cur = props.dialog.destination().trim(), slash = cur.lastIndexOf("/");
-    const picked = pickExportSavePath(slash >= 0 ? cur.slice(slash + 1) : (cur || `${props.slug}.html`), slash > 0 ? cur.slice(0, slash) : undefined);
+    const cur = props.dialog.destination().trim();
+    const trailingSep = /[\\/]$/.test(cur);
+    const defaultName = trailingSep ? `${props.slug}.html` : (basenamePath(cur) || `${props.slug}.html`);
+    const defaultDir = trailingSep ? cur : (dirnamePath(cur) || undefined);
+    const picked = pickExportSavePath(defaultName, defaultDir);
     if (picked) props.dialog.destination.set(picked);
   };
 

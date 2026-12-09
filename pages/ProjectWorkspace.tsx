@@ -1,6 +1,6 @@
 import { readFile } from "fs/promises";
 import {
-  batch, cleanup as onCleanup, colorScheme, computed, effect, keymap, platform,
+  batch, cleanup as onCleanup, colorScheme, computed, effect, keymap,
   setColorScheme, signal, Text, token, untracked, View, WebView,
   type JSX, type PixelSize, type Point, type Signal, type ViewProps, type WebViewRef,
 } from "nsh";
@@ -11,7 +11,9 @@ import { buildFrameActions, buildReferenceActions, popupCanvasMenu, type CanvasA
 import { createCanvasFrameIndex } from "../components/canvas-frame-index";
 import { createCanvasPointer, type CanvasPointerController } from "../components/canvas-pointer";
 import { createCanvasRaceLayouts, createCanvasVectorStage, type CanvasRaceLayout, type CanvasVectorStage } from "../components/canvas-vector-stage";
-import { CanvasFrameArtboard, CanvasRaceSectionArtboards, CanvasReferenceCard } from "../components/CanvasArtboardSurface";
+import {
+  CanvasFrameArtboard, CanvasRaceSectionArtboards, CanvasReferenceCard, WINDOWS_WEBVIEW2_NOTICE,
+} from "../components/CanvasArtboardSurface";
 import { CommentPinList, CommentPopoverHost } from "../components/CanvasCommentLayer";
 import { CanvasOverlayHeaders, FrameMeasureGuideLayer } from "../components/CanvasOverlayHeaders";
 import { ChatDrawer } from "../components/ChatDrawer";
@@ -56,7 +58,10 @@ import { canvasClipboard } from "../store/clipboard";
 import { refreshSnapshotsForProject } from "../store/index";
 import { isFrameInPaddedViewport } from "../store/snapshots";
 import type { CanvasReference, DesignFrame } from "../types";
-import { toolTooltip, UiButton, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
+import {
+  basenamePath, formatShortcut, isDesktopOs, isWindowsOs, toolTooltip,
+  UiButton, UiDivider, UiIcon, UiIconButton, UiPopover,
+} from "../ui";
 import { chromeOffsets, type DevicePresetSpec } from "../ui/device-catalog";
 import { glassStyle } from "../ui/glass";
 import { ThinkingOrb } from "../ui/ThinkingOrb";
@@ -165,11 +170,45 @@ const CANVAS_TOOLS = [
 ] as const;
 
 const ZOOM_PRESETS = [
-  { label: "Fit canvas", key: "⇧1", kind: "fit" as const },
+  { label: "Fit canvas", key: "shift+1", kind: "fit" as const },
   { label: "Zoom to 50%", zoom: 0.5, kind: "set" as const },
-  { label: "Zoom to 100%", key: "⌘0", zoom: 1.0, kind: "set" as const },
+  { label: "Zoom to 100%", key: "mod+0", zoom: 1.0, kind: "set" as const },
   { label: "Zoom to 200%", zoom: 2.0, kind: "set" as const },
 ] as const;
+
+export interface WindowsWebViewOverlayFlags {
+  settingsOpen: boolean;
+  commandPaletteOpen: boolean;
+  exportOpen: boolean;
+  raceBoardOpen: boolean;
+  livePreviewOpen: boolean;
+  compareRefOpen: boolean;
+  referencePreviewOpen: boolean;
+  modelPickerOpen: boolean;
+  squadPickerOpen: boolean;
+  presetMenuOpen: boolean;
+  otherPopoverOpen?: boolean;
+}
+
+export function shouldSuppressLiveWebViews(
+  flags: WindowsWebViewOverlayFlags,
+  os?: string,
+): boolean {
+  if (!isWindowsOs(os)) return false;
+  return (
+    flags.settingsOpen ||
+    flags.commandPaletteOpen ||
+    flags.exportOpen ||
+    flags.raceBoardOpen ||
+    flags.livePreviewOpen ||
+    flags.compareRefOpen ||
+    flags.referencePreviewOpen ||
+    flags.modelPickerOpen ||
+    flags.squadPickerOpen ||
+    flags.presetMenuOpen ||
+    Boolean(flags.otherPopoverOpen)
+  );
+}
 
 const sameListRef = <T,>(prev: T[] | undefined, next: T[]) =>
   prev && prev.length === next.length && prev.every((item, i) => item === next[i]) ? prev : next;
@@ -198,26 +237,26 @@ function WorkspaceHeader(props: { slug: string; leftWidth: number; onOpenExportH
           <Text class={`flex-1 min-w-0 text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}>
             {projectBySlug(props.slug)?.project.name ?? props.slug}
           </Text>
-          <UiIconButton icon="PanelLeft" accessibilityLabel="Toggle chat sidebar" tooltip="Collapse chat (⌘\\)" onPress={toggleChatDrawer} />
+          <UiIconButton icon="PanelLeft" accessibilityLabel="Toggle chat sidebar" tooltip={`Collapse chat (${formatShortcut("mod+\\")})`} onPress={toggleChatDrawer} />
         </View>
       </If>
       <View testID="workspace-toolbar" class="h-full flex-1 min-w-0 flex-row items-center justify-between gap-2 px-3">
         <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-          <If when={!isChatDrawerOpen()}><UiButton label="Chat" icon="PanelLeft" size="sm" variant="ghost" tooltip="Open chat (⌘\\)" onPress={toggleChatDrawer} /></If>
+          <If when={!isChatDrawerOpen()}><UiButton label="Chat" icon="PanelLeft" size="sm" variant="ghost" tooltip={`Open chat (${formatShortcut("mod+\\")})`} onPress={toggleChatDrawer} /></If>
           {props.pageControl}
         </View>
         <View class="shrink-0 flex-row items-center gap-1">
-          <UiIconButton icon="Undo2" accessibilityLabel="Undo" tooltip="Undo (⌘Z)" disabled={isAgentBusy(props.slug) || !canUndo()} onPress={() => undoProject(props.slug)} />
-          <UiIconButton icon="Redo2" accessibilityLabel="Redo" tooltip="Redo (⇧⌘Z)" disabled={isAgentBusy(props.slug) || !canRedo()} onPress={() => redoProject(props.slug)} />
-          <UiIconButton icon="RefreshCw" accessibilityLabel="Reload" tooltip="Reload project (⇧⌘R)" onPress={() => invalidateProjectCaches(props.slug)} />
+          <UiIconButton icon="Undo2" accessibilityLabel="Undo" tooltip={`Undo (${formatShortcut("mod+z")})`} disabled={isAgentBusy(props.slug) || !canUndo()} onPress={() => undoProject(props.slug)} />
+          <UiIconButton icon="Redo2" accessibilityLabel="Redo" tooltip={`Redo (${formatShortcut("mod+shift+z")})`} disabled={isAgentBusy(props.slug) || !canRedo()} onPress={() => redoProject(props.slug)} />
+          <UiIconButton icon="RefreshCw" accessibilityLabel="Reload" tooltip={`Reload project (${formatShortcut("mod+shift+r")})`} onPress={() => invalidateProjectCaches(props.slug)} />
           <UiDivider vertical />
           <UiIconButton testID="tool-play" icon="Play" accessibilityLabel="Preview (P)" tooltip="Preview (P)" onPress={() => setCanvasTool("play")} />
-          <UiIconButton testID="tool-race" icon="GitCompare" accessibilityLabel="Race" tooltip={isRaceBoardOpen() ? undefined : "Race Board (⌘R)"} active={isRaceBoardOpen()} onPress={toggleRaceBoard} />
+          <UiIconButton testID="tool-race" icon="GitCompare" accessibilityLabel="Race" tooltip={isRaceBoardOpen() ? undefined : `Race Board (${formatShortcut("mod+r")})`} active={isRaceBoardOpen()} onPress={toggleRaceBoard} />
           <UiIconButton testID="export-html-toolbar" icon="Download" accessibilityLabel="Export HTML" tooltip="Export selected frames as HTML" disabled={!currentFrameId() && currentFrameIds().length === 0} onPress={props.onOpenExportHtml} />
           <UiDivider vertical />
-          <UiIconButton testID="open-settings-btn" icon="Sliders" accessibilityLabel="Settings" tooltip="Settings (⌘,)" onPress={openSettingsDialog} />
+          <UiIconButton testID="open-settings-btn" icon="Sliders" accessibilityLabel="Settings" tooltip={`Settings (${formatShortcut("mod+,")})`} onPress={openSettingsDialog} />
           <UiIconButton icon={colorScheme() === "dark" ? "Sun" : "Moon"} accessibilityLabel={colorScheme() === "dark" ? "Light" : "Dark"} tooltip={colorScheme() === "dark" ? "Switch to Light" : "Switch to Dark"} onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")} />
-          <UiIconButton icon="PanelRight" accessibilityLabel="Inspector" tooltip="Toggle inspector (⇧⌘I)" active={isRightInspectorOpen()} onPress={toggleRightInspector} />
+          <UiIconButton icon="PanelRight" accessibilityLabel="Inspector" tooltip={`Toggle inspector (${formatShortcut("mod+shift+i")})`} active={isRightInspectorOpen()} onPress={toggleRightInspector} />
         </View>
       </View>
     </View>
@@ -357,7 +396,7 @@ function CanvasBottomCapsule(props: {
             <UiIcon name="Smartphone" size={13.5} tone={isDeviceChromeEnabled() ? "foreground" : "icon"} />
           </Button>
           <UiDivider vertical />
-          <Button testID="bottom-ask-agent" accessibilityLabel="Chat" onPress={() => toggleChatDrawer()} tooltip={toolTooltip("Chat (⌘\\)", "top")} class="h-7 flex-row items-center gap-1.5 px-2.5 transition-transform duration-150 active:scale-[0.97] rounded-full" classList={{ "bg-selection-row": isChatDrawerOpen(), "bg-transparent hover:bg-field": !isChatDrawerOpen() }}>
+          <Button testID="bottom-ask-agent" accessibilityLabel="Chat" onPress={() => toggleChatDrawer()} tooltip={toolTooltip(`Chat (${formatShortcut("mod+\\")})`, "top")} class="h-7 flex-row items-center gap-1.5 px-2.5 transition-transform duration-150 active:scale-[0.97] rounded-full" classList={{ "bg-selection-row": isChatDrawerOpen(), "bg-transparent hover:bg-field": !isChatDrawerOpen() }}>
             <If when={props.isTurnBusy()} else={<UiIcon name="Sparkles" size={12.5} tone={isChatDrawerOpen() ? "foreground" : "icon"} />}><ThinkingOrb active state="working" size={14} /></If>
             <Text class={`text-foreground ${CTRL} line-clamp-1`}>Chat</Text>
           </Button>
@@ -379,7 +418,7 @@ function CanvasBottomCapsule(props: {
               {ZOOM_PRESETS.map((item) => (
                 <Button onPress={() => { if (item.kind === "fit") props.camera.fitCanvasToFrames(); else props.camera.handleSetZoom(item.zoom); props.popover.set({ kind: "none" }); }} class={ZOOM_ROW}>
                   <Text class={`text-foreground ${CTRL}`}>{item.label}</Text>
-                  {"key" in item ? <Text class={`text-muted-foreground ${CTRL}`}>{item.key}</Text> : null}
+                  {"key" in item ? <Text class={`text-muted-foreground ${CTRL}`}>{formatShortcut(item.key)}</Text> : null}
                 </Button>
               ))}
               <UiDivider />
@@ -397,6 +436,24 @@ function CanvasBottomCapsule(props: {
         </View>
       </View>
     </View>
+  );
+}
+
+function WindowsWebView2Banner(props: { visible: () => boolean; onDismiss: () => void }) {
+  return (
+    <If when={props.visible()}>
+      <View
+        testID="windows-webview2-notice"
+        class="absolute left-4 right-4 top-3 z-45 items-center"
+        style={{ pointerEvents: "box-none" }}
+      >
+        <View class="max-w-[520px] flex-row items-center gap-2.5 border border-destructive/40 px-3 py-2 rounded-xl corner-squircle shadow-md" style={glassStyle()}>
+          <UiIcon name="AlertTriangle" size={14} tone="destructive" />
+          <Text class={`min-w-0 flex-1 text-foreground ${CTRL}`}>{WINDOWS_WEBVIEW2_NOTICE}</Text>
+          <UiIconButton icon="X" size={11} class="size-6 shrink-0" accessibilityLabel="Dismiss WebView2 notice" onPress={props.onDismiss} />
+        </View>
+      </View>
+    </If>
   );
 }
 
@@ -498,6 +555,25 @@ export function ProjectWorkspace(props: { slug: string }) {
   const failedRefImages = signal<Record<string, string>>({});
   const refImageSizes = signal<Record<string, { src: string; size: PixelSize }>>({});
   const exportDialog = createWorkspaceExportDialog(() => props.slug);
+  const webView2Unavailable = signal(false);
+  const webView2NoticeDismissed = signal(false);
+  const suppressLiveWebViews = computed(() => {
+    if (!isWindowsOs()) return false;
+    const pop = activePopover().kind;
+    return shouldSuppressLiveWebViews({
+      settingsOpen: isSettingsOpen(),
+      commandPaletteOpen: isCommandPaletteOpen(),
+      exportOpen: exportDialog.open(),
+      raceBoardOpen: isRaceBoardOpen(),
+      livePreviewOpen: currentCanvasTool() === "play",
+      compareRefOpen: isCompareModalOpen(),
+      referencePreviewOpen: Boolean(activeReferencePreview()),
+      modelPickerOpen: pop === "model-picker",
+      squadPickerOpen: pop === "squad-picker",
+      presetMenuOpen: pop === "canvas-preset" || pop === "sidebar-preset",
+      otherPopoverOpen: pop !== "none",
+    });
+  });
   const workspaceWidth = signal(0);
   const effectiveLeftWidth = () => {
     const desired = leftSidebarWidth(), total = workspaceWidth();
@@ -927,7 +1003,7 @@ export function ProjectWorkspace(props: { slug: string }) {
     if (isAgentBusy(slug)) return;
     camera.refreshViewportOrigin();
     const paths = Array.from(new Set(e.uris.map(canvasReferenceDropPath).filter((p): p is string => Boolean(p))));
-    const pathNames = new Set(paths.map((p) => (p.split("/").pop() ?? "").toLowerCase()));
+    const pathNames = new Set(paths.map((p) => basenamePath(p).toLowerCase()));
     const files = e.files.flatMap(({ file, name, type }) =>
       file && isReferenceImageFile(name, type) && !pathNames.has(name.toLowerCase()) ? [file] : [],
     );
@@ -946,7 +1022,7 @@ export function ProjectWorkspace(props: { slug: string }) {
         continue;
       }
       try {
-        const imported = await importCanvasReferenceImage(slug, new File([await readFile(path)], path.split("/").pop() ?? "Reference.png"), page, pos.x, pos.y);
+        const imported = await importCanvasReferenceImage(slug, new File([await readFile(path)], basenamePath(path) || "Reference.png"), page, pos.x, pos.y);
         if (imported) placer.commitPlaced(imported);
       } catch (err) {
         if (!isAgentBusy(slug)) showToast(`Import failed: ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -998,7 +1074,7 @@ export function ProjectWorkspace(props: { slug: string }) {
   };
 
   return (
-    <NavPage animation={platform.os === "macos" ? "none" : "default"} title={project()?.name ?? "Workspace"}>
+    <NavPage animation={isDesktopOs() ? "none" : "default"} title={project()?.name ?? "Workspace"}>
       <View
         class="flex-1 min-h-0 overflow-hidden relative bg-canvas"
         onTouchMove={(e) => pointer.onMove({ x: e.pageX, y: e.pageY })} onTouchEnd={() => pointer.onUp()} onTouchCancel={() => pointer.onUp()}
@@ -1151,7 +1227,8 @@ export function ProjectWorkspace(props: { slug: string }) {
                     <CanvasFrameArtboard
                       slug={props.slug} frame={frame()} camera={camera} pointer={pointer} stage={stage}
                       foreground={foreground} isRustSource={isRustSource} sampleWebViewAvailable={sampleWebViewAvailable}
-                      metalBackdrop={useMetalCanvas}
+                      metalBackdrop={useMetalCanvas} suppressLiveWebViews={suppressLiveWebViews}
+                      onWebViewRuntimeUnavailable={() => webView2Unavailable.set(true)}
                       currentTool={currentCanvasTool} activePageId={activePageId} activeFrameId={activeFrameId}
                       isTurnBusy={isTurnBusy} isSelected={() => selectedFrameIdSet().has(frame().id)}
                       isWorking={() => workingFrameIdSet().has(frame().id)}
@@ -1171,7 +1248,14 @@ export function ProjectWorkspace(props: { slug: string }) {
                 <CommentPinList pins={canvasPagePinnedComments()} camera={camera} activePageId={activePageId()} />
                 <FrameMeasureGuideLayer guides={pointer.frameMeasureGuides} camera={camera} />
                 <Each of={stage.visibleCanvasRaceLayouts()} key={(r) => r.race.raceId}>
-                  {(row) => <CanvasRaceSectionArtboards slug={props.slug} layout={row()} camera={camera} pointer={pointer} stage={stage} foreground={foreground} isRustSource={isRustSource} metalBackdrop={useMetalCanvas} />}
+                  {(row) => (
+                    <CanvasRaceSectionArtboards
+                      slug={props.slug} layout={row()} camera={camera} pointer={pointer} stage={stage}
+                      foreground={foreground} isRustSource={isRustSource} metalBackdrop={useMetalCanvas}
+                      suppressLiveWebViews={suppressLiveWebViews}
+                      onWebViewRuntimeUnavailable={() => webView2Unavailable.set(true)}
+                    />
+                  )}
                 </Each>
                 <Each of={renderablePageReferences()} key={(r) => r.id}>
                   {(r) => (
@@ -1225,6 +1309,11 @@ export function ProjectWorkspace(props: { slug: string }) {
                   </View>
                 </View>
               </If>
+
+              <WindowsWebView2Banner
+                visible={() => webView2Unavailable() && !webView2NoticeDismissed()}
+                onDismiss={() => webView2NoticeDismissed.set(true)}
+              />
 
               <If when={foreground()}>
                 <CanvasBottomCapsule camera={camera} currentTool={currentCanvasTool} isTurnBusy={isTurnBusy} popover={activePopover} setSimplePopover={setSimplePopover} onAddPresetFrame={addPresetFrame} />
