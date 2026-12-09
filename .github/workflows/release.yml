@@ -239,12 +239,27 @@ jobs:
 
           test -d ".nsh/out/Lane.app"
           COPYFILE_DISABLE=1 tar -C ".nsh/out" -czf "dist/Lane-${VER}-macos-aarch64.tar.gz" "Lane.app"
-          ls -lh "dist/Lane-${VER}-macos-aarch64.tar.gz"
+
+          DMG_STAGE="$RUNNER_TEMP/lane-dmg"
+          rm -rf "$DMG_STAGE"
+          mkdir -p "$DMG_STAGE"
+          ditto ".nsh/out/Lane.app" "$DMG_STAGE/Lane.app"
+          ln -s /Applications "$DMG_STAGE/Applications"
+          hdiutil create \
+            -volname "Lane" \
+            -srcfolder "$DMG_STAGE" \
+            -ov \
+            -format UDZO \
+            "dist/Lane-${VER}-macos-aarch64.dmg"
+          rm -rf "$DMG_STAGE"
+
+          ls -lh "dist/Lane-${VER}-macos-aarch64.tar.gz" "dist/Lane-${VER}-macos-aarch64.dmg"
 
       - name: Cleanup macOS signing keychain
         if: always() && matrix.target == 'macos'
         run: |
           security delete-keychain "$RUNNER_TEMP/lane-signing.keychain-db" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/lane-dmg"
           rm -f "$RUNNER_TEMP/lane-cert.p12" "$RUNNER_TEMP/Lane-notary.zip"
 
       # -------------------- Windows (x86_64) --------------------
@@ -587,6 +602,53 @@ jobs:
           print("Verified latest.json:", m["version"], sorted(actual))
           PY
           ls -lh manifest/
+
+      - name: Generate SHA256SUMS.txt & Homebrew Cask
+        shell: bash
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          VER: ${{ needs.verify.outputs.version }}
+          IS_NIGHTLY: ${{ needs.verify.outputs.is_nightly }}
+        run: |
+          set -euo pipefail
+          DMG_PATH="dist/Lane-${VER}-macos-aarch64.dmg"
+          if [ ! -f "$DMG_PATH" ]; then
+            echo "ERROR: Missing expected macOS DMG: $DMG_PATH" >&2
+            exit 1
+          fi
+
+          (
+            cd dist
+            shopt -s nullglob
+            BINARIES=( *.tar.gz *.dmg *.zip *.exe *.deb )
+            if [ "${#BINARIES[@]}" -eq 0 ]; then
+              echo "ERROR: No release binaries found in dist/" >&2
+              exit 1
+            fi
+            mapfile -t SORTED < <(printf '%s\n' "${BINARIES[@]}" | LC_ALL=C sort)
+            sha256sum "${SORTED[@]}" > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+
+          DMG_SHA256="$(sha256sum "$DMG_PATH" | awk '{print $1}')"
+          if [ "$IS_NIGHTLY" = "true" ]; then
+            CASK_CHANNEL="nightly"
+            CASK_OUT="dist/lane-nightly.rb"
+          else
+            CASK_CHANNEL="stable"
+            CASK_OUT="dist/lane.rb"
+          fi
+
+          python3 scripts/render-homebrew-cask.py \
+            --version "$VER" \
+            --tag "$TAG" \
+            --channel "$CASK_CHANNEL" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --sha256 "$DMG_SHA256" \
+            --output "$CASK_OUT"
+
+          cat dist/SHA256SUMS.txt
+          cat "$CASK_OUT"
 
       - name: Publish GitHub Release atomically
         env:
