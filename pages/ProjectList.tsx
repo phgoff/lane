@@ -16,6 +16,7 @@ import {
   Menu,
   type MenuItem,
 } from "nsh/desktop";
+import { AgentSetupBanner } from "../components/AgentSetupBanner";
 import { SettingsDialog } from "../components/SettingsDialog";
 import { openProjectWorkspace, prewarmProjectWorkspace } from "../nav";
 import {
@@ -325,6 +326,8 @@ export function ProjectList() {
                 />
               </View>
           </View>
+
+          <AgentSetupBanner />
 
           <View class="flex-1 min-h-0 gap-2">
             <View class="shrink-0 min-h-6 flex-row items-center justify-between gap-2">
