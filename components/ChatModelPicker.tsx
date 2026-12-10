@@ -413,7 +413,7 @@ export function ChatModelPicker(props: {
                         </Button>
                         <If when={idx() < 8}>
                           <View
-                            class="bg-field border border-hairline px-1 py-0.5 rounded-sm corner-squircle"
+                            class="bg-field px-1 py-0.5 rounded-sm corner-squircle"
                           >
                             <Text
                               class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums"

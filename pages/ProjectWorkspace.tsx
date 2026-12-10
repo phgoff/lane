@@ -249,8 +249,8 @@ function WorkspaceTransferMenu(props: { onOpenImport: () => void; onOpenExportHt
       trigger={
         <Button
           testID="transfer-toolbar"
-          accessibilityLabel="Import and Export"
-          tooltip={open() ? undefined : toolTooltip("Import / Export")}
+          accessibilityLabel="Import and export"
+          tooltip={open() ? undefined : toolTooltip("Import and export")}
           class="h-7 shrink-0 flex-row items-center gap-0.5 px-1.5 rounded-md corner-squircle hover:bg-field active:scale-[0.97]"
           classList={{ "bg-selection-row": open() }}
         >

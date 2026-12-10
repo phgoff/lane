@@ -63,7 +63,7 @@ export function RepoSyncBar(props: {
     const res = pullRepoTokens(props.slug, dir);
     if (!res.ok) { setResult(false, res.error); return; }
     const n = res.data.tokenCount;
-    setResult(true, n > 0 ? `Pulled ${n} ${n === 1 ? "token" : "tokens"} from repo.` : "Tokens synced from repo.");
+    setResult(true, n > 0 ? `Pulled ${n} ${n === 1 ? "token" : "tokens"} from repo.` : "Synced tokens from repo.");
   };
 
   const handleExport = () => {

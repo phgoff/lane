@@ -57,6 +57,16 @@ export interface UpdaterRuntimeAdapter {
 }
 
 const LOCAL_NIGHTLY_APP_ID = "dev.lane.app.nightly";
+const LANE_RELEASES_BASE_URL = "https://github.com/phgoff/lane/releases";
+const MAX_PREVIEW_BULLETS = 3;
+const MAX_PREVIEW_LINES = 8;
+const MAX_PREVIEW_CHARS = 460;
+
+export interface FormattedReleaseNotes {
+  markdown: string;
+  truncated: boolean;
+  remainingCount: number;
+}
 
 const updateStateSignal = signal<UpdateState>({ kind: "idle" });
 let inFlight = false;
@@ -81,6 +91,83 @@ export function formatUpdateBytes(bytes: number): string {
   if (mb >= 0.1) return `${mb.toFixed(1)} MB`;
   const kb = Math.max(1, Math.round(bytes / 1024));
   return `${kb} KB`;
+}
+
+export function releaseNotesPageUrl(version: string, channel: UpdateChannel): string {
+  if (channel === "nightly") return `${LANE_RELEASES_BASE_URL}/tag/nightly`;
+  const clean = version.trim().replace(/^v/i, "");
+  return clean ? `${LANE_RELEASES_BASE_URL}/tag/v${clean}` : LANE_RELEASES_BASE_URL;
+}
+
+function normalizeReleaseNotesMarkdown(raw: string): string {
+  return raw
+    .replace(/\r\n/g, "\n")
+    .trim()
+    .replace(/^#\s+Lane\b[^\n]*\n*/i, "")
+    .replace(/\n*\*\*Full Changelog\*\*:[^\n]*$/i, "")
+    .trim();
+}
+
+function truncateBulletNotes(lines: string[], totalBullets: number): FormattedReleaseNotes {
+  const kept: string[] = [];
+  let keptBullets = 0;
+  let charCount = 0;
+  let skippingTail = false;
+
+  for (const line of lines) {
+    const isBullet = /^\s*[-*+]\s+/.test(line);
+    if (isBullet) {
+      const nextChars = charCount + line.length + 1;
+      if (keptBullets >= MAX_PREVIEW_BULLETS || (keptBullets > 0 && nextChars > MAX_PREVIEW_CHARS)) {
+        skippingTail = true;
+        continue;
+      }
+      skippingTail = false;
+      keptBullets += 1;
+      kept.push(line);
+      charCount = nextChars;
+      continue;
+    }
+    if (skippingTail) continue;
+    if (keptBullets === 0 && charCount + line.length > MAX_PREVIEW_CHARS) continue;
+    kept.push(line);
+    charCount += line.length + 1;
+  }
+
+  const remaining = Math.max(0, totalBullets - keptBullets);
+  return {
+    markdown: kept.join("\n").trim(),
+    truncated: remaining > 0,
+    remainingCount: remaining,
+  };
+}
+
+function truncateProseNotes(normalized: string, lines: string[]): FormattedReleaseNotes {
+  if (normalized.length <= MAX_PREVIEW_CHARS && lines.length <= MAX_PREVIEW_LINES) {
+    return { markdown: normalized, truncated: false, remainingCount: 0 };
+  }
+  const sliced = lines.slice(0, MAX_PREVIEW_LINES).join("\n");
+  if (sliced.length <= MAX_PREVIEW_CHARS) {
+    return { markdown: `${sliced.trimEnd()}…`, truncated: true, remainingCount: 0 };
+  }
+  const head = sliced.slice(0, MAX_PREVIEW_CHARS);
+  const boundary = Math.max(head.lastIndexOf("\n"), head.lastIndexOf(" "));
+  const clean = (boundary > MAX_PREVIEW_CHARS * 0.6 ? head.slice(0, boundary) : head).trimEnd();
+  return { markdown: `${clean}…`, truncated: true, remainingCount: 0 };
+}
+
+export function formatReleaseNotesPreview(raw?: string | null): FormattedReleaseNotes | null {
+  if (!raw || !raw.trim()) return null;
+  const normalized = normalizeReleaseNotesMarkdown(raw) || raw.trim();
+  const lines = normalized.split("\n");
+  const totalBullets = lines.filter((line) => /^\s*[-*+]\s+/.test(line)).length;
+  if (totalBullets > 0) {
+    if (totalBullets <= MAX_PREVIEW_BULLETS && normalized.length <= MAX_PREVIEW_CHARS && lines.length <= MAX_PREVIEW_LINES) {
+      return { markdown: normalized, truncated: false, remainingCount: 0 };
+    }
+    return truncateBulletNotes(lines, totalBullets);
+  }
+  return truncateProseNotes(normalized, lines);
 }
 
 export interface FormattedUpdateError {
@@ -320,6 +407,36 @@ function shouldSkipQuietCheck(
   return Boolean(settings && !settings.autoCheckUpdates);
 }
 
+function isSkippedQuietVersion(quiet: boolean, settings: LaneSettings | null, version: string): boolean {
+  if (!quiet) return false;
+  const skipped = settings?.skippedUpdateVersion.trim() ?? "";
+  return Boolean(skipped && skipped === version.trim());
+}
+
+function applyCheckedUpdateResult(
+  update: AppUpdate | null,
+  channel: UpdateChannel,
+  quiet: boolean,
+  settings: LaneSettings | null,
+): { foundUpdate: AppUpdate | null; shouldAutoDownload: boolean } {
+  if (!update) {
+    updateStateSignal.set({ kind: "up-to-date", checkedAt: Date.now(), channel });
+    if (!quiet) {
+      showToast(`Lane is up to date (v${currentAppVersionInfo().version})`, "success");
+    }
+    return { foundUpdate: null, shouldAutoDownload: false };
+  }
+  if (isSkippedQuietVersion(quiet, settings, update.version)) {
+    updateStateSignal.set({ kind: "idle" });
+    return { foundUpdate: null, shouldAutoDownload: false };
+  }
+  updateStateSignal.set({ kind: "available", update, channel });
+  return {
+    foundUpdate: update,
+    shouldAutoDownload: quiet && Boolean(settings?.autoInstallUpdates) && update.canInstall,
+  };
+}
+
 export async function checkForAppUpdates(options?: {
   quiet?: boolean;
   channel?: UpdateChannel;
@@ -339,27 +456,16 @@ export async function checkForAppUpdates(options?: {
   const channel = options?.channel ?? normalizeUpdateChannel(settings?.updateChannel);
   inFlight = true;
   updateStateSignal.set({ kind: "checking" });
+  let outcome: { foundUpdate: AppUpdate | null; shouldAutoDownload: boolean } = {
+    foundUpdate: null,
+    shouldAutoDownload: false,
+  };
 
   try {
     const checkOpts: UpdateCheckOptions | undefined =
       channel === "nightly" ? { channel: "nightly" } : undefined;
     const update = await callCheckForUpdate(checkOpts);
-    if (!update) {
-      updateStateSignal.set({ kind: "up-to-date", checkedAt: Date.now(), channel });
-      if (!quiet) {
-        showToast(`Lane is up to date (v${currentAppVersionInfo().version})`, "success");
-      }
-      return null;
-    }
-
-    const skipped = settings?.skippedUpdateVersion.trim() ?? "";
-    if (quiet && skipped && skipped === update.version.trim()) {
-      updateStateSignal.set({ kind: "idle" });
-      return null;
-    }
-
-    updateStateSignal.set({ kind: "available", update, channel });
-    return update;
+    outcome = applyCheckedUpdateResult(update, channel, quiet, settings);
   } catch (err) {
     if (quiet) {
       updateStateSignal.set(current.kind === "checking" ? { kind: "idle" } : current);
@@ -370,14 +476,25 @@ export async function checkForAppUpdates(options?: {
   } finally {
     inFlight = false;
   }
+
+  if (outcome.shouldAutoDownload) {
+    void downloadAppUpdate({ quiet: true, autoInstallOnQuit: true });
+  }
+  return outcome.foundUpdate;
 }
 
-export async function downloadAppUpdate(): Promise<void> {
+export async function downloadAppUpdate(options?: {
+  quiet?: boolean;
+  autoInstallOnQuit?: boolean;
+}): Promise<void> {
+  const quiet = options?.quiet === true;
+  const autoArmOnQuit = options?.autoInstallOnQuit === true;
   const state = updateStateSignal();
   if (state.kind !== "available" || inFlight) return;
 
   const { update, channel } = state;
   if (!update.canInstall) {
+    if (quiet) return;
     try {
       await callOpenUrl(update.url);
       showToast("Opened download page in browser", "info");
@@ -405,13 +522,26 @@ export async function downloadAppUpdate(): Promise<void> {
     }, controller.signal);
 
     if (!controller.signal.aborted) {
-      updateStateSignal.set({ kind: "ready", update, channel, installOnQuitArmed: false });
-      showToast(`Lane v${update.version} is ready to install`, "success");
+      let armed = false;
+      if (autoArmOnQuit) {
+        try {
+          await callInstallOnQuit();
+          armed = true;
+        } catch {
+          armed = false;
+        }
+      }
+      updateStateSignal.set({ kind: "ready", update, channel, installOnQuitArmed: armed });
+      if (!quiet) {
+        showToast(`Lane v${update.version} is ready to install`, "success");
+      }
     }
   } catch (err) {
     if (controller.signal.aborted || isAbortError(err)) {
       updateStateSignal.set({ kind: "available", update, channel });
-      showToast("Update download cancelled", "info");
+      if (!quiet) showToast("Update download cancelled", "info");
+    } else if (quiet) {
+      updateStateSignal.set({ kind: "available", update, channel });
     } else {
       setUpdateErrorState(err, channel, "Update download failed");
     }
@@ -454,6 +584,14 @@ export async function armInstallOnQuit(): Promise<void> {
     showToast(`Could not schedule install on quit: ${describeUpdateError(err)}`, "error");
   } finally {
     inFlight = false;
+  }
+}
+
+export async function openUpdateReleaseNotes(version: string, channel: UpdateChannel): Promise<void> {
+  try {
+    await callOpenUrl(releaseNotesPageUrl(version, channel));
+  } catch (err) {
+    showToast(`Could not open release notes: ${describeUpdateError(err)}`, "error");
   }
 }
 
@@ -500,7 +638,25 @@ export async function setAutoCheckUpdates(enabled: boolean): Promise<void> {
   const settings = readSettingsSafely();
   if (!settings) return;
   try {
-    await persistSettings({ ...settings, autoCheckUpdates: enabled });
+    await persistSettings({
+      ...settings,
+      autoCheckUpdates: enabled,
+      autoInstallUpdates: enabled ? settings.autoInstallUpdates : false,
+    });
+  } catch (err) {
+    showToast(`Could not save update preference: ${describeUpdateError(err)}`, "error");
+  }
+}
+
+export async function setAutoInstallUpdates(enabled: boolean): Promise<void> {
+  const settings = readSettingsSafely();
+  if (!settings) return;
+  try {
+    await persistSettings({
+      ...settings,
+      autoCheckUpdates: enabled ? true : settings.autoCheckUpdates,
+      autoInstallUpdates: enabled,
+    });
   } catch (err) {
     showToast(`Could not save update preference: ${describeUpdateError(err)}`, "error");
   }

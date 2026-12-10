@@ -81,7 +81,7 @@ export function pullRepoTokens(slug: string, repoPath?: string | null): Outcome<
     bumpPreviewRevision();
     syncHistoryFlags(slug);
     showToast(
-      data.tokenCount > 0 ? `Pulled ${plural(data.tokenCount, "token", "tokens")} from repo` : "Tokens synced from repo",
+      data.tokenCount > 0 ? `Pulled ${plural(data.tokenCount, "token", "tokens")} from repo` : "Synced tokens from repo",
       data.warnings.length > 0 ? "info" : "success",
     );
     return data;

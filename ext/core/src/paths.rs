@@ -180,6 +180,8 @@ pub struct LaneSettings {
     pub figma_token: String,
     #[serde(default = "default_true")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub auto_install_updates: bool,
     #[serde(default = "default_update_channel")]
     pub update_channel: String,
     #[serde(default)]
@@ -219,6 +221,7 @@ impl Default for LaneSettings {
             gemini_model: String::new(),
             figma_token: String::new(),
             auto_check_updates: true,
+            auto_install_updates: false,
             update_channel: default_update_channel(),
             skipped_update_version: String::new(),
         }
