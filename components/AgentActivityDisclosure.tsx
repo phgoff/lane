@@ -87,10 +87,17 @@ function buildInspectText(step: TimelineStepItem, displayLabel: string): string 
 }
 
 function toDisplayRow(step: TimelineStepItem): DisplayTimelineRow {
-  const label = formatStepLabel(step.label);
+  const formatted = formatStepLabel(step.label);
+  const isThink = step.kind === "think";
+  const label = isThink && step.status === "done" && /^Thinking(?:…|\.\.\.)?$/i.test(formatted) ? "Thought" : formatted;
   return {
-    id: step.id, label, kind: step.kind, meta: cleanStepMeta(label, step.meta),
-    status: step.status, inspectText: buildInspectText(step, label), isProse: step.kind === "think",
+    id: step.id,
+    label,
+    kind: step.kind,
+    meta: isThink ? null : cleanStepMeta(label, step.meta),
+    status: step.status,
+    inspectText: buildInspectText(step, label),
+    isProse: isThink,
   };
 }
 
@@ -180,32 +187,41 @@ export function LiveTurnStatusStrip(props: { steps: AgentActivityStep[]; duratio
 }
 
 function stepStatusTextClass(status: DisplayTimelineRow["status"]): string {
-  if (status === "running") return "text-muted-foreground";
-  return status === "error" ? "text-destructive" : "text-foreground";
+  if (status === "running") return "text-foreground/90";
+  return status === "error" ? "text-destructive" : "text-muted-foreground";
 }
 
-function TimelineStepRow(props: { row: DisplayTimelineRow; index: number; total: number }) {
+function TimelineStepRow(props: { row: DisplayTimelineRow }) {
   const expanded = signal(false);
-  const showRail = () => props.total > 1;
-  const isFirst = () => props.index === 0;
-  const isLast = () => props.index === props.total - 1;
   const canExpand = () => Boolean(props.row.inspectText);
   const isExpanded = () => canExpand() && expanded();
   const hasMeta = () => Boolean(props.row.meta) && !isExpanded();
+  const iconTone = () => (props.row.status === "error" ? "destructive" : "icon-muted");
 
   const rowContent = (
-    <View class="flex-1 min-w-0 overflow-hidden flex-row items-center gap-1.5">
-      <View class="flex-1 min-w-0 overflow-hidden flex-row items-baseline gap-1.5 pr-1">
+    <View class="flex-1 min-w-0 flex-row items-center gap-2">
+      <View class="w-4 h-4 shrink-0 items-center justify-center">
+        <UiIcon name={classifyActivity(props.row.label, props.row.kind).icon} size={13} tone={iconTone()} />
+      </View>
+      <View class="flex-1 min-w-0 overflow-hidden flex-row items-baseline gap-1.5">
         <Text class={`${stepStatusTextClass(props.row.status)} ${hasMeta() ? "shrink-0 max-w-[70%]" : "flex-1 shrink min-w-0"} ${captionCls} line-clamp-1`}>
           {props.row.label}
         </Text>
         <If when={hasMeta()}>
-          <Text class={`flex-1 shrink min-w-0 text-muted-foreground ${captionCls} line-clamp-1`}>{props.row.meta ?? ""}</Text>
+          <Text class={`flex-1 shrink min-w-0 text-muted-foreground/75 ${captionCls} line-clamp-1`}>{props.row.meta ?? ""}</Text>
         </If>
       </View>
-      <If when={canExpand()}>
-        <View class="w-4 shrink-0 items-center justify-center">
-          <UiIcon name={isExpanded() ? "ChevronDown" : "ChevronRight"} size={10} tone="icon-muted" />
+      <If when={props.row.status === "running" || props.row.status === "error" || canExpand()}>
+        <View class="shrink-0 flex-row items-center gap-1.5">
+          <If when={props.row.status === "running"}>
+            <ThinkingOrb active state={orbStateForActivity(props.row.label, props.row.kind)} size={12.5} />
+          </If>
+          <If when={props.row.status === "error"}>
+            <UiIcon name="AlertTriangle" size={12} tone="destructive" strokeWidth={1.85} />
+          </If>
+          <If when={canExpand()}>
+            <UiIcon name={isExpanded() ? "ChevronDown" : "ChevronRight"} size={10.5} tone="icon-muted" />
+          </If>
         </View>
       </If>
     </View>
@@ -213,31 +229,30 @@ function TimelineStepRow(props: { row: DisplayTimelineRow; index: number; total:
 
   return (
     <View class="flex-col">
-      <View class="min-h-6.5 flex-row items-center">
-        <View class="w-6 self-stretch items-center shrink-0">
-          <View class="flex-1 items-center"><If when={showRail() && !isFirst()}><View class="flex-1 bg-hairline w-px mb-0.5" /></If></View>
-          <View class="items-center justify-center w-4 h-4"><UiIcon name={classifyActivity(props.row.label, props.row.kind).icon} size={12.5} tone="icon-muted" /></View>
-          <View class="flex-1 items-center"><If when={showRail() && (!isLast() || isExpanded())}><View class="flex-1 bg-hairline w-px mt-0.5" /></If></View>
-        </View>
-        <If when={canExpand()} else={rowContent}>
-          <Button accessibilityLabel={`Inspect ${props.row.label}`} selected={isExpanded()} onPress={() => expanded.update((v) => !v)} class="flex-1 min-w-0 min-h-6 flex-row items-center rounded-md px-1 -mx-1 hover:bg-muted/60">
-            {rowContent}
-          </Button>
-        </If>
-        <View class="w-5 shrink-0 items-center justify-center">
-          <If when={props.row.status === "running"} else={<UiIcon name={props.row.status === "error" ? "AlertTriangle" : "Check"} size={12} tone={props.row.status === "error" ? "destructive" : "live"} strokeWidth={1.85} />}>
-            <ThinkingOrb active state={orbStateForActivity(props.row.label, props.row.kind)} size={13} />
-          </If>
-        </View>
-      </View>
+      <If
+        when={canExpand()}
+        else={<View class="min-h-6 flex-row items-center">{rowContent}</View>}
+      >
+        <Button
+          accessibilityLabel={`Inspect ${props.row.label}`}
+          selected={isExpanded()}
+          onPress={() => expanded.update((v) => !v)}
+          class="w-full min-w-0 min-h-6 flex-row items-center bg-transparent hover:opacity-80"
+        >
+          {rowContent}
+        </Button>
+      </If>
       <If when={isExpanded() && Boolean(props.row.inspectText)}>
-        <View class="flex-row">
-          <View class="w-6 self-stretch items-center shrink-0"><If when={showRail() && !isLast()}><View class="flex-1 bg-hairline w-px" /></If></View>
-          <View class="flex-1 min-w-0 pr-2 pb-1.5 pt-0.5">
-            <View class={props.row.isProse ? "px-1 py-0.5" : "rounded-md border border-hairline/80 bg-card/85 px-2 py-1.5"}>
-              <Text class={props.row.isProse ? `text-muted-foreground ${captionCls}` : "text-muted-foreground font-mono text-[11px]/[15px]"}>{props.row.inspectText ?? ""}</Text>
-            </View>
-          </View>
+        <View class="pl-6 pt-0.5 pb-1.5 pr-1">
+          <Text
+            class={
+              props.row.isProse
+                ? "text-foreground/85 text-(--type-caption-size)/[18px]"
+                : "text-muted-foreground font-mono text-[11px]/[16px]"
+            }
+          >
+            {props.row.inspectText ?? ""}
+          </Text>
         </View>
       </If>
     </View>
@@ -263,7 +278,7 @@ export function ActivityTimelineCard(props: {
   return (
     <View class="gap-1.5" testID={props.testID}>
       <Button onPress={() => open.update((v) => !v)} accessibilityLabel={resolvedA11y()} selected={open()} class="self-start min-h-6 flex-row flex-wrap items-center gap-1.5 rounded-md hover:opacity-80 focus-visible:bg-field">
-        <If when={props.running} else={<UiIcon name={open() ? "ChevronDown" : "ChevronRight"} size={11} tone="icon-muted" />}>
+        <If when={props.running}>
           <ThinkingOrb active state="working" size={14} />
         </If>
         <Text class={`${props.running ? "text-foreground" : "text-muted-foreground"} ${captionCls} line-clamp-1 tabular-nums`}>{resolvedSummary()}</Text>
@@ -271,16 +286,17 @@ export function ActivityTimelineCard(props: {
           <Text class={`text-muted-foreground/60 ${captionCls}`}>·</Text>
           <Text class={`text-muted-foreground ${captionCls} line-clamp-1 tabular-nums`}>{telemetry()?.summary ?? ""}</Text>
         </If>
+        <UiIcon name={open() ? "ChevronDown" : "ChevronRight"} size={11} tone="icon-muted" />
       </Button>
       <If when={open() && (rows().length > 0 || usageStats().length > 0)}>
-        <View class="border border-hairline bg-field/85 overflow-hidden rounded-[10px] corner-squircle">
+        <View testID={`${props.testID}-body`} class="border-t border-hairline/55 pt-1.5 gap-0.5">
           <If when={rows().length > 0}>
-            <View class="px-2 py-1">
-              <Each of={rows()} key={(s) => s.id}>{(s, idx) => <TimelineStepRow row={s()} index={idx()} total={rows().length} />}</Each>
+            <View class="gap-0.5">
+              <Each of={rows()} key={(s) => s.id}>{(s) => <TimelineStepRow row={s()} />}</Each>
             </View>
           </If>
           <If when={usageStats().length > 0}>
-            <View class="border-t border-hairline/80 bg-card/40 px-2.5 py-1.5 flex-row flex-wrap items-center gap-x-3 gap-y-1">
+            <View class="border-t border-hairline/55 pt-1.5 mt-1 flex-row flex-wrap items-center gap-x-3 gap-y-1">
               <Each of={usageStats()} key={(stat) => stat.label}>
                 {(stat) => (
                   <View class="flex-row items-baseline gap-1">

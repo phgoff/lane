@@ -2,9 +2,9 @@ import {
   AnimatedValue, Canvas, cleanup as onCleanup, colorScheme, computed, effect,
   lifecycle, Path2D, reduceMotion, signal, Text, token, untracked, View,
 } from "nsh";
-import { harnessIconId, type AgentCanvasPhase, type AgentElementTarget } from "../store/agent";
+import { customHarnessBadge, harnessIconId, type AgentCanvasPhase, type AgentElementTarget } from "../store/agent";
 import type { LayerNode } from "../types";
-import { HarnessIcon } from "../ui";
+import { HarnessBadgeIcon } from "../ui";
 import { tintRgba } from "../ui/thinking-orbs-engine";
 
 export interface AgentCursorTrack {
@@ -654,7 +654,7 @@ function AgentPresenceCursor(props: {
           <If when={trackHarness()}>
             {(harness) => (
               <View testID={props.index() === 0 ? "agent-canvas-cursor-icon" : undefined} class="shrink-0">
-                <HarnessIcon harness={harnessIconId(harness())} size={11} />
+                <HarnessBadgeIcon harness={harnessIconId(harness())} badge={customHarnessBadge(harness())} size={11.5} />
               </View>
             )}
           </If>

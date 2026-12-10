@@ -10,6 +10,7 @@ import {
   agentHarnessLabel,
   archiveRaceForProject,
   closeRaceBoard,
+  customHarnessBadge,
   discardRaceForProject,
   discoverHarnessModels,
   effortsForHarness,
@@ -31,7 +32,7 @@ import {
 import { raceThumbnailUrl } from "../store/snapshots";
 import type { ReasoningEffort } from "../types";
 import {
-  HarnessIcon,
+  HarnessBadgeIcon,
   toolTooltip,
   UiButton,
   UiConfirmDelete,
@@ -329,7 +330,11 @@ function RaceCandidateRow(props: {
               when={display().blinded}
               else={
                 <View class="size-6 shrink-0 items-center justify-center rounded-md bg-field">
-                  <HarnessIcon harness={harnessIconId(props.candidate.harness)} size={12.5} />
+                  <HarnessBadgeIcon
+                    harness={harnessIconId(props.candidate.harness)}
+                    badge={customHarnessBadge(props.candidate.harness)}
+                    size={13}
+                  />
                 </View>
               }
             >
@@ -351,7 +356,11 @@ function RaceCandidateRow(props: {
         <View class="flex-1 min-w-0 gap-0.5">
           <View class="flex-row items-center gap-1.5 min-w-0">
             <If when={Boolean(previewThumb()) && !display().blinded}>
-              <HarnessIcon harness={harnessIconId(props.candidate.harness)} size={11} />
+              <HarnessBadgeIcon
+                harness={harnessIconId(props.candidate.harness)}
+                badge={customHarnessBadge(props.candidate.harness)}
+                size={12}
+              />
             </If>
             <Text
               class={`min-w-0 shrink text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
@@ -1023,7 +1032,11 @@ export function RaceBoard(props: {
                                   testID={"race-harness-option-" + item.value}
                                   class="flex-row items-center gap-2"
                                 >
-                                  <HarnessIcon harness={harnessIconId(item.value)} size={13} />
+                                  <HarnessBadgeIcon
+                                    harness={harnessIconId(item.value)}
+                                    badge={customHarnessBadge(item.value)}
+                                    size={13}
+                                  />
                                   <Text class="text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">
                                     {item.title}
                                   </Text>
@@ -1034,7 +1047,11 @@ export function RaceBoard(props: {
                                   testID={"race-slot-harness-" + idx()}
                                   class="h-7 w-[134px] flex-row items-center gap-1.5 rounded-md bg-field pl-2 pr-2 border border-hairline hover:bg-muted focus-visible:border-ring"
                                 >
-                                  <HarnessIcon harness={harnessIconId(slot().harness)} size={13} />
+                                  <HarnessBadgeIcon
+                                    harness={harnessIconId(slot().harness)}
+                                    badge={customHarnessBadge(slot().harness)}
+                                    size={13}
+                                  />
                                   <Text class="flex-1 min-w-0 text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">
                                     {agentHarnessLabel(slot().harness)}
                                   </Text>

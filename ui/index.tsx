@@ -567,7 +567,7 @@ export function UiCard(props: { children?: JSX.Element; class?: string; glass?: 
   );
 }
 
-export { HarnessIcon, type IconName, type IconTone, UiIcon } from "./Icons";
+export { HarnessBadgeIcon, HarnessIcon, type IconName, type IconTone, UiIcon } from "./Icons";
 export {
   basenamePath,
   dirnamePath,

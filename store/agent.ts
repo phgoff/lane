@@ -2877,7 +2877,7 @@ function finalizeTurn(turn: RunningTurn, status: TerminalTurnStatus): void {
       appendChatMessage(slug, "user", message.text, { guidance: "unconfirmed" }, turn.chatId);
     }
     turn.steering.clear();
-    if (status === "cancelled") appendChatMessage(slug, "system", "Turn cancelled.", undefined, turn.chatId);
+    if (status === "cancelled") appendChatMessage(slug, "system", "Turn cancelled", undefined, turn.chatId);
     pendingPermissionsByProject.update((map) => ({ ...map, [slug]: [] }));
     questionsByProject.update((map) => ({ ...map, [slug]: undefined }));
     activeTurnElapsedByProject.update((prev) => {
