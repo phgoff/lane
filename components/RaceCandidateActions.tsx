@@ -36,7 +36,7 @@ export function RaceCandidateActions(props: {
     : "size-6 rounded-md hover:bg-field";
   const buttonChrome = props.onCanvas
     ? "h-5.5 flex-row items-center gap-1 rounded-md px-1.5 active:scale-[0.97] hover:bg-selection-row disabled:opacity-40"
-    : "h-6 flex-row items-center gap-1 rounded-md bg-field px-2 active:scale-[0.97] hover:bg-selection-row disabled:opacity-45";
+    : "h-6 flex-row items-center rounded-md px-2 active:scale-[0.97] hover:bg-field disabled:opacity-35";
 
   return (
     <View class="shrink-0 flex-row items-center gap-0.5">
@@ -74,7 +74,9 @@ export function RaceCandidateActions(props: {
               }}
               class={buttonChrome}
             >
-              <UiIcon name="Check" size={11} tone="icon" />
+              <If when={Boolean(props.onCanvas)}>
+                <UiIcon name="Check" size={11} tone="icon" />
+              </If>
               <Text class={`text-foreground ${CAP} font-[${token("weight-emphasis")}]`}>
                 {action()}
               </Text>

@@ -379,7 +379,25 @@ static void syncComposerTypingColor(NSTextView *textView, NSColor *base) {
     textView.typingAttributes = next;
 }
 
-static void applyComposerSkillHighlight(NSTextView *textView, NSColor *accent, NSColor *base, BOOL insideProcessEditing) {
+static BOOL rangeHasExactColor(NSTextStorage *storage, NSRange target, NSColor *expected) {
+    if (!storage || !expected || target.length == 0 || NSMaxRange(target) > storage.length) return YES;
+    NSUInteger cursor = target.location;
+    NSUInteger end = NSMaxRange(target);
+    while (cursor < end) {
+        NSRange effective = NSMakeRange(0, 0);
+        id value = [storage attribute:NSForegroundColorAttributeName
+                              atIndex:cursor
+                longestEffectiveRange:&effective
+                              inRange:NSMakeRange(cursor, end - cursor)];
+        NSColor *color = [value isKindOfClass:NSColor.class] ? (NSColor *)value : nil;
+        if (!color || ![color isEqual:expected]) return NO;
+        if (effective.length == 0) return NO;
+        cursor = NSMaxRange(effective);
+    }
+    return YES;
+}
+
+static void applyComposerSkillHighlight(NSTextView *textView, NSColor *accent, NSColor *base) {
     if (!textView || !accent || gApplyingComposerColors) return;
     NSTextStorage *storage = textView.textStorage;
     if (!storage) return;
@@ -390,19 +408,51 @@ static void applyComposerSkillHighlight(NSTextView *textView, NSColor *accent, N
         ? [composerSkillTokenRegex() matchesInString:text options:0 range:NSMakeRange(0, len)]
         : @[];
 
-    gApplyingComposerColors = YES;
+    // Check whether any foreground color actually needs to change before touching NSTextStorage.
+    BOOL needsUpdate = NO;
     if (len > 0) {
-        if (!insideProcessEditing) {
-            [storage beginEditing];
+        NSUInteger pos = 0;
+        for (NSTextCheckingResult *m in matches) {
+            NSRange r = [m rangeAtIndex:1];
+            if (r.location == NSNotFound || r.length == 0 || NSMaxRange(r) > len) continue;
+            if (r.location > pos && !rangeHasExactColor(storage, NSMakeRange(pos, r.location - pos), resolvedBase)) {
+                needsUpdate = YES;
+                break;
+            }
+            if (!rangeHasExactColor(storage, r, accent)) {
+                needsUpdate = YES;
+                break;
+            }
+            pos = NSMaxRange(r);
         }
+        if (!needsUpdate && pos < len && !rangeHasExactColor(storage, NSMakeRange(pos, len - pos), resolvedBase)) {
+            needsUpdate = YES;
+        }
+    }
+
+    gApplyingComposerColors = YES;
+    if (needsUpdate && len > 0) {
+        NSArray<NSValue *> *savedSelection = [textView.selectedRanges copy];
+        NSUndoManager *undo = textView.undoManager;
+        if (undo) [undo disableUndoRegistration];
+        [storage beginEditing];
         [storage addAttribute:NSForegroundColorAttributeName value:resolvedBase range:NSMakeRange(0, len)];
         for (NSTextCheckingResult *m in matches) {
             NSRange r = [m rangeAtIndex:1];
             if (r.location == NSNotFound || r.length == 0 || NSMaxRange(r) > len) continue;
             [storage addAttribute:NSForegroundColorAttributeName value:accent range:r];
         }
-        if (!insideProcessEditing) {
-            [storage endEditing];
+        [storage endEditing];
+        if (undo) [undo enableUndoRegistration];
+        if (savedSelection.count > 0 && ![textView.selectedRanges isEqualToArray:savedSelection]) {
+            NSMutableArray<NSValue *> *clamped = [NSMutableArray arrayWithCapacity:savedSelection.count];
+            for (NSValue *val in savedSelection) {
+                NSRange r = val.rangeValue;
+                if (r.location > len) r.location = len;
+                if (NSMaxRange(r) > len) r.length = len - r.location;
+                [clamped addObject:[NSValue valueWithRange:r]];
+            }
+            [textView setSelectedRanges:clamped];
         }
     }
     syncComposerTypingColor(textView, resolvedBase);
@@ -413,7 +463,7 @@ static void applyComposerSkillHighlight(NSTextView *textView, NSColor *accent, N
 @end
 
 @implementation ComposerHighlightObserver
-- (void)handleTextStorageWillProcessEditing:(NSNotification *)note {
+- (void)handleTextStorageDidProcessEditing:(NSNotification *)note {
     if (gApplyingComposerColors) return;
     NSTextStorage *storage = [note.object isKindOfClass:NSTextStorage.class] ? (NSTextStorage *)note.object : nil;
     if (!storage || !gComposerStorageMap) return;
@@ -423,7 +473,7 @@ static void applyComposerSkillHighlight(NSTextView *textView, NSColor *accent, N
     NSColor *accent = objc_getAssociatedObject(tv, &kComposerAccentKey);
     NSColor *base = objc_getAssociatedObject(tv, &kComposerBaseKey);
     if (accent) {
-        applyComposerSkillHighlight(tv, accent, base, YES);
+        applyComposerSkillHighlight(tv, accent, base);
     }
 }
 
@@ -449,8 +499,8 @@ static void ensureComposerHighlightObserver(void) {
                       valueOptions:(NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality)];
         observer = [[ComposerHighlightObserver alloc] init];
         [NSNotificationCenter.defaultCenter addObserver:observer
-                                               selector:@selector(handleTextStorageWillProcessEditing:)
-                                                   name:NSTextStorageWillProcessEditingNotification
+                                               selector:@selector(handleTextStorageDidProcessEditing:)
+                                                   name:NSTextStorageDidProcessEditingNotification
                                                  object:nil];
         [NSNotificationCenter.defaultCenter addObserver:observer
                                                selector:@selector(handleTextDidChange:)
@@ -492,7 +542,7 @@ static BOOL attachAndStyleComposer(NSString *viewId, NSColor *accent, NSColor *b
     if (tv.textStorage && gComposerStorageMap) {
         [gComposerStorageMap setObject:tv forKey:tv.textStorage];
     }
-    applyComposerSkillHighlight(tv, accent, resolvedBase, NO);
+    applyComposerSkillHighlight(tv, accent, resolvedBase);
     return YES;
 }
 

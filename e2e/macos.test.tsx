@@ -1552,6 +1552,16 @@ test("Chat skill picker discovers project and personal skills via $ and / trigge
   await app.setColorScheme("light");
   await app.clear(composer);
 
+  // Mid-string typing in the styled composer must keep the caret in place (never jump to end).
+  await app.type(composer, "hello world");
+  for (let i = 0; i < 6; i++) await app.keyboard.press("ArrowLeft");
+  await app.keyboard.press("x");
+  await app.wait(40);
+  await app.keyboard.press("y");
+  await app.wait(40);
+  expect(app.value(composer)).toBe("helloxy world");
+  await app.clear(composer);
+
   // Trigger @ frame & reference mention picker
   await app.type(composer, "@");
   await app.waitFor("id:chat-mention-picker");

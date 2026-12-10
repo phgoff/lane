@@ -205,7 +205,7 @@ function RaceSessionHeader(props: {
                 accessibilityLabel="Enable blind arena"
                 tooltip="Enable blind arena"
                 onPress={() => setRaceBlindModeForProject(props.slug, props.session.raceId, true, false)}
-                class="size-6"
+                class="size-6 opacity-75 hover:opacity-100"
               />
             }
           >
@@ -220,14 +220,14 @@ function RaceSessionHeader(props: {
               </Text>
             </Button>
           </If>
-          <If when={!props.anyRunning}>
+          <If when={!props.anyRunning && props.session.status !== "active"}>
             <UiIconButton
               icon="Download"
               size={11.5}
               accessibilityLabel="Export race card"
               tooltip="Export race card PNG"
               onPress={() => exportRaceCardForProject(props.slug, props.session.raceId, colorScheme())}
-              class="size-6"
+              class="size-6 opacity-75 hover:opacity-100"
             />
           </If>
           <UiIconButton
@@ -236,7 +236,7 @@ function RaceSessionHeader(props: {
             accessibilityLabel="Archive race"
             tooltip="Archive race"
             onPress={() => archiveRaceForProject(props.slug, props.session.raceId)}
-            class="size-6"
+            class="size-6 opacity-75 hover:opacity-100"
           />
           <UiIconButton
             icon={props.detailsOpen ? "ChevronDown" : "ChevronRight"}
@@ -245,7 +245,7 @@ function RaceSessionHeader(props: {
             tooltip={props.detailsOpen ? "Hide details" : "Show details"}
             active={props.detailsOpen}
             onPress={props.onToggleDetails}
-            class="size-6"
+            class="size-6 opacity-75 hover:opacity-100"
           />
         </View>
       </View>
@@ -371,12 +371,24 @@ function RaceCandidateRow(props: {
           </View>
 
           <If
-            when={running() && Boolean(liveActivity())}
+            when={running()}
             else={
               <View class="flex-row items-center gap-1.5 min-w-0">
                 <If when={Boolean(display().secondary)}>
                   <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
                     {display().secondary ?? ""}
+                  </Text>
+                </If>
+                <If when={failed() || (!completed() && !isActive())}>
+                  <Text
+                    class="shrink-0 text-(--type-caption-size)/(--type-caption-leading)"
+                    accessibilityLiveRegion="polite"
+                    classList={{
+                      "text-destructive": failed(),
+                      "text-muted-foreground/75": !failed(),
+                    }}
+                  >
+                    {formatRaceCandidateStatus(false, failed(), false)}
                   </Text>
                 </If>
                 <If when={completed() || isActive()}>
@@ -422,37 +434,24 @@ function RaceCandidateRow(props: {
               </View>
             }
           >
-            <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums">
-              {(props.candidate.toolCalls ?? 0) > 0
-                ? `${liveActivity()} · ${props.candidate.toolCalls} ${props.candidate.toolCalls === 1 ? "step" : "steps"}`
-                : (liveActivity() ?? "")}
-            </Text>
+            <View class="flex-row items-center gap-1.5 min-w-0">
+              <FrameWorkingIndicator active width={12} />
+              <Text
+                class="shrink-0 text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)"
+                accessibilityLiveRegion="polite"
+              >
+                Working
+              </Text>
+              <If when={Boolean(liveActivity())}>
+                <Text class="min-w-0 shrink text-muted-foreground/80 text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums">
+                  {(props.candidate.toolCalls ?? 0) > 0
+                    ? `${liveActivity()} · ${props.candidate.toolCalls} ${props.candidate.toolCalls === 1 ? "step" : "steps"}`
+                    : (liveActivity() ?? "")}
+                </Text>
+              </If>
+            </View>
           </If>
         </View>
-
-        <If when={!isActive() && (running() || failed() || !completed())}>
-          <View
-            class="shrink-0 flex-row items-center gap-1 rounded-md px-1.5 py-0.5"
-            classList={{
-              "bg-destructive/10": failed(),
-              "bg-field": !failed(),
-            }}
-          >
-            <If when={running()}>
-              <FrameWorkingIndicator active width={14} />
-            </If>
-            <Text
-              class="text-(--type-caption-size)/(--type-caption-leading)"
-              accessibilityLiveRegion="polite"
-              classList={{
-                "text-destructive": failed(),
-                "text-muted-foreground": !failed(),
-              }}
-            >
-              {formatRaceCandidateStatus(false, failed(), running())}
-            </Text>
-          </View>
-        </If>
 
         <RaceCandidateActions
           slug={props.slug}
@@ -462,7 +461,8 @@ function RaceCandidateRow(props: {
         />
 
         <If when={isActive()}>
-          <View class="h-6 shrink-0 flex-row items-center justify-center rounded-md bg-live/10 px-2">
+          <View class="h-6 shrink-0 flex-row items-center gap-1.5 px-1.5">
+            <View class="size-1.5 rounded-full bg-live" />
             <Text
               class={`text-live text-(--type-caption-size)/(--type-caption-leading) font-[${token("weight-emphasis")}]`}
               accessibilityLiveRegion="polite"
