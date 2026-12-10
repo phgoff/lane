@@ -202,6 +202,7 @@ jobs:
         with:
           cache: ci-nsh-linux
           install-nsh: 'true'
+          cache-ts7: 'true'
           save-cache: 'false'
 
       - name: Run full verification gate
@@ -212,7 +213,7 @@ jobs:
   package:
     name: Package (${{ matrix.label }})
     needs: [meta, verify]
-    if: always() && needs.meta.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+    if: ${{ !cancelled() && needs.meta.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     timeout-minutes: 45
     env:
       CARGO_PROFILE_RUNNER_LTO: thin
@@ -514,6 +515,7 @@ jobs:
   publish:
     name: Sign update manifest & publish release
     needs: [meta, package]
+    if: ${{ !cancelled() && needs.meta.result == 'success' && needs.package.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -533,23 +535,9 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/cache/restore@v6
-        id: nsh-publish-cache
+      - uses: native-shell/setup-nsh@v1
         with:
-          path: |
-            ~/.nsh
-            ~/.local/bin/nsh
-            ~/.cache/nsh
-          key: nsh-cli-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ext/core/Cargo.toml', 'nsh.json') }}
-
-      - name: Install latest stable nsh CLI (0.9.0+)
-        if: steps.nsh-publish-cache.outputs.cache-hit != 'true'
-        run: curl -fsSL https://nsh.dev/install.sh | sh
-
-      - name: Add nsh to PATH
-        run: |
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+          version: v0.9.0
 
       - uses: actions/download-artifact@v8
         with:

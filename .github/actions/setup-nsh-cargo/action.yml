@@ -12,7 +12,15 @@ inputs:
       different crate graphs or profiles do not overwrite each other.
     required: true
   install-nsh:
-    description: 'Install and cache the nsh CLI and NSH_CACHE (true/false).'
+    description: 'Install and cache the nsh CLI via native-shell/setup-nsh@v1 (true/false).'
+    required: false
+    default: 'false'
+  nsh-version:
+    description: 'Exact NSH version tag to install (pinned to ext/core/Cargo.toml).'
+    required: false
+    default: 'v0.9.0'
+  cache-ts7:
+    description: 'Cache NSH_CACHE (TypeScript 7 native compiler) for jobs running nsh check.'
     required: false
     default: 'false'
   use-mold:
@@ -129,44 +137,23 @@ runs:
         restore-keys: |
           ${{ steps.cargo-meta.outputs.prefix }}
 
+    - name: Setup NSH CLI
+      if: inputs.install-nsh == 'true'
+      id: nsh
+      uses: native-shell/setup-nsh@v1
+      with:
+        version: ${{ inputs.nsh-version }}
+
     - name: Configure NSH cache directory (Unix)
-      if: inputs.install-nsh == 'true' && runner.os != 'Windows'
+      if: inputs.install-nsh == 'true' && inputs.cache-ts7 == 'true' && runner.os != 'Windows'
       shell: bash
       run: |
         set -euo pipefail
         mkdir -p "$HOME/.cache/nsh"
         echo "NSH_CACHE=$HOME/.cache/nsh" >> "$GITHUB_ENV"
 
-    - name: Cache nsh CLI & TypeScript 7 (Unix)
-      if: inputs.install-nsh == 'true' && runner.os != 'Windows'
-      id: nsh-unix-cache
-      uses: actions/cache@v6
-      with:
-        path: |
-          ~/.nsh
-          ~/.local/bin/nsh
-          ~/.cache/nsh
-        key: nsh-cli-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ext/core/Cargo.toml', 'nsh.json') }}
-
-    - name: Install latest stable nsh CLI (Unix)
-      if: inputs.install-nsh == 'true' && runner.os != 'Windows' && steps.nsh-unix-cache.outputs.cache-hit != 'true'
-      shell: bash
-      run: |
-        set -euo pipefail
-        curl -fsSL https://nsh.dev/install.sh | sh
-
-    - name: Add nsh to PATH & verify (Unix)
-      if: inputs.install-nsh == 'true' && runner.os != 'Windows'
-      shell: bash
-      run: |
-        set -euo pipefail
-        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-        echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
-        export PATH="$HOME/.local/bin:$HOME/.nsh/bin:$PATH"
-        nsh --version
-
     - name: Configure NSH cache directory (Windows)
-      if: inputs.install-nsh == 'true' && runner.os == 'Windows'
+      if: inputs.install-nsh == 'true' && inputs.cache-ts7 == 'true' && runner.os == 'Windows'
       shell: pwsh
       run: |
         $ErrorActionPreference = 'Stop'
@@ -174,39 +161,9 @@ runs:
         New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
         "NSH_CACHE=$cacheDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-    - name: Cache nsh CLI & TypeScript 7 (Windows)
-      if: inputs.install-nsh == 'true' && runner.os == 'Windows'
-      id: nsh-win-cache
+    - name: Cache TypeScript 7 (NSH_CACHE)
+      if: inputs.install-nsh == 'true' && inputs.cache-ts7 == 'true'
       uses: actions/cache@v6
       with:
-        path: |
-          ~/AppData/Local/nsh
-          ~/AppData/Local/nsh-cache
-        key: nsh-cli-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ext/core/Cargo.toml', 'nsh.json') }}
-
-    - name: Install latest stable nsh CLI (Windows)
-      if: inputs.install-nsh == 'true' && runner.os == 'Windows' && steps.nsh-win-cache.outputs.cache-hit != 'true'
-      shell: pwsh
-      run: |
-        $ErrorActionPreference = 'Stop'
-        $PSNativeCommandUseErrorActionPreference = $true
-        irm https://nsh.dev/install.ps1 | iex
-
-    - name: Add nsh to PATH & verify (Windows)
-      if: inputs.install-nsh == 'true' && runner.os == 'Windows'
-      shell: pwsh
-      run: |
-        $ErrorActionPreference = 'Stop'
-        $PSNativeCommandUseErrorActionPreference = $true
-        foreach ($dir in @(
-          "$env:LOCALAPPDATA\nsh\bin",
-          "$env:USERPROFILE\.local\bin",
-          "$env:USERPROFILE\.nsh\bin",
-          "$env:LOCALAPPDATA\Programs\nsh"
-        )) {
-          if (Test-Path $dir) {
-            $env:Path = "$dir;$env:Path"
-            $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          }
-        }
-        nsh --version
+        path: ${{ env.NSH_CACHE }}
+        key: nsh-ts7-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.nsh.outputs.cachekey }}
