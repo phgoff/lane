@@ -232,6 +232,7 @@ jobs:
         with:
           cache: ci-nsh-linux
           install-nsh: 'true'
+          cache-ts7: 'true'
 
       - name: Typecheck (TypeScript 7) & bundle
         run: |
@@ -328,6 +329,7 @@ jobs:
         with:
           cache: ${{ needs.changes.outputs.run_package == 'true' && 'pkg-windows' || 'ci-windows' }}
           install-nsh: ${{ needs.changes.outputs.run_package == 'true' && 'true' || 'false' }}
+          cache-ts7: ${{ needs.changes.outputs.run_package == 'true' && 'true' || 'false' }}
 
       - name: Run Windows Rust tests & clippy
         shell: pwsh
