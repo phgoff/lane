@@ -1,0 +1,212 @@
+name: Setup NSH & huacnlee/cargo
+description: >
+  Installs huacnlee/cargo for cross-workspace shared-deps caching, configures
+  mold on Linux, restores/saves ~/.cargo/targets/shared-deps, and optionally
+  installs and caches the nsh CLI + NSH_CACHE (TypeScript 7).
+
+inputs:
+  cache:
+    description: >
+      Unique cache bucket per job/target (e.g. ci-rust-linux, ci-nsh-linux,
+      ci-macos, ci-windows, pkg-linux, pkg-macos, pkg-windows) so jobs with
+      different crate graphs or profiles do not overwrite each other.
+    required: true
+  install-nsh:
+    description: 'Install and cache the nsh CLI and NSH_CACHE (true/false).'
+    required: false
+    default: 'false'
+  use-mold:
+    description: 'Use the mold linker on Linux runners (true/false).'
+    required: false
+    default: 'true'
+  save-cache:
+    description: >
+      Cache write mode: auto (save on main and workflow_dispatch, restore-only
+      on pull requests and tags), true (always save), or false (restore-only).
+    required: false
+    default: 'auto'
+
+runs:
+  using: composite
+  steps:
+    - name: Install huacnlee/cargo (Unix)
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        VERSION: 0.102.0-9
+      run: |
+        set -euo pipefail
+        curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh -s -- --version "$VERSION" --no-guard
+        dir="${CARGO_HOME:-$HOME/.cargo}/bin"
+        echo "$dir" >> "$GITHUB_PATH"
+
+    - name: Install huacnlee/cargo (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        VERSION: 0.102.0-9
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+        $install = [scriptblock]::Create((irm https://huacnlee.github.io/cargo/install.ps1))
+        & $install -Version $env:VERSION
+        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+        $dir = Join-Path $cargoHome 'bin'
+        $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+    - name: Configure mold linker (Linux)
+      if: runner.os == 'Linux' && inputs.use-mold == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v mold >/dev/null 2>&1; then
+          sudo apt-get update
+          sudo apt-get install -y mold
+        fi
+        echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+        mold --version
+
+    - name: Verify huacnlee/cargo & compute cache key
+      id: cargo-meta
+      shell: bash
+      run: |
+        set -euo pipefail
+        command -v cargo
+        version=$(cargo -V)
+        echo "$version"
+        case "$version" in
+          *huacnlee/cargo*) ;;
+          *)
+            echo "::error::cargo is not huacnlee/cargo ($version)"
+            exit 1
+            ;;
+        esac
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          rustc_hash=$(rustc -vV | sha256sum | awk '{print $1}')
+        else
+          rustc_hash=$(rustc -vV | shasum -a 256 | awk '{print $1}')
+        fi
+        linker_tag=""
+        if [ "${{ runner.os }}" = "Linux" ] && [ "${{ inputs.use-mold }}" = "true" ]; then
+          linker_tag="-mold"
+        fi
+        echo "prefix=cargo-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache }}${linker_tag}-${rustc_hash:0:12}-" >> "$GITHUB_OUTPUT"
+
+        save_mode="${{ inputs.save-cache }}"
+        if [ "$save_mode" = "true" ]; then
+          should_save="true"
+        elif [ "$save_mode" = "false" ]; then
+          should_save="false"
+        elif [ "${GITHUB_REF:-}" = "refs/heads/main" ] || [ "${GITHUB_EVENT_NAME:-}" = "workflow_dispatch" ]; then
+          should_save="true"
+        else
+          should_save="false"
+        fi
+        echo "should_save=${should_save}" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Cargo shared-deps
+      if: steps.cargo-meta.outputs.should_save == 'true'
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/git/db/
+          ~/.cargo/targets/shared-deps/
+        key: ${{ steps.cargo-meta.outputs.prefix }}${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
+        restore-keys: |
+          ${{ steps.cargo-meta.outputs.prefix }}
+
+    - name: Restore Cargo shared-deps (read-only)
+      if: steps.cargo-meta.outputs.should_save != 'true'
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/git/db/
+          ~/.cargo/targets/shared-deps/
+        key: ${{ steps.cargo-meta.outputs.prefix }}${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
+        restore-keys: |
+          ${{ steps.cargo-meta.outputs.prefix }}
+
+    - name: Configure NSH cache directory (Unix)
+      if: inputs.install-nsh == 'true' && runner.os != 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.cache/nsh"
+        echo "NSH_CACHE=$HOME/.cache/nsh" >> "$GITHUB_ENV"
+
+    - name: Cache nsh CLI & TypeScript 7 (Unix)
+      if: inputs.install-nsh == 'true' && runner.os != 'Windows'
+      id: nsh-unix-cache
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.nsh
+          ~/.local/bin/nsh
+          ~/.cache/nsh
+        key: nsh-cli-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ext/core/Cargo.toml', 'nsh.json') }}
+
+    - name: Install latest stable nsh CLI (Unix)
+      if: inputs.install-nsh == 'true' && runner.os != 'Windows' && steps.nsh-unix-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        curl -fsSL https://nsh.dev/install.sh | sh
+
+    - name: Add nsh to PATH & verify (Unix)
+      if: inputs.install-nsh == 'true' && runner.os != 'Windows'
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+        export PATH="$HOME/.local/bin:$HOME/.nsh/bin:$PATH"
+        nsh --version
+
+    - name: Configure NSH cache directory (Windows)
+      if: inputs.install-nsh == 'true' && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $cacheDir = Join-Path $env:LOCALAPPDATA 'nsh-cache'
+        New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+        "NSH_CACHE=$cacheDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+    - name: Cache nsh CLI & TypeScript 7 (Windows)
+      if: inputs.install-nsh == 'true' && runner.os == 'Windows'
+      id: nsh-win-cache
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/AppData/Local/nsh
+          ~/AppData/Local/nsh-cache
+        key: nsh-cli-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ext/core/Cargo.toml', 'nsh.json') }}
+
+    - name: Install latest stable nsh CLI (Windows)
+      if: inputs.install-nsh == 'true' && runner.os == 'Windows' && steps.nsh-win-cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+        irm https://nsh.dev/install.ps1 | iex
+
+    - name: Add nsh to PATH & verify (Windows)
+      if: inputs.install-nsh == 'true' && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $true
+        foreach ($dir in @(
+          "$env:LOCALAPPDATA\nsh\bin",
+          "$env:USERPROFILE\.local\bin",
+          "$env:USERPROFILE\.nsh\bin",
+          "$env:LOCALAPPDATA\Programs\nsh"
+        )) {
+          if (Test-Path $dir) {
+            $env:Path = "$dir;$env:Path"
+            $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+        }
+        nsh --version
