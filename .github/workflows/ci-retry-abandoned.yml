@@ -1,0 +1,67 @@
+name: Retry Abandoned CI Jobs
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: retry-abandoned-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  retry-if-abandoned:
+    name: Rerun zero-step abandoned CI jobs
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Inspect failed CI jobs and rerun runner-queue abandonments
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+
+          JOBS_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100")
+          SHOULD_RERUN=$(printf '%s' "$JOBS_JSON" | python3 -c '
+          import json, sys
+
+          jobs = json.load(sys.stdin).get("jobs") or []
+          non_gate = [j for j in jobs if j.get("name") != "CI Gate"]
+          if not non_gate:
+              print("false")
+              sys.exit(0)
+
+          abandoned = []
+          for j in non_gate:
+              conc = j.get("conclusion") or ""
+              if conc in ("success", "skipped", "neutral"):
+                  continue
+              runner_id = j.get("runner_id") or 0
+              runner_name = (j.get("runner_name") or "").strip()
+              steps = j.get("steps") or []
+              if not runner_id and not runner_name and len(steps) == 0 and conc in ("cancelled", "failure", "timed_out"):
+                  abandoned.append(j.get("name", ""))
+              else:
+                  print("false")
+                  sys.exit(0)
+
+          print("true" if abandoned else "false")
+          ')
+
+          if [ "$SHOULD_RERUN" != "true" ]; then
+            echo "CI run ${RUN_ID} (attempt ${RUN_ATTEMPT}) did not fail solely from runner-queue abandonment; skipping auto-rerun."
+            exit 0
+          fi
+
+          echo "CI run ${RUN_ID} (attempt ${RUN_ATTEMPT}) failed solely from zero-step runner abandonment; requesting rerun-failed-jobs."
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/rerun-failed-jobs"
