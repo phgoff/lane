@@ -3,6 +3,7 @@ name: CI
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, closed]
   push:
     branches: [main]
   merge_group:
@@ -25,17 +26,19 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ inputs.job || 'auto' }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ inputs.job || 'auto' }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   changes:
     name: Detect change scope
-    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'pull_request' || (github.event.action != 'closed' && !github.event.pull_request.draft) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     outputs:
       run_static: ${{ steps.scope.outputs.run_static }}
@@ -60,10 +63,10 @@ jobs:
             full:
               - 'scripts/**'
               - '.github/workflows/**'
+              - '.github/actions/**'
               - 'nsh.json'
               - 'tsconfig.json'
               - 'desktop/**'
-              - 'assets/**'
             rust_native:
               - 'ext/core/**/*.rs'
               - 'ext/core/**/*.m'
@@ -103,7 +106,7 @@ jobs:
             set_out run_linux_package "$([ "$job" = "linux-package" ] || [ "$job" = "all" ] && echo true || echo false)"
             set_out run_windows "$([ "$job" = "windows" ] || [ "$job" = "all" ] && echo true || echo false)"
             set_out run_package true
-          elif [ "$event" = "push" ] || [ "$event" = "merge_group" ] || [ "${{ steps.filter.outputs.full }}" = "true" ] || [ "$full_label" = "true" ]; then
+          elif [ "$full_label" = "true" ]; then
             set_out run_static true
             set_out run_rust true
             set_out run_models true
@@ -112,6 +115,15 @@ jobs:
             set_out run_linux_package true
             set_out run_windows true
             set_out run_package true
+          elif [ "$event" = "push" ] || [ "$event" = "merge_group" ] || [ "${{ steps.filter.outputs.full }}" = "true" ]; then
+            set_out run_static true
+            set_out run_rust true
+            set_out run_models true
+            set_out run_nsh true
+            set_out run_macos true
+            set_out run_linux_package false
+            set_out run_windows true
+            set_out run_package false
           else
             rust_native="${{ steps.filter.outputs.rust_native }}"
             rust_tests="${{ steps.filter.outputs.rust_tests }}"
@@ -131,7 +143,7 @@ jobs:
     name: Static, NSH & privacy audit
     needs: changes
     if: needs.changes.outputs.run_static == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - uses: actions/checkout@v7
@@ -144,26 +156,25 @@ jobs:
     name: Rust tests & clippy
     needs: changes
     if: needs.changes.outputs.run_rust == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
         with:
           filter: blob:none
 
-      - name: Install Linux system libraries (wayland-client for rfd/ashpd)
+      - name: Install Linux system libraries & mold
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev
+          sudo apt-get install -y libwayland-dev mold
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-nsh-cargo
         with:
-          workspaces: ext/core -> target
-          shared-key: rust-core
+          cache: ci-rust-linux
 
       - uses: taiki-e/install-action@nextest
 
@@ -177,7 +188,7 @@ jobs:
     name: TLA+ state-machine models
     needs: changes
     if: needs.changes.outputs.run_models == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -204,54 +215,23 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run_nsh == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
           filter: blob:none
 
-      - name: Install Linux system libraries (wayland-client for rfd/ashpd)
+      - name: Install Linux system libraries & mold
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev
+          sudo apt-get install -y libwayland-dev mold
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: actions/cache@v6
-        id: nsh-cache
+      - uses: ./.github/actions/setup-nsh-cargo
         with:
-          path: |
-            ~/.nsh
-            ~/.local/bin/nsh
-          key: nsh-cli-0.9-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.toml', 'nsh.json') }}
-
-      - name: Install latest stable nsh CLI (0.9.0+)
-        if: steps.nsh-cache.outputs.cache-hit != 'true'
-        run: |
-          curl -fsSL https://nsh.dev/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
-
-      - name: Add cached nsh to PATH
-        if: steps.nsh-cache.outputs.cache-hit == 'true'
-        run: |
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
-
-      - name: Verify nsh version
-        run: nsh --version
-
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            .nsh/rust/target
-            .nsh/rust-describe/target
-          key: nsh-rust-target-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
-          restore-keys: |
-            nsh-rust-target-${{ runner.os }}-
+          cache: ci-nsh-linux
+          install-nsh: 'true'
 
       - name: Typecheck (TypeScript 7) & bundle
         run: |
@@ -262,13 +242,13 @@ jobs:
         run: sh scripts/verify.sh --tests-only
 
   macos-native-build:
-    name: macOS native Rust & .app bundle
+    name: macOS native Rust
     needs: changes
     if: needs.changes.outputs.run_macos == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 35
+    runs-on: macos-15
+    timeout-minutes: 30
     env:
-      CARGO_PROFILE_RUNNER_LTO: "off"
+      CARGO_PROFILE_RUNNER_LTO: thin
       CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v7
@@ -279,47 +259,19 @@ jobs:
         with:
           components: clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-nsh-cargo
         with:
-          workspaces: ext/core -> target
-          shared-key: macos-rust-core
+          cache: ${{ needs.changes.outputs.run_package == 'true' && 'pkg-macos' || 'ci-macos' }}
+          install-nsh: ${{ needs.changes.outputs.run_package == 'true' && 'true' || 'false' }}
 
       - name: Test macOS Objective-C/AppKit Rust crate
         run: |
           cargo test --locked --manifest-path ext/core/Cargo.toml --quiet
           cargo clippy --locked --manifest-path ext/core/Cargo.toml --all-targets -- -D warnings
 
-      - uses: actions/cache@v6
-        if: needs.changes.outputs.run_package == 'true'
-        with:
-          path: .nsh/rust/target
-          key: nsh-macos-rust-target-${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
-          restore-keys: |
-            nsh-macos-rust-target-
-
-      - uses: actions/cache@v6
-        if: needs.changes.outputs.run_package == 'true'
-        id: nsh-macos-cache
-        with:
-          path: |
-            ~/.nsh
-            ~/.local/bin/nsh
-          key: nsh-cli-0.9-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.toml', 'nsh.json') }}
-
-      - name: Install latest stable nsh CLI (0.9.0+)
-        if: needs.changes.outputs.run_package == 'true' && steps.nsh-macos-cache.outputs.cache-hit != 'true'
-        run: curl -fsSL https://nsh.dev/install.sh | sh
-
-      - name: Add nsh to PATH
-        if: needs.changes.outputs.run_package == 'true'
-        run: |
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
-
       - name: Package macOS .app bundle
         if: needs.changes.outputs.run_package == 'true'
         run: |
-          nsh --version
           nsh package --target macos
           test -d ".nsh/out/Lane.app"
 
@@ -328,64 +280,40 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run_linux_package == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 35
     env:
-      CARGO_PROFILE_RUNNER_LTO: "off"
+      CARGO_PROFILE_RUNNER_LTO: thin
       CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v7
         with:
           filter: blob:none
 
-      - name: Install GTK4 & WebKitGTK build dependencies
+      - name: Install GTK4, WebKitGTK build dependencies & mold
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libwayland-dev clang
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev libwayland-dev clang mold
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: actions/cache@v6
-        id: nsh-linux-cache
+      - uses: ./.github/actions/setup-nsh-cargo
         with:
-          path: |
-            ~/.nsh
-            ~/.local/bin/nsh
-          key: nsh-cli-0.9-${{ runner.os }}-${{ hashFiles('ext/core/Cargo.toml', 'nsh.json') }}
-
-      - name: Install latest stable nsh CLI (0.9.0+)
-        if: steps.nsh-linux-cache.outputs.cache-hit != 'true'
-        run: curl -fsSL https://nsh.dev/install.sh | sh
-
-      - name: Add nsh to PATH
-        run: |
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
-
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            .nsh/rust/target
-          key: nsh-linux-pkg-target-${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
-          restore-keys: |
-            nsh-linux-pkg-target-
+          cache: pkg-linux
+          install-nsh: 'true'
 
       - name: Package Linux bundle
         run: |
-          nsh --version
           nsh package --target linux
           ls -la .nsh/out/*.tar.gz
 
   windows-native-build:
-    name: Windows native Rust, NSH & .zip package
+    name: Windows native Rust
     needs: changes
     if: needs.changes.outputs.run_windows == 'true'
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 35
     env:
-      CARGO_PROFILE_RUNNER_LTO: "off"
+      CARGO_PROFILE_RUNNER_LTO: thin
       CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v7
@@ -396,10 +324,10 @@ jobs:
         with:
           components: clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-nsh-cargo
         with:
-          workspaces: ext/core -> target
-          shared-key: windows-rust-core
+          cache: ${{ needs.changes.outputs.run_package == 'true' && 'pkg-windows' || 'ci-windows' }}
+          install-nsh: ${{ needs.changes.outputs.run_package == 'true' && 'true' || 'false' }}
 
       - name: Run Windows Rust tests & clippy
         shell: pwsh
@@ -408,39 +336,6 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo test --locked --manifest-path ext/core/Cargo.toml
           cargo clippy --locked --manifest-path ext/core/Cargo.toml --all-targets -- -D warnings
-
-      - uses: actions/cache@v6
-        if: needs.changes.outputs.run_package == 'true'
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            .nsh/rust/target
-            .nsh/rust-describe/target
-          key: nsh-windows-rust-target-${{ hashFiles('ext/core/Cargo.lock', 'nsh.json') }}
-          restore-keys: |
-            nsh-windows-rust-target-
-
-      - name: Install latest stable nsh CLI (0.9.0+)
-        if: needs.changes.outputs.run_package == 'true'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          irm https://nsh.dev/install.ps1 | iex
-          foreach ($dir in @(
-            "$env:USERPROFILE\.local\bin",
-            "$env:USERPROFILE\.nsh\bin",
-            "$env:LOCALAPPDATA\nsh\bin",
-            "$env:LOCALAPPDATA\Programs\nsh"
-          )) {
-            if (Test-Path $dir) {
-              $env:Path = "$dir;$env:Path"
-              $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-            }
-          }
-          nsh --version
 
       - name: Run Windows NSH check, build & .zip package
         if: needs.changes.outputs.run_package == 'true'
@@ -468,13 +363,17 @@ jobs:
       - macos-native-build
       - linux-native-package
       - windows-native-build
-    if: always()
-    runs-on: ubuntu-latest
+    if: ${{ always() && (github.event_name != 'pull_request' || (github.event.action != 'closed' && !github.event.pull_request.draft)) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
       - name: Verify required checks
         shell: bash
         run: |
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "FAIL: job 'changes' ended with status '${{ needs.changes.result }}'" >&2
+            exit 1
+          fi
           check_job() {
             name="$1"
             required="$2"
