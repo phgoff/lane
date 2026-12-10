@@ -172,7 +172,11 @@ test("Canvas References list and Compare Reference modal", async () => {
   await app.waitFor("References");
   await app.waitFor("Checkout visual benchmark");
 
+  await app.press("id:inspector-refs-toggle");
+  expect(app.shows("id:inspector-ref-row-ref-starter-1")).toBe(false);
+
   await app.press("role:button[+ Add reference]");
+  await app.waitFor("id:inspector-ref-row-ref-starter-1");
   await app.waitFor("Reference 2");
 
   await app.press("id:frame-more-ios-home");
