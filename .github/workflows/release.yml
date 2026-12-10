@@ -212,7 +212,7 @@ jobs:
   package:
     name: Package (${{ matrix.label }})
     needs: [meta, verify]
-    if: always() && needs.meta.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped')
+    if: ${{ !cancelled() && needs.meta.result == 'success' && (needs.verify.result == 'success' || needs.verify.result == 'skipped') }}
     timeout-minutes: 45
     env:
       CARGO_PROFILE_RUNNER_LTO: thin
@@ -514,6 +514,7 @@ jobs:
   publish:
     name: Sign update manifest & publish release
     needs: [meta, package]
+    if: ${{ !cancelled() && needs.meta.result == 'success' && needs.package.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
