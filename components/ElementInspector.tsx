@@ -728,7 +728,7 @@ export function ElementInspector(props: {
                 icon="X"
                 size={11}
                 accessibilityLabel="Clear background gradient"
-                tooltip="Clear gradient / image"
+                tooltip="Clear gradient or image"
                 disabled={props.disabled}
                 onPress={() => patch("backgroundImage", "none")}
                 class="size-5 shrink-0"
@@ -748,7 +748,7 @@ export function ElementInspector(props: {
                   icon="Minus"
                   size={12}
                   accessibilityLabel="Remove blur and filter"
-                  tooltip="Remove blur / filter"
+                  tooltip="Remove blur or filter"
                   disabled={props.disabled}
                   onPress={clearAllBlurFx}
                   class="size-6"

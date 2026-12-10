@@ -1656,11 +1656,15 @@ export function SettingsDialog() {
                           <SettingsChoiceRow
                             inline={inlineChoices()}
                             label="Follow-up messages"
-                            detail="Choose what happens when you send a message during a turn."
+                            detail={
+                              (draft().followUpMode ?? "steer") === "queue"
+                                ? "Wait for the current turn to finish before sending follow-ups."
+                                : "Guide the active agent mid-turn when you send a follow-up."
+                            }
                             value={draft().followUpMode ?? "steer"}
                             items={[
-                              { value: "steer", title: "Steer · Guide the active agent" },
-                              { value: "queue", title: "Queue · Wait for the current turn" },
+                              { value: "steer", title: "Steer" },
+                              { value: "queue", title: "Queue" },
                             ]}
                             onChange={(mode) => patchDraft({ followUpMode: mode === "queue" ? "queue" : "steer" })}
                           />
@@ -1689,7 +1693,7 @@ export function SettingsDialog() {
                             <View class="flex-row items-center justify-between gap-2">
                               <View class="flex-1 min-w-0 gap-0.5">
                                 <Text class={SETTINGS_ROW_TITLE()}>Figma personal access token</Text>
-                                <Text class={SETTINGS_ROW_DESC}>Used when importing frames by Figma URL. Leave empty to use paste SVG or JSON offline.</Text>
+                                <Text class={SETTINGS_ROW_DESC}>Fetch frames by Figma URL. Leave blank to paste SVG or JSON offline.</Text>
                               </View>
                               <If when={Boolean((draft().figmaToken ?? "").trim())}>
                                 <UiButton
@@ -1982,7 +1986,7 @@ export function SettingsDialog() {
                                   <SettingsField label="Server URL">
                                     <UiInput accessibilityLabel="Server URL" value={editor().url} placeholder="https://example.com/mcp" onChange={(url) => patchServer({ url })} />
                                   </SettingsField>
-                                  <SettingsField label="Headers (optional)">
+                                  <SettingsField label="Optional headers">
                                     <Input
                                       accessibilityLabel="HTTP headers"
                                       multiline
@@ -2048,7 +2052,7 @@ export function SettingsDialog() {
                           <SettingsChoiceRow
                             inline={inlineChoices()}
                             label="Image generation"
-                            detail="Generate or edit canvas images directly."
+                            detail="Generate or edit canvas images in Lane."
                             value={draft().aiAssetProvider || "none"}
                             items={AI_ASSET_PROVIDERS}
                             onChange={(aiAssetProvider) => {

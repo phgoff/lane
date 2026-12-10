@@ -250,7 +250,10 @@ function RaceSessionHeader(props: {
         </View>
       </View>
 
-      <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
+      <Text
+        class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)"
+        classList={{ "line-clamp-1": !props.detailsOpen }}
+      >
         {prompt()}
       </Text>
 
@@ -307,7 +310,7 @@ function RaceCandidateRow(props: {
     (props.detailsOpen && (Boolean(summary()) || diagnostics().length > 0)) ||
     (auditOpen() && diagnostics().length > 0);
   const showDiagnostics = () =>
-    diagnostics().length > 0 && (auditOpen() || (props.detailsOpen && !summary()));
+    diagnostics().length > 0 && (auditOpen() || props.detailsOpen);
 
   return (
     <View
@@ -409,7 +412,7 @@ function RaceCandidateRow(props: {
                         {audit().text}
                       </Text>
                       <UiIcon
-                        name={auditOpen() ? "ChevronDown" : "ChevronRight"}
+                        name={showDiagnostics() ? "ChevronDown" : "ChevronRight"}
                         size={9.5}
                         tone="icon-muted"
                       />
@@ -473,18 +476,18 @@ function RaceCandidateRow(props: {
       <If when={showInlineDetails()}>
         <View class="mt-1.5 gap-1.5 pl-[34px]">
           <If when={props.detailsOpen && Boolean(summary())}>
-            <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-2">
+            <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">
               {summary()}
             </Text>
           </If>
           <If when={showDiagnostics()}>
-            <View class="gap-1 border-l border-hairline pl-2">
+            <View class="gap-1.5 border-l border-hairline pl-2">
               <Each of={diagnostics()} key={(d, i) => `${d.code}:${d.target}:${i}`}>
                 {(diag) => (
                   <View class="gap-0.5">
                     <View class="flex-row items-center justify-between gap-2">
                       <Text
-                        class="font-mono text-[10.5px]/[14px] line-clamp-1"
+                        class="shrink-0 font-mono text-[10.5px]/[14px]"
                         classList={{
                           "text-destructive": diag().severity === "error",
                           "text-foreground/85": diag().severity !== "error",
@@ -492,7 +495,7 @@ function RaceCandidateRow(props: {
                       >
                         {diag().code}
                       </Text>
-                      <Text class="text-muted-foreground/80 font-mono text-[10px]/[14px] line-clamp-1">
+                      <Text class="min-w-0 flex-1 text-right text-muted-foreground/80 font-mono text-[10px]/[14px] line-clamp-1">
                         {diag().target}
                       </Text>
                     </View>
