@@ -1,13 +1,13 @@
 import {
   Canvas, cleanup, Clipboard, colorScheme, computed, effect, type InputRef, keymap, List, type ListRef,
-  reduceMotion, Scroll, signal, Text, token, untracked, View, type ViewProps,
+  reduceMotion, Scroll, signal, Text, token, untracked, View, type ViewProps, type ViewRef,
 } from "nsh";
 import {
   Button, Input, Switch, TextView, type MarkdownExtension, type MarkdownOptions, type TextViewClasses,
 } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import type { PermissionDecision } from "../bridge/acp";
-import { nativeCommandKeyHeld, nativePickOpenFiles, nativeStyleComposerTokens } from "../bridge/core";
+import { nativeCommandKeyHeld, nativePickOpenFiles, nativeStyleComposerNode, nativeStyleComposerTokens } from "../bridge/core";
 import {
   activeAcpHarness, activeAcpTurnStatus, activeAgentModel, activeChatSession, activeChatSessionId, activeFrameId,
   activePageId, activeReasoningEffort, activeSquadPlayers, agentHarnessLabel, attachFrameReference, buildContinuePrompt, cancelActiveTurn, canSteerActiveChat, canUndo,
@@ -26,7 +26,7 @@ import {
 } from "../store";
 import type { AgentActivityStep, ChatMessage, McpSearchCard, SkillSummary } from "../types";
 import {
-  formatShortcut, type IconTone, isDesktopOs, isMacOs, isPrimaryModifier, isWindowsOs,
+  formatShortcut, type IconTone, isDesktopOs, isLinuxOs, isMacOs, isPrimaryModifier, isWindowsOs,
   type ModifierFlagsLike, toolTooltip, UiButton, UiCard, UiDivider, UiIcon, UiIconButton, UiPopover,
   SQUIRCLE,
 } from "../ui";
@@ -975,6 +975,7 @@ export function ChatDrawer(props: {
   let unbindQueue: (() => void) | undefined;
   let chatList: ListRef | undefined;
   let composerInput: InputRef | undefined;
+  let composerWrapRef: ViewRef | undefined;
   let focusFrame: number | undefined;
 
   const clearQueueShortcut = () => { composerFocused.set(false); unbindQueue?.(); unbindQueue = undefined; };
@@ -1027,7 +1028,7 @@ export function ChatDrawer(props: {
       nextDraft = draft && !/\s$/.test(draft) ? `${draft} $${skill.name} ` : `${draft}$${skill.name} `;
     }
     dismissedAutocompleteDraft.set(null);
-    nativeStyleComposerTokens(composerInputId(), `${token("accent")}|${token("foreground")}`);
+    styleComposerTokens();
     chatDraft.set(nextDraft);
     focusComposerAt(nextDraft);
   };
@@ -1042,7 +1043,7 @@ export function ChatDrawer(props: {
       nextDraft = draft && !/\s$/.test(draft) ? `${draft} ${item.token} ` : `${draft}${item.token} `;
     }
     dismissedAutocompleteDraft.set(null);
-    nativeStyleComposerTokens(composerInputId(), `${token("accent")}|${token("foreground")}`);
+    styleComposerTokens();
     chatDraft.set(nextDraft);
     focusComposerAt(nextDraft);
   };
@@ -1064,6 +1065,14 @@ export function ChatDrawer(props: {
   };
 
   const composerInputId = () => `chat-composer-input-${props.slug}`;
+  const styleComposerTokens = () => {
+    const spec = `${token("accent")}|${token("foreground")}`;
+    if (isLinuxOs()) {
+      nativeStyleComposerNode(composerWrapRef, spec);
+    } else {
+      nativeStyleComposerTokens(composerInputId(), spec);
+    }
+  };
 
   let lastSlug = props.slug;
   effect(() => {
@@ -1075,11 +1084,11 @@ export function ChatDrawer(props: {
 
   effect(() => {
     if (props.active === false) return;
-    const viewId = composerInputId();
+    void composerInputId();
     void chatDraft();
     void composerHeight();
     void colorScheme();
-    nativeStyleComposerTokens(viewId, `${token("accent")}|${token("foreground")}`);
+    styleComposerTokens();
   });
 
   const autocompleteOpen = computed(() => activeAutocomplete() !== null);
@@ -1368,14 +1377,21 @@ export function ChatDrawer(props: {
                     onRemoveFile={(path) => attachedFiles.update((prev) => prev.filter((item) => item.path !== path))}
                   />
 
-                  <View testID={composerInputId()} class="w-full min-w-0">
+                  <View
+                    testID={composerInputId()}
+                    ref={(r) => {
+                      composerWrapRef = r;
+                      if (isLinuxOs() && r) styleComposerTokens();
+                    }}
+                    class="w-full min-w-0"
+                  >
                     <Input
                       ref={(node) => { composerInput = node; }} value={chatDraft()}
                       onChange={({ value }) => { if (dismissedAutocompleteDraft() !== null && value !== dismissedAutocompleteDraft()) dismissedAutocompleteDraft.set(null); chatDraft.set(value); }}
                       onSubmit={() => { if (!acceptAutocomplete()) submitChat(); }}
                       onFocus={() => {
                         composerFocused.set(true);
-                        nativeStyleComposerTokens(composerInputId(), `${token("accent")}|${token("foreground")}`);
+                        styleComposerTokens();
                         unbindQueue ??= keymap.bind("mod+enter", () => submitChat("queue"), { when: "always", overFocused: true });
                       }}
                       onBlur={clearQueueShortcut}

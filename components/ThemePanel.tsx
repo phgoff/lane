@@ -44,6 +44,7 @@ export function ThemePanel(props: {
   return (
     <View class="flex-1 min-h-0 gap-2 p-3">
       <UiSegmented
+        dense
         options={[
           { id: "light", label: "Light" },
           { id: "dark", label: "Dark" },
@@ -53,9 +54,9 @@ export function ThemePanel(props: {
       />
 
       <View class="flex-row items-center justify-between px-1">
-        <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">Contrast</Text>
+        <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">Contrast</Text>
         <Text
-          class="text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1 tabular-nums"
+          class="text-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums"
         >
           {`${primaryContrast().toFixed(1)}:1 · ${secondaryContrast().toFixed(1)}:1`}
         </Text>
@@ -114,13 +115,13 @@ export function ThemePanel(props: {
                                 style={{ backgroundColor: hex() }}
                               />
                               <Text
-                                class="flex-1 text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1"
+                                class="flex-1 text-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1"
                               >
                                 {role().label}
                               </Text>
                             </View>
                             <Text
-                              class="text-muted-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1 tabular-nums"
+                              class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums"
                             >
                               {hex()}
                             </Text>
@@ -130,7 +131,7 @@ export function ThemePanel(props: {
                         <View testID="theme-color-popover" class="gap-2">
                           <View class="flex-row items-center justify-between gap-2">
                             <Text
-                              class={`flex-1 text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
+                              class={`flex-1 text-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
                             >
                               {`${role().label} · ${role().cssVar}`}
                             </Text>
@@ -174,7 +175,7 @@ export function ThemePanel(props: {
                               />
                               <View class="flex-row items-center gap-2">
                                 <ColorSwatch class="size-6 rounded-md border border-input" />
-                                <ColorField class="flex-1 h-7 border border-hairline bg-field px-2 text-foreground text-(--type-control-size)/(--type-control-leading) rounded-md" />
+                                <ColorField class="flex-1 h-7 border border-hairline bg-field px-2 text-foreground text-(--type-caption-size)/(--type-caption-leading) rounded-md" />
                               </View>
                             </View>
                           </ColorPicker>

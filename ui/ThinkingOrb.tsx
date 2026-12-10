@@ -9,6 +9,7 @@ import {
   token,
 } from "nsh";
 import type { IconTone } from "./Icons";
+import { isLinuxOs } from "./platform";
 import {
   MODE_FRAMES,
   type OrbSize,
@@ -46,12 +47,20 @@ export function ThinkingOrb(props: {
 
     let raf = 0;
     let cancelled = false;
+    const minFrameMs = isLinuxOs() ? 50 : 0;
+    let lastPaintMs = 0;
     const tick = () => {
       if (cancelled) return;
-      seconds.set(performance.now() / 1000);
+      const now = performance.now();
+      if (minFrameMs === 0 || now - lastPaintMs >= minFrameMs) {
+        lastPaintMs = now;
+        seconds.set(now / 1000);
+      }
       raf = requestAnimationFrame(tick);
     };
-    seconds.set(performance.now() / 1000);
+    const startNow = performance.now();
+    lastPaintMs = startNow;
+    seconds.set(startNow / 1000);
     raf = requestAnimationFrame(tick);
     cleanup(() => {
       cancelled = true;

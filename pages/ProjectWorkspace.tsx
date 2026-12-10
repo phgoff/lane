@@ -387,7 +387,7 @@ function WorkspacePageMenu(props: {
                         <Button onPress={() => { props.popover.set({ kind: "page-menu", actionPageId: null }); props.inlineEdit.set({ kind: "rename-page", pageId: pg().id, draft: pg().title }); }} class="h-7 flex-row items-center gap-2 rounded-md px-2 hover:bg-field focus-visible:bg-field">
                           <UiIcon name="Pencil" size={12} /><Text class={`text-foreground ${CTRL}`}>Rename</Text>
                         </Button>
-                        <If when={props.pages().length > 1 && pg().id !== "system"}>
+                        <If when={props.pages().length > 1}>
                           <Button onPress={() => { props.popover.set({ kind: "page-menu", actionPageId: null }); deleteCanvasPage(props.slug, pg().id); }} class="h-7 flex-row items-center gap-2 rounded-md px-2 hover:bg-field focus-visible:bg-field">
                             <UiIcon name="Trash2" size={12} tone="destructive" /><Text class={`text-destructive ${CTRL}`}>Delete</Text>
                           </Button>

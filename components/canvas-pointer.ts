@@ -8,7 +8,7 @@ import {
 } from "../store";
 import type { CanvasReference, DesignFrame, PickedElement } from "../types";
 import { chromeOffsets } from "../ui/device-catalog";
-import { isPrimaryModifier, type ModifierFlagsLike } from "../ui/platform";
+import { isLinuxOs, isPrimaryModifier, type ModifierFlagsLike } from "../ui/platform";
 import { assertNever } from "./camera-input";
 import { computeFrameGuides, snapFrameCoordinates, type FrameMeasureGuide, type FrameRect, type WorkspaceCamera } from "./workspace-camera";
 
@@ -657,7 +657,8 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
       }
       if (deps.isDomInlineEditing()) return;
       if (state.kind === "element-drag" && state.frameId === frame.id) { stepElementDragMove(state, x, y, now); return; }
-      if (now - lastHoverMs < 32 || (Math.abs(x - lastHoverX) < 2 && Math.abs(y - lastHoverY) < 2)) return;
+      const hoverIntervalMs = isLinuxOs() ? 50 : 32;
+      if (now - lastHoverMs < hoverIntervalMs || (Math.abs(x - lastHoverX) < 2 && Math.abs(y - lastHoverY) < 2)) return;
       lastHoverMs = now; lastHoverX = x; lastHoverY = y; hasActiveHover = true;
       injectFrameJs(frame.id, altHeld
         ? `window.__laneAltMeasureAt?.(${x.toFixed(1)}, ${y.toFixed(1)});`

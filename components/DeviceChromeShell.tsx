@@ -2,7 +2,7 @@
 // so WebViews never unmount/remount or flash white.
 import { Canvas, colorScheme, type JSX, Path2D, Text, token, View } from "nsh";
 import type { DesignFrame } from "../types";
-import { CONTINUOUS_CURVE } from "../ui";
+import { CONTINUOUS_CURVE, isLinuxOs } from "../ui";
 import {
   CHROME_BAR_TEXT_DARK,
   CHROME_BAR_TEXT_LIGHT,
@@ -94,7 +94,7 @@ export function DeviceChromeShell(props: {
 
   const outerShadow = () => {
     if (props.boxShadow !== undefined) return props.boxShadow;
-    if (props.transparentSurface) return undefined;
+    if (props.transparentSurface || isLinuxOs()) return undefined;
     if (isHandheld()) {
       return "0 12px 28px rgba(0, 0, 0, 0.16)";
     }

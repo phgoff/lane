@@ -358,6 +358,8 @@ function SettingsToggle(props: {
   testID?: string;
   label: string;
   value: boolean;
+  disabled?: boolean;
+  tooltip?: ReturnType<typeof toolTooltip>;
   onChange: (checked: boolean) => void;
 }) {
   return (
@@ -365,8 +367,12 @@ function SettingsToggle(props: {
       testID={props.testID}
       accessibilityLabel={props.label}
       checked={props.value}
-      onChange={(event) => props.onChange(event.checked)}
-      trackClass="h-[18px] w-9 rounded-full bg-slider-track p-0.5 transition-colors checked:bg-accent"
+      disabled={props.disabled}
+      tooltip={props.tooltip}
+      onChange={(event) => {
+        if (!props.disabled) props.onChange(event.checked);
+      }}
+      trackClass="h-[18px] w-9 rounded-full bg-slider-track p-0.5 transition-colors checked:bg-accent disabled:opacity-40"
       thumbClass="h-3.5 w-5 rounded-full bg-switch-thumb shadow-xs transition-transform checked:translate-x-3"
     />
   );
@@ -436,7 +442,9 @@ function BuiltInAgentRow(props: {
       <SettingsToggle
         testID={`settings-agent-toggle-${props.harness.id}`}
         label={`Enable ${props.harness.label}`}
-        value={props.enabled}
+        value={missing() ? false : props.enabled}
+        disabled={missing()}
+        tooltip={missing() ? toolTooltip("Install adapter to enable") : undefined}
         onChange={props.onToggle}
       />
     </View>
@@ -811,7 +819,7 @@ function formatDownloadMeta(received: number, total: number | null): string {
 
 function formatCurrentVersionLine(): string {
   const v = currentAppVersionInfo();
-  return v.build !== null ? `v${v.version} (build ${v.build})` : `v${v.version}`;
+  return `v${v.version}`;
 }
 
 function devBuildBadge(): string | null {
@@ -1297,11 +1305,17 @@ export function SettingsDialog() {
     }
     patchDraft({ disabledHarnesses: next });
   };
-  const standard = () => agentHarnesses().filter((harness) => !harness.custom);
+  const standard = () => {
+    const builtIns = agentHarnesses().filter((harness) => !harness.custom);
+    return [
+      ...builtIns.filter((harness) => harness.available),
+      ...builtIns.filter((harness) => !harness.available),
+    ];
+  };
   const agents = () => {
     const selected = draft().defaultHarness;
     const builtIns = standard()
-      .filter((harness) => isBuiltInEnabled(harness.id) || harness.id === selected)
+      .filter((harness) => (harness.available && isBuiltInEnabled(harness.id)) || harness.id === selected)
       .map((harness) => ({ value: harness.id, title: harness.label }));
     const customs = draft().customHarnesses
       .filter((harness) => harness.enabled !== false || harness.id === selected)

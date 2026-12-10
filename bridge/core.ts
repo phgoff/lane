@@ -469,6 +469,16 @@ export function nativeStyleComposerTokens(viewId: string, accentHex: string): vo
   }
 }
 
+export function nativeStyleComposerNode(ref: ViewRef | undefined, accentHex: string): void {
+  if (!ref) return;
+  try {
+    if (typeof DesignCore.styleComposerNode === "function") {
+      DesignCore.styleComposerNode(ref, accentHex);
+    }
+  } catch {
+  }
+}
+
 function parseDragAuditView(entry: unknown): {
   className: string;
   identifier: string;

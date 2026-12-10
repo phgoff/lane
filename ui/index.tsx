@@ -370,7 +370,7 @@ export function UiSectionTitle(props: {
       class={`flex-row items-center justify-between gap-2 py-1 ${props.class ?? ""}`}
     >
       <Text
-        class={`text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
+        class={`text-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
       >
         {props.title}
       </Text>
@@ -391,6 +391,7 @@ export function UiSegmented<T extends string>(props: {
   onChange: (next: T) => void;
   disabled?: boolean;
   compact?: boolean;
+  dense?: boolean;
   testID?: string;
   class?: string;
 }) {
@@ -414,7 +415,7 @@ export function UiSegmented<T extends string>(props: {
               }}
             >
               <Text
-                class={`text-(--type-control-size)/(--type-control-leading) line-clamp-1 font-[${token(isSelected() ? "weight-emphasis" : "weight-regular")}]`}
+                class={`${props.dense ? "text-(--type-caption-size)/(--type-caption-leading)" : "text-(--type-control-size)/(--type-control-leading)"} line-clamp-1 font-[${token(isSelected() ? "weight-emphasis" : "weight-regular")}]`}
                 classList={{ "text-foreground": isSelected(), "text-muted-foreground": !isSelected() }}
               >
                 {opt().label}
@@ -493,7 +494,7 @@ export function UiPropRow(props: {
         onResponderTerminate={endScrub}
       >
         <Text
-          class="text-(--type-control-size)/(--type-control-leading) line-clamp-1"
+          class="text-(--type-caption-size)/(--type-caption-leading) line-clamp-1"
           classList={{
             "text-accent": scrubbing(),
             "text-muted-foreground": !scrubbing(),
@@ -537,18 +538,18 @@ export function UiPillField(props: {
         onSubmit={props.onSubmit}
         placeholder={props.placeholder}
         accessibilityLabel={props.accessibilityLabel ?? props.placeholder}
-        class="flex-1 min-w-0 bg-transparent text-foreground text-(--type-control-size)/(--type-control-leading) tabular-nums"
+        class="flex-1 min-w-0 bg-transparent text-foreground text-(--type-caption-size)/(--type-caption-leading) tabular-nums"
       />
       <If when={Boolean(props.trailingText)}>
         <Text
-          class="shrink-0 text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1"
+          class="shrink-0 text-muted-foreground text-[11px]/[14px] line-clamp-1"
         >
           {props.trailingText ?? ""}
         </Text>
       </If>
       <If when={Boolean(props.unit)}>
         <Text
-          class="shrink-0 text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1"
+          class="shrink-0 text-muted-foreground text-[11px]/[14px] line-clamp-1"
         >
           {props.unit ?? ""}
         </Text>

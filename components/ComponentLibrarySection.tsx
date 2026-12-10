@@ -9,7 +9,6 @@ import {
 } from "../store/workspace-extras";
 import { UiButton, UiConfirmDelete, UiIcon, UiIconButton, SQUIRCLE } from "../ui";
 
-const CTRL = "text-(--type-control-size)/(--type-control-leading)";
 const CAP = "text-(--type-caption-size)/(--type-caption-leading)";
 
 export function ComponentLibrarySection(props: {
@@ -25,8 +24,8 @@ export function ComponentLibrarySection(props: {
     <View testID="component-library-section" class="mt-1 gap-0.5">
       <View class="h-6 flex-row items-center justify-between px-1.5">
         <Button accessibilityLabel={collapsed() ? "Expand components" : "Collapse components"} onPress={toggle} class="flex-1 min-w-0 flex-row items-center gap-1.5">
-          <Text class={`text-muted-foreground ${CTRL}`}>Components</Text>
-          <Text class={`rounded bg-field px-1.5 text-muted-foreground ${CAP} line-clamp-1 tabular-nums`}>{String(items().length)}</Text>
+          <Text class={`text-muted-foreground ${CAP}`}>Components</Text>
+          <Text class="rounded bg-field px-1.5 text-muted-foreground text-[11px]/[14px] line-clamp-1 tabular-nums">{String(items().length)}</Text>
         </Button>
         <UiIconButton
           icon={collapsed() ? "ChevronRight" : "ChevronDown"} size={11}
@@ -45,7 +44,7 @@ export function ComponentLibrarySection(props: {
             {(item) => (
               <View testID={`component-row-${item().id}`} class={`h-7 flex-row items-center gap-1.5 px-1.5 rounded-[5px] ${SQUIRCLE} hover:bg-field`}>
                 <UiIcon name="Component" size={11.5} tone="icon-muted" />
-                <Text class={`flex-1 min-w-0 text-foreground ${CTRL} line-clamp-1`}>{item().name}</Text>
+                <Text class={`flex-1 min-w-0 text-foreground ${CAP} line-clamp-1`}>{item().name}</Text>
                 <View class="shrink-0 flex-row items-center gap-0.5">
                   <UiIconButton
                     testID={`component-insert-${item().id}`}
@@ -113,7 +112,7 @@ export function SaveComponentBar(props: {
         onBlur={() => setFocused(false)}
         onChange={({ value }) => draft.set(value)}
         onSubmit={submit}
-        class={`h-6 min-w-0 flex-1 rounded-md ${SQUIRCLE} border border-hairline bg-field px-2 text-foreground focus:border-ring ${CTRL}`}
+        class={`h-6 min-w-0 flex-1 rounded-md ${SQUIRCLE} border border-hairline bg-field px-2 text-foreground focus:border-ring ${CAP}`}
       />
       <UiButton
         testID="confirm-save-component-btn"

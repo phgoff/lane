@@ -533,7 +533,8 @@ test("Settings Updates shows v0.1.0 and friendly copy instead of raw release URL
 
   await app.press("id:open-settings-btn");
   await app.press("id:settings-tab-updates");
-  await app.waitFor("text:Lane v0.1.0 (build 1)");
+  await app.waitFor("text:Lane v0.1.0");
+  expect(app.texts().some((text) => text.includes("(build "))).toBe(false);
   await app.press("id:updates-check-btn");
   await app.waitFor("text:No updates published yet");
   expect(app.texts().some((text) => text.includes("No Stable release has been published yet."))).toBe(true);

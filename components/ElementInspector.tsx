@@ -499,7 +499,7 @@ export function ElementInspector(props: {
           <UiIcon name="Layers" size={12} tone="icon" />
           <Text
             testID="element-inspector-title"
-            class={`flex-1 text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
+            class={`flex-1 text-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
           >
             {props.selectedCount && props.selectedCount > 1
               ? `${props.selectedCount} elements`
@@ -633,7 +633,7 @@ export function ElementInspector(props: {
       <If when={Boolean(props.disabled)}>
         <View class="flex-row items-center gap-1.5 border-b border-hairline px-3 py-1.5">
           <UiIcon name="Lock" size={11} tone="icon-muted" />
-          <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
+          <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">
             {props.agentWorking ? "Editing locked while agent works" : "Frame is locked. Unlock to edit."}
           </Text>
         </View>
@@ -643,7 +643,7 @@ export function ElementInspector(props: {
         testID="inspector-section-layout"
         class="gap-2 border-b border-hairline px-3 py-3"
       >
-        <Text class={`text-foreground pb-0.5 text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>
+        <Text class={`text-foreground pb-0.5 text-(--type-caption-size)/(--type-caption-leading) font-[${token("weight-emphasis")}]`}>
           Layout
         </Text>
         <UiPropRow
@@ -698,7 +698,7 @@ export function ElementInspector(props: {
         testID="inspector-section-appearance"
         class="gap-2 border-b border-hairline px-3 py-3"
       >
-        <Text class={`text-foreground pb-0.5 text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>
+        <Text class={`text-foreground pb-0.5 text-(--type-caption-size)/(--type-caption-leading) font-[${token("weight-emphasis")}]`}>
           Appearance
         </Text>
 
@@ -722,7 +722,7 @@ export function ElementInspector(props: {
         <If when={Boolean(rawBgImage())}>
           <UiPropRow label="Gradient">
             <View class="h-7 flex-1 min-w-0 flex-row items-center justify-between gap-1.5 rounded-md border border-hairline bg-field px-2">
-              <Text class="flex-1 min-w-0 text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">
+              <Text class="flex-1 min-w-0 text-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
                 {bgImageLabel()}
               </Text>
               <UiIconButton
@@ -773,7 +773,7 @@ export function ElementInspector(props: {
             when={hasBlurFx()}
             else={
               <View class={`flex-1 h-7 flex-row items-center px-2.5 bg-field rounded-lg ${SQUIRCLE}`}>
-                <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
+                <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">
                   None
                 </Text>
               </View>
@@ -801,7 +801,7 @@ export function ElementInspector(props: {
                 >
                   <Text
                     testID="blur-fx-value"
-                    class="flex-1 min-w-0 text-left text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1"
+                    class="flex-1 min-w-0 text-left text-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1"
                   >
                     {activeEffectLabel()}
                   </Text>
@@ -811,6 +811,7 @@ export function ElementInspector(props: {
             >
               <View testID="blur-fx-popover" class="gap-2.5">
                 <UiSegmented<"backdrop" | "layer">
+                  dense
                   options={[
                     { id: "backdrop", label: "Backdrop" },
                     { id: "layer", label: "Layer" },
@@ -1064,7 +1065,7 @@ export function ElementInspector(props: {
                   }}
                 >
                   <Text
-                    class={`text-(--type-control-size)/(--type-control-leading) line-clamp-1 tabular-nums font-[${token(active() ? "weight-emphasis" : "weight-regular")}]`}
+                    class={`text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums font-[${token(active() ? "weight-emphasis" : "weight-regular")}]`}
                     classList={{ "text-foreground": active(), "text-muted-foreground": !active() }}
                   >
                     {preset().label}
@@ -1139,7 +1140,7 @@ export function ElementInspector(props: {
                 class={`flex-1 h-7 flex-row items-center px-2.5 bg-field rounded-lg ${SQUIRCLE}`}
               >
                 <Text
-                  class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)"
+                  class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)"
                 >
                   None
                 </Text>
@@ -1192,7 +1193,7 @@ export function ElementInspector(props: {
           testID="inspector-section-typography"
           class="gap-2 px-3 py-3"
         >
-          <Text class={`text-foreground pb-0.5 text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>
+          <Text class={`text-foreground pb-0.5 text-(--type-caption-size)/(--type-caption-leading) font-[${token("weight-emphasis")}]`}>
             Text
           </Text>
 
@@ -1214,7 +1215,7 @@ export function ElementInspector(props: {
               >
                 <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
                   <UiIcon name="Type" size={12} tone="icon-muted" />
-                  <Text class="flex-1 text-left text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">
+                  <Text class="flex-1 text-left text-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
                     {activeFontLabel()}
                   </Text>
                 </View>
@@ -1239,7 +1240,7 @@ export function ElementInspector(props: {
                 disabled={props.disabled}
                 class={`h-7 w-full flex-row items-center justify-between gap-2 rounded-lg ${SQUIRCLE} bg-field px-2.5 border border-hairline hover:bg-muted focus-visible:border-ring`}
               >
-                <Text class="flex-1 text-left text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">
+                <Text class="flex-1 text-left text-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1">
                   {fontWeightLabel()}
                 </Text>
                 <UiIcon name="ChevronDown" size={11} tone="icon-muted" />
@@ -1294,6 +1295,7 @@ export function ElementInspector(props: {
 
           <UiPropRow label="Align">
             <UiSegmented<"left" | "center" | "right">
+              dense
               class="flex-1"
               options={[
                 { id: "left", label: "Left" },

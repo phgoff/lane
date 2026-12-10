@@ -384,8 +384,8 @@ export function createLocalProject(name: string): DesignProjectSummary | null {
   const summary: DesignProjectSummary = {
     slug, source: "sample",
     project: {
-      name: trimmed, summary: "Created in Lane for macOS.", updated: new Date().toISOString(),
-      pages: [{ id: "page-1", title: "Page 1" }, { id: "system", title: "System" }],
+      name: trimmed, summary: "Created in Lane.", updated: new Date().toISOString(),
+      pages: [{ id: "page-1", title: "Page 1" }],
       frames: [{
         id: "screen-1", page: "page-1", title: "Screen 1", file: "pages/screen-1.html",
         device: "ios", profile: "iphone-15", width: 393, height: 852, x: 0, y: 0, round: 1,
@@ -527,7 +527,7 @@ export function deleteCanvasPage(slug: string, pageId: string): void {
   const entry = projectBySlug(slug);
   if (!entry) return;
   const prevProject = entry.project;
-  if (prevProject.pages.length <= 1 || pageId === "system") return;
+  if (prevProject.pages.length <= 1) return;
   const remainingPages = prevProject.pages.filter((p) => p.id !== pageId);
   if (remainingPages.length === 0) return;
   const removedFrames = prevProject.frames.filter((f) => f.page === pageId);

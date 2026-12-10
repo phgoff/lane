@@ -439,10 +439,19 @@ test("opened project tabs switch workspaces directly and remember each project's
   await app.press("role:button[Create]");
   await app.waitFor(secondTab);
   await app.waitFor("id:layer-tree-frame-screen-1");
+  await app.press("id:page-menu-trigger");
+  expect(app.shows("id:page-menu-popover >> text:Page 1")).toBe(true);
+  expect(app.shows("id:page-menu-popover >> text:System")).toBe(false);
+  await app.press("id:page-menu-trigger");
 
   await app.press(firstTab);
   await app.waitFor("id:page-menu-trigger >> text:System");
   expect(app.shows("id:layer-tree-frame-screen-1")).toBe(false);
+  await app.press("id:page-menu-trigger");
+  await app.press("role:button[Page options for System]");
+  await app.waitFor("text:Delete");
+  await app.press("text:Delete");
+  await app.waitFor("id:page-menu-trigger >> text:Page 1");
   await app.press(secondTab);
   await app.waitFor("id:layer-tree-frame-screen-1");
   await app.press("role:button[Projects]");
