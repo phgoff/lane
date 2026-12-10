@@ -688,9 +688,9 @@ function ChatComposerActionButton(props: {
             accessibilityLabel="Continue turn"
             tooltip={toolTooltip("Continue turn", "top")}
             onPress={props.onContinue}
-            class="size-7 shrink-0 items-center justify-center bg-accent hover:opacity-90 transition-transform duration-150 active:scale-[0.96] rounded-full"
+            class="size-7 shrink-0 items-center justify-center pl-0.5 bg-accent hover:opacity-90 transition-transform duration-150 active:scale-[0.96] rounded-full"
           >
-            <UiIcon name="PlaySolid" size={13} tone="accent-foreground" />
+            <UiIcon name="Play" size={14.5} tone="accent-foreground" strokeWidth={1.75} />
           </Button>
         </If>
       }
