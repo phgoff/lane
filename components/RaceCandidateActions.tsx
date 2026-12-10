@@ -30,13 +30,13 @@ export function RaceCandidateActions(props: {
   const useCustomTooltip = () => Boolean(props.onHoverTooltip);
   const promoteTip = () => (switching() ? "Switch workspace to this contender" : "Promote to canvas");
 
-  // Canvas artboard headers stay frameless & quiet (zero puffy white pills); Race Board rows keep subtle keylines.
+  // Keep both canvas headers and Race Board rows borderless and quiet.
   const iconChrome = props.onCanvas
     ? "size-5.5 rounded-md hover:bg-field"
-    : "size-6 rounded-md border border-hairline bg-card/90 hover:bg-field";
+    : "size-6 rounded-md hover:bg-field";
   const buttonChrome = props.onCanvas
     ? "h-5.5 flex-row items-center gap-1 rounded-md px-1.5 active:scale-[0.97] hover:bg-selection-row disabled:opacity-40"
-    : "h-6 flex-row items-center gap-1 rounded-md border border-hairline bg-card/95 px-2 active:scale-[0.97] hover:bg-selection-row disabled:opacity-45";
+    : "h-6 flex-row items-center gap-1 rounded-md bg-field px-2 active:scale-[0.97] hover:bg-selection-row disabled:opacity-45";
 
   return (
     <View class="shrink-0 flex-row items-center gap-0.5">

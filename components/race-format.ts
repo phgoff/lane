@@ -18,6 +18,15 @@ export function shortRacePrompt(prompt: string): string {
     .trim();
 }
 
+export function formatCandidateSummary(raw: string): string {
+  return raw
+    .replace(/\s*·\s*\d+E\s*\/\s*\d+W\s*$/i, "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function formatElapsedMs(ms?: number | null): string | null {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return null;
   const totalSec = ms / 1000;
