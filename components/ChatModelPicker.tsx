@@ -27,7 +27,7 @@ import {
   setAutoApprove,
   toggleFavoriteModel,
 } from "../store";
-import { formatShortcut, HarnessBadgeIcon, UiIcon, UiIconButton, UiPopover, toolTooltip } from "../ui";
+import { formatShortcut, HarnessBadgeIcon, UiIcon, UiIconButton, UiPopover, toolTooltip, SQUIRCLE } from "../ui";
 import { StarIcon } from "../ui/Icons";
 import { formatCompactModelName } from "./model-label";
 
@@ -156,7 +156,7 @@ export function ChatModelPicker(props: {
         testID="chat-model-popover"
         focusable={false}
         onPressDown={() => {}}
-        class="min-h-0 border absolute z-60 rounded-xl corner-squircle shadow-md"
+        class={`min-h-0 border absolute z-60 rounded-xl ${SQUIRCLE} shadow-md`}
         style={{
           ...glassStyle(),
           left: props.docked ? 12 : undefined,
@@ -204,7 +204,7 @@ export function ChatModelPicker(props: {
                 placement="bottom"
                 align="end"
                 offset={4}
-                popupClass="border p-1 shadow-md rounded-lg corner-squircle"
+                popupClass={`border p-1 shadow-md rounded-lg ${SQUIRCLE}`}
                 popupStyle={{ width: Math.min(240, pickerWidth() - 16) }}
                 trigger={
                   <Button accessibilityLabel="More agents" class="size-8 shrink-0 items-center justify-center rounded-md hover:bg-field">
@@ -312,7 +312,7 @@ export function ChatModelPicker(props: {
                           hoveredModelKey.set(null);
                         }
                       }}
-                      class="h-8 flex-row items-center justify-between gap-1.5 px-2 rounded-md corner-squircle"
+                      class={`h-8 flex-row items-center justify-between gap-1.5 px-2 rounded-md ${SQUIRCLE}`}
                       classList={{
                         "bg-selection-row": isSelected(),
                         "hover:bg-field": !isSelected(),
@@ -378,7 +378,7 @@ export function ChatModelPicker(props: {
                         </Button>
                         <If when={idx() < 8}>
                           <View
-                            class="bg-field px-1 py-0.5 rounded-sm corner-squircle"
+                            class={`bg-field px-1 py-0.5 rounded-sm ${SQUIRCLE}`}
                           >
                             <Text
                               class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums"
@@ -436,7 +436,7 @@ export function ChatModelPicker(props: {
             placement="top"
             align="end"
             offset={4}
-            popupClass="border p-1 shadow-md w-49.5 rounded-lg corner-squircle"
+            popupClass={`border p-1 shadow-md w-49.5 rounded-lg ${SQUIRCLE}`}
             trigger={
               <Button
                 testID="chat-approval-trigger"

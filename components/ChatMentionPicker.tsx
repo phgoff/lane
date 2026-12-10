@@ -1,6 +1,6 @@
 import { effect, Scroll, signal, Text, token, View, windowSize, type ScrollRef } from "nsh";
 import { Button } from "nsh/base";
-import { UiIcon, UiIconButton } from "../ui";
+import { UiIcon, UiIconButton, SQUIRCLE } from "../ui";
 import { glassStyle } from "../ui/glass";
 import { SUBTLE_SCROLLBAR_THEME } from "../ui/scrollbar";
 
@@ -188,7 +188,7 @@ export function ChatMentionPicker(props: {
         testID="chat-mention-picker"
         focusable={false}
         onPressDown={() => {}}
-        class="min-h-0 border absolute z-50 rounded-xl corner-squircle shadow-md overflow-hidden"
+        class={`min-h-0 border absolute z-50 rounded-xl ${SQUIRCLE} shadow-md overflow-hidden`}
         style={{
           ...glassStyle(),
           left: props.docked ? 12 : 0,
@@ -269,7 +269,7 @@ export function ChatMentionPicker(props: {
                       accessibilityState={{ selected: isActive() }}
                       onMouseEnter={() => props.onHoverIndex(idx())}
                       onPress={() => props.onSelect(item())}
-                      class="h-8 w-full min-w-0 px-2 rounded-lg corner-squircle flex-row items-center justify-between gap-2"
+                      class={`h-8 w-full min-w-0 px-2 rounded-lg ${SQUIRCLE} flex-row items-center justify-between gap-2`}
                       classList={{
                         "bg-selection-row": isActive(),
                         "bg-transparent": !isActive(),

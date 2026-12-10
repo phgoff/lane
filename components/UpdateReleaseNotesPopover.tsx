@@ -10,7 +10,7 @@ import {
   type AppUpdate,
   type UpdateChannel,
 } from "../store";
-import { UiButton, UiIcon, UiPopover } from "../ui";
+import { UiButton, UiIcon, UiPopover, SQUIRCLE } from "../ui";
 import { SUBTLE_SCROLLBAR_THEME } from "../ui/scrollbar";
 
 function releaseNotesMarkdownClasses(): TextViewClasses {
@@ -149,7 +149,7 @@ export function UpdateReleaseNotesPopover(props: {
       offset={6}
       closeOnEscape
       closeOnPressOutside
-      popupClass="w-92 overflow-hidden rounded-xl corner-squircle border border-border shadow-lg"
+      popupClass={`w-92 overflow-hidden rounded-xl ${SQUIRCLE} border border-border shadow-lg`}
       trigger={props.trigger}
     >
       <If when={props.open}>

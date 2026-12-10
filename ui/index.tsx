@@ -1,4 +1,5 @@
 import { glassStyle } from "./glass";
+import { SQUIRCLE } from "./platform";
 import { cleanup, type JSX, type MouseEvent, signal, Text, token, View } from "nsh";
 import { Button, Input, Popover, Select, Tooltip, type PopoverProps, type SelectProps } from "nsh/base";
 import { type IconName, type IconTone, UiIcon } from "./Icons";
@@ -24,8 +25,8 @@ export function toolTooltip(
       delay={300}
       class={
         isMultiLine
-          ? "max-w-[260px] border border-border bg-tooltip px-2.5 py-2 rounded-lg corner-squircle shadow-[0_6px_18px_rgba(0,0,0,0.22)]"
-          : "max-w-[260px] flex-row items-center gap-2 border border-border bg-tooltip px-2.5 py-1.5 rounded-lg corner-squircle shadow-[0_4px_14px_rgba(0,0,0,0.22)]"
+          ? `max-w-[260px] border border-border bg-tooltip px-2.5 py-2 rounded-lg ${SQUIRCLE} shadow-[0_6px_18px_rgba(0,0,0,0.22)]`
+          : `max-w-[260px] flex-row items-center gap-2 border border-border bg-tooltip px-2.5 py-1.5 rounded-lg ${SQUIRCLE} shadow-[0_4px_14px_rgba(0,0,0,0.22)]`
       }
     >
       <Text
@@ -59,7 +60,7 @@ export function skillTooltip(
       placement={placement}
       offset={6}
       delay={300}
-      class="max-w-[260px] gap-0.5 border border-border bg-tooltip px-2.5 py-2 rounded-lg corner-squircle shadow-[0_6px_18px_rgba(0,0,0,0.22)]"
+      class={`max-w-[260px] gap-0.5 border border-border bg-tooltip px-2.5 py-2 rounded-lg ${SQUIRCLE} shadow-[0_6px_18px_rgba(0,0,0,0.22)]`}
     >
       <Text class="text-(--type-caption-size)/(--type-caption-leading) font-medium text-tooltip-foreground line-clamp-1">
         {`$${name}`}
@@ -169,7 +170,7 @@ export function UiButton(props: {
       onPress={props.onPress}
       accessibilityLabel={props.accessibilityLabel ?? props.label ?? props.tooltip}
       tooltip={toolTooltip(props.tooltip)}
-      class={`shrink-0 flex-row items-center justify-center transition-transform duration-150 active:scale-[0.97] disabled:opacity-40 ${sizeClass()} ${variantClass()} ${props.class ?? ""} rounded-md corner-squircle`}
+      class={`shrink-0 flex-row items-center justify-center transition-transform duration-150 active:scale-[0.97] disabled:opacity-40 ${sizeClass()} ${variantClass()} ${props.class ?? ""} rounded-md ${SQUIRCLE}`}
     >
       <If when={Boolean(props.icon)}>
         <UiIcon name={props.icon ?? "Sparkles"} size={13} tone={iconTone()} />
@@ -231,7 +232,7 @@ export function UiIconButton(props: {
       onMouseLeave={props.onMouseLeave}
       accessibilityLabel={props.accessibilityLabel ?? props.tooltip ?? props.icon}
       tooltip={toolTooltip(props.tooltip, props.tooltipPlacement)}
-      class={`size-7 shrink-0 items-center justify-center transition-transform duration-150 active:scale-[0.97] disabled:opacity-40 ${variantClass()} ${props.class ?? ""} rounded-md corner-squircle`}
+      class={`size-7 shrink-0 items-center justify-center transition-transform duration-150 active:scale-[0.97] disabled:opacity-40 ${variantClass()} ${props.class ?? ""} rounded-md ${SQUIRCLE}`}
       classList={
         variant() === "ghost"
           ? {
@@ -303,7 +304,7 @@ export function UiConfirmDelete(props: {
           testID={props.confirmTestID}
           accessibilityLabel={`Confirm ${props.accessibilityLabel}`}
           onPress={() => { setArmed(false); props.onConfirm(); }}
-          class={`${props.compact ? "h-5 px-1.5" : "h-6 px-2"} shrink-0 items-center justify-center rounded-md corner-squircle bg-destructive active:opacity-85 active:scale-[0.97] transition-transform duration-150`}
+          class={`${props.compact ? "h-5 px-1.5" : "h-6 px-2"} shrink-0 items-center justify-center rounded-md ${SQUIRCLE} bg-destructive active:opacity-85 active:scale-[0.97] transition-transform duration-150`}
         >
           <Text class="text-destructive-foreground text-(--type-caption-size)/(--type-caption-leading) font-medium line-clamp-1">
             {props.confirmLabel ?? "Delete"}
@@ -342,7 +343,7 @@ export function UiInput(props: {
 }) {
   return (
     <View
-      class={`h-7 flex-row items-center gap-1.5 bg-field px-2.5 ${props.borderless ? "border border-transparent focus-within:border-ring" : "border border-hairline focus-within:border-ring"} ${props.class ?? ""} rounded-md corner-squircle`}
+      class={`h-7 flex-row items-center gap-1.5 bg-field px-2.5 ${props.borderless ? "border border-transparent focus-within:border-ring" : "border border-hairline focus-within:border-ring"} ${props.class ?? ""} rounded-md ${SQUIRCLE}`}
     >
       <If when={Boolean(props.icon)}>
         <UiIcon name={props.icon ?? "Search"} size={12.5} tone="icon-muted" />
@@ -369,7 +370,7 @@ export function UiSectionTitle(props: {
       class={`flex-row items-center justify-between gap-2 py-1 ${props.class ?? ""}`}
     >
       <Text
-        class={`text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
+        class={`text-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
       >
         {props.title}
       </Text>
@@ -390,13 +391,14 @@ export function UiSegmented<T extends string>(props: {
   onChange: (next: T) => void;
   disabled?: boolean;
   compact?: boolean;
+  dense?: boolean;
   testID?: string;
   class?: string;
 }) {
   return (
     <View
       testID={props.testID}
-      class={`shrink-0 flex-row items-center gap-0.5 bg-field p-0.5 ${props.class ?? ""} rounded-[7px] corner-squircle`}
+      class={`shrink-0 flex-row items-center gap-0.5 bg-field p-0.5 ${props.class ?? ""} rounded-[7px] ${SQUIRCLE}`}
     >
       <Each of={props.options} key={(opt) => opt.id}>
         {(opt) => {
@@ -406,14 +408,14 @@ export function UiSegmented<T extends string>(props: {
               testID={opt().testID}
               disabled={props.disabled}
               onPress={() => props.onChange(opt().id)}
-              class={`${props.compact ? "h-6 px-2.5" : "h-6 flex-1 px-1"} items-center justify-center rounded-md corner-squircle active:scale-[0.97]`}
+              class={`${props.compact ? "h-6 px-2.5" : "h-6 flex-1 px-1"} items-center justify-center rounded-md ${SQUIRCLE} active:scale-[0.97]`}
               classList={{
                 "bg-selection-row": isSelected(),
                 "bg-transparent hover:bg-muted/60": !isSelected(),
               }}
             >
               <Text
-                class={`text-(--type-control-size)/(--type-control-leading) line-clamp-1 font-[${token(isSelected() ? "weight-emphasis" : "weight-regular")}]`}
+                class={`${props.dense ? "text-(--type-caption-size)/(--type-caption-leading)" : "text-(--type-control-size)/(--type-control-leading)"} line-clamp-1 font-[${token(isSelected() ? "weight-emphasis" : "weight-regular")}]`}
                 classList={{ "text-foreground": isSelected(), "text-muted-foreground": !isSelected() }}
               >
                 {opt().label}
@@ -492,7 +494,7 @@ export function UiPropRow(props: {
         onResponderTerminate={endScrub}
       >
         <Text
-          class="text-(--type-control-size)/(--type-control-leading) line-clamp-1"
+          class="text-(--type-caption-size)/(--type-caption-leading) line-clamp-1"
           classList={{
             "text-accent": scrubbing(),
             "text-muted-foreground": !scrubbing(),
@@ -523,7 +525,7 @@ export function UiPillField(props: {
 }) {
   return (
     <View
-      class="flex-1 h-7 flex-row items-center gap-1.5 bg-field px-2.5 border border-transparent focus-within:border-ring rounded-lg corner-squircle"
+      class={`flex-1 h-7 flex-row items-center gap-1.5 bg-field px-2.5 border border-transparent focus-within:border-ring rounded-lg ${SQUIRCLE}`}
       classList={{ "opacity-50": Boolean(props.disabled) }}
     >
       {props.leading}
@@ -536,18 +538,18 @@ export function UiPillField(props: {
         onSubmit={props.onSubmit}
         placeholder={props.placeholder}
         accessibilityLabel={props.accessibilityLabel ?? props.placeholder}
-        class="flex-1 min-w-0 bg-transparent text-foreground text-(--type-control-size)/(--type-control-leading) tabular-nums"
+        class="flex-1 min-w-0 bg-transparent text-foreground text-(--type-caption-size)/(--type-caption-leading) tabular-nums"
       />
       <If when={Boolean(props.trailingText)}>
         <Text
-          class="shrink-0 text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1"
+          class="shrink-0 text-muted-foreground text-[11px]/[14px] line-clamp-1"
         >
           {props.trailingText ?? ""}
         </Text>
       </If>
       <If when={Boolean(props.unit)}>
         <Text
-          class="shrink-0 text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1"
+          class="shrink-0 text-muted-foreground text-[11px]/[14px] line-clamp-1"
         >
           {props.unit ?? ""}
         </Text>
@@ -560,7 +562,7 @@ export function UiCard(props: { children?: JSX.Element; class?: string; glass?: 
   return (
     <View
       style={props.glass === false ? undefined : { ...glassStyle(), borderColor: undefined }}
-      class={`border ${props.glass === false ? "bg-card" : ""} p-3 ${props.class ?? ""} rounded-lg corner-squircle`}
+      class={`border ${props.glass === false ? "bg-card" : ""} p-3 ${props.class ?? ""} rounded-lg ${SQUIRCLE}`}
     >
       {props.children}
     </View>
@@ -576,6 +578,10 @@ export {
   isLinuxOs,
   isMacOs,
   isPrimaryModifier,
+  CONTINUOUS_CURVE,
+  continuousCurve,
   isWindowsOs,
+  SQUIRCLE,
+  squircleClass,
   type ModifierFlagsLike,
 } from "./platform";

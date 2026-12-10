@@ -1,3 +1,4 @@
+import type { ViewRef } from "nsh";
 import {
   type CanvasReference,
   type CustomAcpHarness as NativeCustomAcpHarness,
@@ -54,6 +55,16 @@ export function nativeShiftKeyHeld(): boolean {
 
 export function nativeRendererMode(): string {
   return DesignCore.rendererMode();
+}
+
+export function nativeFocusWebViewNode(ref: ViewRef | undefined): void {
+  if (!ref) return;
+  try {
+    if (typeof DesignCore.focusWebviewNode === "function") {
+      DesignCore.focusWebviewNode(ref);
+    }
+  } catch {
+  }
 }
 
 export function nativeResolveAssetRoot(): string {
@@ -453,6 +464,16 @@ export function nativeStyleComposerTokens(viewId: string, accentHex: string): vo
   try {
     if (typeof DesignCore.styleComposerTokens === "function") {
       DesignCore.styleComposerTokens(viewId, accentHex);
+    }
+  } catch {
+  }
+}
+
+export function nativeStyleComposerNode(ref: ViewRef | undefined, accentHex: string): void {
+  if (!ref) return;
+  try {
+    if (typeof DesignCore.styleComposerNode === "function") {
+      DesignCore.styleComposerNode(ref, accentHex);
     }
   } catch {
   }

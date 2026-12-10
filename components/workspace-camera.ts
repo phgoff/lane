@@ -51,9 +51,15 @@ type CameraDragMode =
 const clampZoom = (s: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, s));
 const pivotPan = (pivot: number, pan: number, fromZ: number, toZ: number) => pivot - ((pivot - pan) / fromZ) * toZ;
 
-export function syncFrameWebViewConfig(ref: WebViewRef | undefined, opt: { allowScroll: boolean; pick: boolean; theme: string }): void {
+export function syncFrameWebViewConfig(
+  ref: WebViewRef | undefined,
+  opt: { allowScroll: boolean; pick: boolean; theme: string; pauseMotion?: boolean },
+): void {
+  const motionJs = opt.pauseMotion !== undefined
+    ? ` window.__laneSetMotionPaused && window.__laneSetMotionPaused(${opt.pauseMotion});`
+    : "";
   ref?.injectJavaScript(
-    `window.__laneAllowScroll = ${opt.allowScroll}; window.__laneSetPick && window.__laneSetPick(${opt.pick}); window.__laneSetTheme && window.__laneSetTheme(${JSON.stringify(opt.theme)});`,
+    `window.__laneAllowScroll = ${opt.allowScroll}; window.__laneSetPick && window.__laneSetPick(${opt.pick}); window.__laneSetTheme && window.__laneSetTheme(${JSON.stringify(opt.theme)});${motionJs}`,
   );
 }
 

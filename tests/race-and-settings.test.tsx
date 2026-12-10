@@ -483,7 +483,16 @@ test("Settings agent toggles persist disabledHarnesses/enabled, filter model pic
   await app.press("id:open-settings-btn");
   await app.press("id:settings-tab-agents");
   await app.waitFor("id:settings-agent-toggle-opencode");
+  await app.waitFor("id:settings-agent-toggle-codex");
   await app.waitFor("id:settings-agent-toggle-custom-beta");
+  // Missing built-in adapter renders OFF and disabled.
+  let codexPressErr = "";
+  try {
+    await app.press("id:settings-agent-toggle-codex");
+  } catch (err) {
+    codexPressErr = String(err);
+  }
+  expect(codexPressErr).toContain("disabled");
   await app.press("id:settings-agent-toggle-opencode");
   await app.press("id:settings-agent-toggle-custom-beta");
   await app.press("role:button[Save settings]");

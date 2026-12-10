@@ -2,7 +2,7 @@ import { cleanup, effect, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { setUiInputFocused } from "../store";
 import type { DesignComment } from "../types";
-import { UiButton, UiIconButton } from "../ui";
+import { UiButton, UiIconButton, SQUIRCLE } from "../ui";
 import { glassStyle } from "../ui/glass";
 
 const POPOVER_MARGIN = 12;
@@ -111,7 +111,7 @@ export function CommentCanvasPopover(props: {
     <View
       testID="canvas-comment-popover"
       onLayout={(e) => { const w = Math.round(e.bounds.size.width), h = Math.round(e.bounds.size.height); if (w > 0 && h > 0) size.set({ width: w, height: h }); }}
-      class="w-64 border p-3 gap-2 cursor-default rounded-xl corner-squircle shadow-md"
+      class={`w-64 border p-3 gap-2 cursor-default rounded-xl ${SQUIRCLE} shadow-md`}
       style={{
         ...glassStyle(), position: hasCoords() ? "absolute" : undefined,
         left: hasCoords() ? clampCoord(props.left, vpW(), size().width) : undefined,
@@ -139,7 +139,7 @@ export function CommentCanvasPopover(props: {
             <If
               when={isEditingComment()}
               else={
-                <View onMouseEnter={() => hovered.set("comment")} onMouseLeave={() => { if (hovered() === "comment") hovered.set(null); }} class="flex-row items-start justify-between gap-2 px-1.5 py-1 hover:bg-field rounded-md corner-squircle">
+                <View onMouseEnter={() => hovered.set("comment")} onMouseLeave={() => { if (hovered() === "comment") hovered.set(null); }} class={`flex-row items-start justify-between gap-2 px-1.5 py-1 hover:bg-field rounded-md ${SQUIRCLE}`}>
                   <Text class={`flex-1 text-foreground ${CTRL}`}>{props.comment?.body ?? ""}</Text>
                   <If when={Boolean(props.comment)}>
                     <View class="flex-row items-center gap-1 shrink-0 pt-0.5" style={{ opacity: hovered() === "comment" ? 1 : 0 }}>
@@ -152,7 +152,7 @@ export function CommentCanvasPopover(props: {
             >
               <InlineEditActions
                 testID="canvas-comment-edit-input" accessibilityLabel="Edit comment text" saveLabel="Save comment"
-                inputClass={`h-8 px-2.5 rounded-lg corner-squircle ${INPUT_BASE}`}
+                inputClass={`h-8 px-2.5 rounded-lg ${SQUIRCLE} ${INPUT_BASE}`}
                 value={commentEditDraft()}
                 onChange={(v) => edit.set({ kind: "comment", draft: v })} onCancel={stopEdit} onSave={saveEdit}
               />
@@ -164,7 +164,7 @@ export function CommentCanvasPopover(props: {
                   {(reply) => {
                     const editingThis = () => { const e = edit(); return e.kind === "reply" && e.replyId === reply().id; };
                     return (
-                      <View onMouseEnter={() => hovered.set(reply().id)} onMouseLeave={() => { if (hovered() === reply().id) hovered.set(null); }} class="bg-field px-2 py-1.5 gap-1 rounded-md corner-squircle">
+                      <View onMouseEnter={() => hovered.set(reply().id)} onMouseLeave={() => { if (hovered() === reply().id) hovered.set(null); }} class={`bg-field px-2 py-1.5 gap-1 rounded-md ${SQUIRCLE}`}>
                         <Text class={`flex-1 text-foreground ${CTRL} line-clamp-1`}>{reply().author}</Text>
                         <If
                           when={editingThis()}
@@ -198,7 +198,7 @@ export function CommentCanvasPopover(props: {
                   testID="canvas-comment-reply-input" accessibilityLabel="Reply to comment" value={replyDraft()} placeholder="Reply…"
                   onFocus={() => setUiInputFocused(true)} onBlur={() => setUiInputFocused(false)}
                   onChange={({ value }) => replyDraft.set(value)} onSubmit={submitReply}
-                  class={`h-7 flex-1 min-w-0 px-2 rounded-lg corner-squircle ${INPUT_BASE}`}
+                  class={`h-7 flex-1 min-w-0 px-2 rounded-lg ${SQUIRCLE} ${INPUT_BASE}`}
                 />
                 <UiButton label="Reply" accessibilityLabel="Post reply" size="sm" variant="secondary" disabled={!replyDraft().trim()} onPress={submitReply} />
               </View>
@@ -212,7 +212,7 @@ export function CommentCanvasPopover(props: {
             testID="canvas-comment-input" accessibilityLabel="Comment text" value={props.draft} placeholder="Add a comment…"
             onFocus={() => setUiInputFocused(true)} onBlur={() => setUiInputFocused(false)}
             onChange={({ value }) => props.onDraftChange(value)} onSubmit={props.onSubmit}
-            class={`h-8 px-2.5 rounded-lg corner-squircle ${INPUT_BASE}`}
+            class={`h-8 px-2.5 rounded-lg ${SQUIRCLE} ${INPUT_BASE}`}
           />
           <View class="flex-row items-center justify-end gap-1.5">
             <UiButton label="Cancel" size="sm" variant="ghost" onPress={props.onClose} />

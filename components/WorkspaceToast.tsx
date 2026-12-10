@@ -1,6 +1,6 @@
 import { Text, View } from "nsh";
 import type { WorkspaceToast as WorkspaceToastState } from "../store/ui";
-import { type IconName, type IconTone, UiIcon, UiIconButton } from "../ui";
+import { type IconName, type IconTone, UiIcon, UiIconButton, SQUIRCLE } from "../ui";
 import { glassStyle } from "../ui/glass";
 
 type ToastTone = WorkspaceToastState["tone"];
@@ -55,13 +55,13 @@ export function WorkspaceToastBanner(props: {
     >
       <View
         testID="workspace-toast"
-        class="max-w-[440px] flex-row items-start gap-2.5 border py-2 pl-2.5 pr-2 rounded-[10px] corner-squircle shadow-md"
+        class={`max-w-[440px] flex-row items-start gap-2.5 border py-2 pl-2.5 pr-2 rounded-[10px] ${SQUIRCLE} shadow-md`}
         classList={{ "border-destructive/40": isError() }}
         style={isError() ? { ...glassStyle(), borderColor: undefined } : glassStyle()}
       >
         <View
           testID="workspace-toast-icon"
-          class={`size-5 shrink-0 rounded-md corner-squircle items-center justify-center ${spec().badgeClass}`}
+          class={`size-5 shrink-0 rounded-md ${SQUIRCLE} items-center justify-center ${spec().badgeClass}`}
         >
           <UiIcon
             name={spec().icon}
@@ -80,7 +80,7 @@ export function WorkspaceToastBanner(props: {
         <UiIconButton
           icon="X"
           size={11}
-          class="size-5 shrink-0 rounded-md corner-squircle"
+          class={`size-5 shrink-0 rounded-md ${SQUIRCLE}`}
           accessibilityLabel="Dismiss notification"
           onPress={props.onDismiss}
         />

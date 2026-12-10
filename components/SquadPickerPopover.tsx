@@ -19,7 +19,7 @@ import {
   setSquadSlotHarness,
   setSquadSlotModel,
 } from "../store";
-import { toolTooltip, UiIcon, UiIconButton } from "../ui";
+import { toolTooltip, UiIcon, UiIconButton, SQUIRCLE } from "../ui";
 import { HarnessBadgeIcon } from "./ChatModelPicker";
 import { formatCompactEffortLabel, formatCompactModelName } from "./model-label";
 
@@ -104,7 +104,7 @@ export function SquadPickerPopover(props: {
         testID="chat-squad-popover"
         focusable={false}
         onPressDown={() => {}}
-        class="min-h-0 border absolute z-60 rounded-xl corner-squircle shadow-md overflow-hidden"
+        class={`min-h-0 border absolute z-60 rounded-xl ${SQUIRCLE} shadow-md overflow-hidden`}
         style={{
           ...glassStyle(),
           left: props.docked ? 12 : undefined,
@@ -164,7 +164,7 @@ export function SquadPickerPopover(props: {
                 <Each of={slots()} key={(s) => s.id}>
                   {(slot, idx) => (
                     <View
-                      class="h-[50px] flex-row items-center gap-2 px-2 rounded-lg corner-squircle"
+                      class={`h-[50px] flex-row items-center gap-2 px-2 rounded-lg ${SQUIRCLE}`}
                       classList={{ "bg-muted": hoveredRow() === slot().id }}
                       onMouseEnter={() => hoveredRow.set(slot().id)}
                       onMouseLeave={() => {
@@ -334,7 +334,7 @@ export function SquadPickerPopover(props: {
                       return (
                         <Button
                           onPress={() => setSquadSlotModel(idx(), model().id)}
-                          class="h-8 px-2.5 rounded-lg corner-squircle flex-row items-center justify-between gap-2"
+                          class={`h-8 px-2.5 rounded-lg ${SQUIRCLE} flex-row items-center justify-between gap-2`}
                           classList={{
                             "bg-selection-row": selected(),
                             "bg-transparent hover:bg-muted": !selected(),
@@ -363,7 +363,7 @@ export function SquadPickerPopover(props: {
                   <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) shrink-0">
                     Effort
                   </Text>
-                  <View class="flex-1 min-w-0 flex-row items-center bg-field p-0.5 rounded-lg corner-squircle">
+                  <View class={`flex-1 min-w-0 flex-row items-center bg-field p-0.5 rounded-lg ${SQUIRCLE}`}>
                     <Each of={efforts()} key={(e) => e.id}>
                       {(effort) => {
                         const selected = () => (slot().effort || "default") === effort().id;

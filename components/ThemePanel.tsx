@@ -13,7 +13,7 @@ import {
   setThemePreviewMode,
   studioTokensForProject,
 } from "../store";
-import { UiIconButton, UiSectionTitle, UiSegmented, UiPopover } from "../ui";
+import { UiIconButton, UiSectionTitle, UiSegmented, UiPopover, SQUIRCLE } from "../ui";
 
 const TOKEN_GROUPS = [
   { raw: "Surfaces", title: "Surfaces" },
@@ -44,6 +44,7 @@ export function ThemePanel(props: {
   return (
     <View class="flex-1 min-h-0 gap-2 p-3">
       <UiSegmented
+        dense
         options={[
           { id: "light", label: "Light" },
           { id: "dark", label: "Dark" },
@@ -53,9 +54,9 @@ export function ThemePanel(props: {
       />
 
       <View class="flex-row items-center justify-between px-1">
-        <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">Contrast</Text>
+        <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">Contrast</Text>
         <Text
-          class="text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1 tabular-nums"
+          class="text-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums"
         >
           {`${primaryContrast().toFixed(1)}:1 · ${secondaryContrast().toFixed(1)}:1`}
         </Text>
@@ -95,14 +96,14 @@ export function ThemePanel(props: {
                         offset={10}
                         closeOnEscape
                         closeOnPressOutside
-                        popupClass="w-64 gap-2.5 border p-3 rounded-xl corner-squircle shadow-md"
+                        popupClass={`w-64 gap-2.5 border p-3 rounded-xl ${SQUIRCLE} shadow-md`}
                         trigger={
                           <Button
                             onPress={() => {
                               selectedRoleKey.set(role().key);
                             }}
                             accessibilityLabel={`Edit ${role().label}`}
-                            class="h-6 w-full flex-row items-center justify-between px-1.5 rounded-md corner-squircle"
+                            class={`h-6 w-full flex-row items-center justify-between px-1.5 rounded-md ${SQUIRCLE}`}
                             classList={{
                               "bg-selection-row": isSelected() || isOpen(),
                               "hover:bg-field": !isSelected() && !isOpen(),
@@ -110,17 +111,17 @@ export function ThemePanel(props: {
                           >
                             <View class="flex-row items-center gap-2 flex-1 min-w-0">
                               <View
-                                class="size-3.5 shrink-0 border border-input rounded-sm corner-squircle"
+                                class={`size-3.5 shrink-0 border border-input rounded-sm ${SQUIRCLE}`}
                                 style={{ backgroundColor: hex() }}
                               />
                               <Text
-                                class="flex-1 text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1"
+                                class="flex-1 text-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1"
                               >
                                 {role().label}
                               </Text>
                             </View>
                             <Text
-                              class="text-muted-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1 tabular-nums"
+                              class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums"
                             >
                               {hex()}
                             </Text>
@@ -130,7 +131,7 @@ export function ThemePanel(props: {
                         <View testID="theme-color-popover" class="gap-2">
                           <View class="flex-row items-center justify-between gap-2">
                             <Text
-                              class={`flex-1 text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
+                              class={`flex-1 text-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
                             >
                               {`${role().label} · ${role().cssVar}`}
                             </Text>
@@ -174,7 +175,7 @@ export function ThemePanel(props: {
                               />
                               <View class="flex-row items-center gap-2">
                                 <ColorSwatch class="size-6 rounded-md border border-input" />
-                                <ColorField class="flex-1 h-7 border border-hairline bg-field px-2 text-foreground text-(--type-control-size)/(--type-control-leading) rounded-md" />
+                                <ColorField class="flex-1 h-7 border border-hairline bg-field px-2 text-foreground text-(--type-caption-size)/(--type-caption-leading) rounded-md" />
                               </View>
                             </View>
                           </ColorPicker>

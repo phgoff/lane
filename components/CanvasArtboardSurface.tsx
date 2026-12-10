@@ -13,7 +13,7 @@ import type { AgentCanvasPhase } from "../store/agent";
 import { frameThumbnailUrl, latestFrameThumbnailUrl, scheduleFrameSnapshotCapture, snapshotRevisionForPreview } from "../store/index";
 import { raceThumbnailUrl, scheduleRaceSnapshotCapture } from "../store/snapshots";
 import type { CanvasReference, DesignFrame } from "../types";
-import { HarnessBadgeIcon, isWindowsOs, UiIcon } from "../ui";
+import { HarnessBadgeIcon, isMacOs, isWindowsOs, UiIcon, SQUIRCLE } from "../ui";
 import { chromeOffsets } from "../ui/device-catalog";
 import { AgentCanvasCursor } from "./AgentCanvasCursor";
 import { CommentPinList, type NumberedComment } from "./CanvasCommentLayer";
@@ -44,7 +44,7 @@ function WebView2UnavailableNotice(props: { testID?: string }) {
       testID={props.testID}
       class="absolute inset-0 z-20 items-center justify-center bg-card/95 p-6 pointer-events-none"
     >
-      <View class="max-w-72 items-center gap-2 rounded-xl border border-hairline bg-popover px-4 py-3 shadow-sm corner-squircle">
+      <View class={`max-w-72 items-center gap-2 rounded-xl border border-hairline bg-popover px-4 py-3 shadow-sm ${SQUIRCLE}`}>
         <UiIcon name="AlertTriangle" size={18} tone="destructive" />
         <Text class={`text-foreground text-center ${CTRL} font-[${token("weight-emphasis")}]`}>
           {WINDOWS_WEBVIEW2_NOTICE}
@@ -190,7 +190,7 @@ export function CanvasFrameArtboard(props: {
   isTurnBusy: () => boolean; isSelected: () => boolean; isWorking: () => boolean;
   framesById: () => Map<string, DesignFrame>; comments: () => ReadonlyArray<NumberedComment>;
   webViewRefs: Record<string, WebViewRef | undefined>; liveElementDeletes: Map<string, (selector: string) => void>;
-  frameWebViewConfig: () => { allowScroll: boolean; pick: boolean; theme: string };
+  frameWebViewConfig: () => { allowScroll: boolean; pick: boolean; theme: string; pauseMotion?: boolean };
   onSendLayerPick: (frameId: string) => void; onDeleteElement: (id: string, selector: string, selectors?: string[]) => void;
   onDeleteFrame: () => void; onContextMenu: (frame: DesignFrame, pos: Point) => void;
   onUndo?: () => void; onRedo?: () => void; onDuplicate?: () => void; onInlineEditEnd?: () => void;
@@ -209,7 +209,7 @@ export function CanvasFrameArtboard(props: {
   const thumbUrl = () => thumbInfo().url;
   const copy = () => copiedFramePresentations.get(props.frame);
 
-  effect(() => { const r = rev(); if (thumbInfo().persistedClone && r && !thumbUrl()) scheduleFrameSnapshotCapture(props.slug, props.frame.id, r, colorScheme()); });
+  effect(() => { const r = rev(); if (props.metalBackdrop?.() && thumbInfo().persistedClone && r && !thumbUrl()) scheduleFrameSnapshotCapture(props.slug, props.frame.id, r, colorScheme()); });
 
   const paint = trackFramePaint();
   const adopted = signal<{ url: string; source: string } | null>(null);
@@ -330,7 +330,7 @@ export function CanvasFrameArtboard(props: {
                   .evaluate(`window.__laneSyncSystemStylesheets?.(${JSON.stringify(next)})`, { timeout: 1500 })
                   .then(({ value }) => { if (value !== true) fallbackReload(); }, fallbackReload);
               });
-              effect(() => { const r = rev(); if (r && ready()) scheduleFrameSnapshotCapture(props.slug, fid, r, colorScheme()); });
+              effect(() => { const r = rev(); if (props.metalBackdrop?.() && r && ready()) scheduleFrameSnapshotCapture(props.slug, fid, r, colorScheme()); });
               return (
                 <View testID={`frame-view-visible-${fid}`} class="flex-1">
                   <WebView
@@ -394,7 +394,7 @@ export function CanvasFrameArtboard(props: {
             <WebView2UnavailableNotice testID={`frame-webview2-notice-${props.frame.id}`} />
           </If>
 
-          <If when={mountWebView() && props.currentTool() === "select"}>
+          <If when={mountWebView() && props.currentTool() === "select" && (isMacOs() || !(isDomInlineEditing() && activeFrameId() === props.frame.id))}>
             <View
               testID={
                 isDomInlineEditing() && activeFrameId() === props.frame.id
@@ -432,7 +432,7 @@ export function CanvasFrameArtboard(props: {
       <If when={props.isSelected() && !props.isWorking()}>
         <View
           testID={`frame-selection-ring-${props.frame.id}`}
-          class="border-[1.5px] border-accent absolute -top-px -right-px -bottom-px -left-px corner-squircle pointer-events-none"
+          class={`border-[1.5px] border-accent absolute -top-px -right-px -bottom-px -left-px ${SQUIRCLE} pointer-events-none`}
           style={{ borderRadius: (isDeviceChromeEnabled() ? offsets().outerRadius : (props.frame.borderRadius ?? 2)) + 1 }}
         >
           <If when={!props.isTurnBusy() && !isDeviceChromeEnabled() && !hasSelectedLayer(props.frame.id)}>
@@ -535,7 +535,7 @@ export function CanvasRaceSectionArtboards(props: {
         testID={`canvas-race-section-${props.layout.race.raceId}`}
         onWheel={props.camera.onViewportWheel} onPinch={props.camera.onViewportPinch}
         onPressDown={(e) => props.pointer.startBackdropMarquee(e.pagePosition)}
-        class="absolute rounded-2xl corner-squircle border border-hairline"
+        class={`absolute rounded-2xl ${SQUIRCLE} border border-hairline`}
         classList={{ "bg-field/35": !props.metalBackdrop?.() }}
         style={{
           left: props.camera.docToWorldX(props.layout.sectionX), top: props.camera.docToWorldY(props.layout.sectionY),
@@ -613,7 +613,7 @@ export function CanvasRaceSectionArtboards(props: {
                     effect(() => {
                       const theme = colorScheme();
                       if (loaded() === u()) {
-                        syncFrameWebViewConfig(raceWebRef, { allowScroll: false, pick: false, theme });
+                        syncFrameWebViewConfig(raceWebRef, { allowScroll: false, pick: false, theme, pauseMotion: true });
                       }
                     });
                     return (
@@ -625,10 +625,10 @@ export function CanvasRaceSectionArtboards(props: {
                           style={{ opacity: loaded() === null && !candReady() ? 0.001 : 1 }}
                           onLoad={() => {
                             const theme = colorScheme();
-                            syncFrameWebViewConfig(raceWebRef, { allowScroll: false, pick: false, theme });
+                            syncFrameWebViewConfig(raceWebRef, { allowScroll: false, pick: false, theme, pauseMotion: true });
                             loaded.set(u() ?? null); props.stage.unlock120Hz();
                             nativePrepareCanvasFileDrops();
-                            if (props.layout.race.status !== "running" && cand().status !== "running") {
+                            if (props.metalBackdrop?.() && props.layout.race.status !== "running" && cand().status !== "running") {
                               scheduleRaceSnapshotCapture(props.slug, props.layout.race.raceId, cand().candidateId, props.layout.candFile, theme, props.layout.candW, props.layout.candH, rev());
                             }
                           }}

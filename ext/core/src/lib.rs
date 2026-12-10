@@ -475,6 +475,160 @@ fn win_key_held(vk: u16) -> bool {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn parse_hex_rgb(spec: &str) -> Option<(f32, f32, f32)> {
+    let raw = spec.split('|').next()?.trim();
+    let hex = raw.strip_prefix('#').unwrap_or(raw);
+    if hex.len() < 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+    Some((f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn find_composer_skill_token_ranges(text: &str) -> Vec<(i32, i32)> {
+    const SKILL_PREFIX: [char; 7] = ['/', 's', 'k', 'i', 'l', 'l', ':'];
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < len {
+        let leading_ok = i == 0 || chars[i - 1].is_whitespace() || chars[i - 1] == '(';
+        if leading_ok {
+            let prefix_len = if chars[i] == '$' {
+                1
+            } else if i + SKILL_PREFIX.len() < len && chars[i..i + SKILL_PREFIX.len()] == SKILL_PREFIX {
+                SKILL_PREFIX.len()
+            } else {
+                0
+            };
+            if prefix_len > 0 {
+                let name_start = i + prefix_len;
+                if name_start < len && chars[name_start].is_ascii_alphabetic() {
+                    let mut end = name_start + 1;
+                    while end < len
+                        && (chars[end].is_ascii_alphanumeric() || matches!(chars[end], '.' | '_' | '-'))
+                    {
+                        end += 1;
+                    }
+                    let trailing_ok = end == len
+                        || chars[end].is_whitespace()
+                        || matches!(chars[end], '.' | ',' | '!' | '?' | ';' | ':' | ')' | ']');
+                    if trailing_ok {
+                        if let (Ok(s), Ok(e)) = (i32::try_from(i), i32::try_from(end)) {
+                            out.push((s, e));
+                        }
+                        i = end;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn focus_gtk_descendant(widget: &nsh_platform_linux::gtk4::Widget) -> bool {
+    use nsh_platform_linux::gtk4::prelude::WidgetExt;
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if c.is_focusable() && c.grab_focus() {
+            return true;
+        }
+        if focus_gtk_descendant(&c) {
+            return true;
+        }
+        child = c.next_sibling();
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn find_gtk_text_view(
+    widget: &nsh_platform_linux::gtk4::Widget,
+) -> Option<nsh_platform_linux::gtk4::TextView> {
+    use nsh_platform_linux::gtk4::{prelude::*, TextView};
+    if let Ok(tv) = widget.clone().downcast::<TextView>() {
+        return Some(tv);
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find_gtk_text_view(&c) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn apply_gtk_skill_highlight(
+    buf: &nsh_platform_linux::gtk4::TextBuffer,
+    tag: &nsh_platform_linux::gtk4::TextTag,
+) {
+    use nsh_platform_linux::gtk4::prelude::TextBufferExt;
+    let start = buf.start_iter();
+    let end = buf.end_iter();
+    buf.remove_tag(tag, &start, &end);
+    let text = buf.text(&start, &end, false);
+    for (s, e) in find_composer_skill_token_ranges(text.as_str()) {
+        let s_iter = buf.iter_at_offset(s);
+        let e_iter = buf.iter_at_offset(e);
+        buf.apply_tag(tag, &s_iter, &e_iter);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn attach_gtk_composer_highlight(
+    widget: &nsh_platform_linux::gtk4::Widget,
+    accent_spec: &str,
+) {
+    use nsh_platform_linux::gtk4::{self as gtk, gdk, glib, prelude::*};
+    use std::cell::RefCell;
+
+    const TAG_NAME: &str = "lane-skill-token";
+    thread_local! {
+        static STYLED_BUFFERS: RefCell<Vec<glib::WeakRef<gtk::TextBuffer>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    let Some(tv) = find_gtk_text_view(widget) else {
+        return;
+    };
+    let buf = tv.buffer();
+    let table = buf.tag_table();
+    let tag = table.lookup(TAG_NAME).unwrap_or_else(|| {
+        let t = gtk::TextTag::new(Some(TAG_NAME));
+        table.add(&t);
+        t
+    });
+    let (r, g, b) = parse_hex_rgb(accent_spec).unwrap_or((0.141, 0.388, 0.922));
+    tag.set_foreground_rgba(Some(&gdk::RGBA::new(r, g, b, 1.0)));
+    apply_gtk_skill_highlight(&buf, &tag);
+
+    let needs_hook = STYLED_BUFFERS.with(|slot| {
+        let mut list = slot.borrow_mut();
+        list.retain(|w| w.upgrade().is_some());
+        if list.iter().any(|w| w.upgrade().as_ref() == Some(&buf)) {
+            false
+        } else {
+            list.push(buf.downgrade());
+            true
+        }
+    });
+    if needs_hook {
+        buf.connect_changed(|b| {
+            if let Some(tag) = b.tag_table().lookup(TAG_NAME) {
+                apply_gtk_skill_highlight(b, &tag);
+            }
+        });
+    }
+}
+
 /// Registers native macOS components (the Metal GPU canvas surface) with the NSH host.
 #[cfg(target_os = "macos")]
 #[native_components(macos)]
@@ -496,6 +650,48 @@ impl DesignCore {
     /// Returns the perf report directory when macOS E2E frame-pacing telemetry is enabled.
     pub fn perf_report_dir() -> String {
         std::env::var("LANE_PERF_REPORT_DIR").unwrap_or_default()
+    }
+
+    /// Moves native keyboard focus into a hosted `<WebView>` widget on Linux GTK4 so
+    /// double-clicking a text element routes typing immediately to WebKitGTK `contentEditable`.
+    pub fn focus_webview_node(
+        node: nsh_core::element::NodeRef,
+        cx: &mut nsh_core::element::ModuleCx,
+    ) {
+        #[cfg(target_os = "linux")]
+        {
+            let id = node.0;
+            drop(cx.run_on_main_thread(move || {
+                if let Some(widget) = nsh_platform_linux::native_view(id) {
+                    focus_gtk_descendant(&widget);
+                }
+            }));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (node, cx);
+        }
+    }
+
+    /// Styles inline `$skill` and `/skill:` tokens inside a hosted Linux GTK4 composer `TextView`.
+    pub fn style_composer_node(
+        node: nsh_core::element::NodeRef,
+        accent_hex: String,
+        cx: &mut nsh_core::element::ModuleCx,
+    ) {
+        #[cfg(target_os = "linux")]
+        {
+            let id = node.0;
+            drop(cx.run_on_main_thread(move || {
+                if let Some(widget) = nsh_platform_linux::native_view(id) {
+                    attach_gtk_composer_highlight(&widget, &accent_hex);
+                }
+            }));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (node, accent_hex, cx);
+        }
     }
 
     /// Reads the primary shortcut modifier (Command on macOS, Control on Windows).
@@ -2409,16 +2605,10 @@ fn create_project_in_dir(root: &Path, name: &str) -> Result<DesignProjectSummary
         updated: Some(format!("{}", acp::now_ms() as u64)),
         archived: None,
         linked_repo: None,
-        pages: vec![
-            DesignCanvasPage {
-                id: "page-1".into(),
-                title: "Page 1".into(),
-            },
-            DesignCanvasPage {
-                id: "system".into(),
-                title: "System".into(),
-            },
-        ],
+        pages: vec![DesignCanvasPage {
+            id: "page-1".into(),
+            title: "Page 1".into(),
+        }],
         frames: vec![DesignFrame {
             id: "screen-1".into(),
             page: "page-1".into(),
@@ -3170,5 +3360,20 @@ mod tests {
             let _held = state().lock().unwrap();
             let _ = DesignCore::frame_server_origin();
         }
+    }
+
+    #[test]
+    fn composer_skill_token_ranges_and_hex_parse_match_unicode_offsets() {
+        assert_eq!(parse_hex_rgb("#2463eb|#242426").map(|(r, g, b)| (r.round() as i32, (g * 255.0).round() as u8, (b * 255.0).round() as u8)), Some((0, 0x63, 0xeb)));
+        assert_eq!(parse_hex_rgb("bad"), None);
+
+        let text = "Use $better-ui and (/skill:unslop) or foo$bar + café $design.v2!";
+        let ranges = find_composer_skill_token_ranges(text);
+        let chars: Vec<char> = text.chars().collect();
+        let tokens: Vec<String> = ranges
+            .into_iter()
+            .map(|(s, e)| chars[s as usize..e as usize].iter().collect())
+            .collect();
+        assert_eq!(tokens, vec!["$better-ui", "/skill:unslop", "$design.v2"]);
     }
 }

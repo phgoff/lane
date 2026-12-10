@@ -23,7 +23,7 @@ import {
 } from "../store/io";
 import { openExportedInBrowser, pickLocalDirectory } from "../store/workspace-extras";
 import type { DesignFrame } from "../types";
-import { basenamePath, dirnamePath, UiButton, UiIcon, UiIconButton, type IconName } from "../ui";
+import { basenamePath, dirnamePath, UiButton, UiIcon, UiIconButton, type IconName, SQUIRCLE } from "../ui";
 import { RepoSyncBar } from "./RepoSyncBar";
 
 const CTRL = "text-(--type-control-size)/(--type-control-leading)";
@@ -439,7 +439,7 @@ function ScopePillButton(props: {
     <Button
       testID={props.testID}
       onPress={props.onPress}
-      class="h-6 shrink-0 items-center justify-center rounded-md corner-squircle px-2 active:scale-[0.97]"
+      class={`h-6 shrink-0 items-center justify-center rounded-md ${SQUIRCLE} px-2 active:scale-[0.97]`}
       classList={{
         "bg-selection-row": props.active,
         "bg-transparent hover:bg-field": !props.active,
@@ -463,7 +463,7 @@ function ExportFormatTabs(props: {
   onChange: (next: ExportFormat) => void;
 }) {
   return (
-    <View class="flex-row items-center gap-0.5 rounded-lg corner-squircle bg-field p-0.5">
+    <View class={`flex-row items-center gap-0.5 rounded-lg ${SQUIRCLE} bg-field p-0.5`}>
       <Each of={EXPORT_FORMAT_OPTIONS} key={(opt) => opt.id}>
         {(opt) => {
           const isSelected = () => props.value === opt().id;
@@ -471,7 +471,7 @@ function ExportFormatTabs(props: {
             <Button
               testID={`export-format-${opt().id}`}
               onPress={() => props.onChange(opt().id)}
-              class="h-7 flex-1 items-center justify-center rounded-md corner-squircle px-1.5 active:scale-[0.97]"
+              class={`h-7 flex-1 items-center justify-center rounded-md ${SQUIRCLE} px-1.5 active:scale-[0.97]`}
               classList={{
                 "bg-selection-row": isSelected(),
                 "bg-transparent hover:bg-muted/60": !isSelected(),
@@ -509,7 +509,7 @@ function TokenFormatBar(props: {
               <Button
                 testID={`export-token-format-${opt().id}`}
                 onPress={() => props.onChange(opt().id)}
-                class="h-6 shrink-0 items-center justify-center rounded-md corner-squircle px-2.5 active:scale-[0.97]"
+                class={`h-6 shrink-0 items-center justify-center rounded-md ${SQUIRCLE} px-2.5 active:scale-[0.97]`}
                 classList={{
                   "bg-selection-row": isSelected(),
                   "bg-field hover:bg-muted/70": !isSelected(),
@@ -580,7 +580,7 @@ function ExportFrameList(props: {
 
       <View
         testID="export-frame-list"
-        class="overflow-hidden rounded-xl corner-squircle border border-hairline bg-card"
+        class={`overflow-hidden rounded-xl ${SQUIRCLE} border border-hairline bg-card`}
       >
         <If
           when={props.frames.length > 0}
@@ -684,7 +684,7 @@ function ExportCodePreview(props: {
           </If>
         </View>
         <If when={props.showThemeToggle}>
-          <View class="shrink-0 flex-row items-center gap-0.5 rounded-md corner-squircle bg-field p-0.5">
+          <View class={`shrink-0 flex-row items-center gap-0.5 rounded-md ${SQUIRCLE} bg-field p-0.5`}>
             <ScopePillButton
               testID="export-theme-light"
               label="Light"
@@ -701,7 +701,7 @@ function ExportCodePreview(props: {
         </If>
       </View>
 
-      <View class="overflow-hidden rounded-xl corner-squircle border border-hairline bg-card">
+      <View class={`overflow-hidden rounded-xl ${SQUIRCLE} border border-hairline bg-card`}>
         <If
           when={props.preview.ok}
           else={
@@ -751,7 +751,7 @@ function ExportDestinationRow(props: {
             onBlur={() => setUiInputFocused(false)}
             onChange={({ value }) => props.onChange(value)}
             onSubmit={props.onSubmit}
-            class={`h-8 w-full rounded-lg corner-squircle border border-hairline bg-field px-2.5 text-foreground focus:border-ring ${CTRL}`}
+            class={`h-8 w-full rounded-lg ${SQUIRCLE} border border-hairline bg-field px-2.5 text-foreground focus:border-ring ${CTRL}`}
           />
         </View>
         <UiButton
@@ -900,7 +900,7 @@ export function WorkspaceExportDialog(props: {
       testID="export-html-dialog"
       class="absolute inset-0 items-center justify-center bg-background/60 p-6"
     >
-      <View class="w-[520px] max-w-full overflow-hidden rounded-2xl corner-squircle border border-floating-border bg-popover shadow-lg">
+      <View class={`w-[520px] max-w-full overflow-hidden rounded-2xl ${SQUIRCLE} border border-floating-border bg-popover shadow-lg`}>
         <View class="flex-row items-start justify-between gap-3 border-b border-hairline px-4 py-3.5">
           <View class="min-w-0 flex-1 gap-0.5">
             <Text

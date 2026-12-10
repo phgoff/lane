@@ -10,7 +10,7 @@ import {
   referencesForProject,
   setActiveCompareRefId,
 } from "../store";
-import { UiButton, UiDivider, UiIcon, UiSelect } from "../ui";
+import { UiButton, UiDivider, UiIcon, UiSelect, SQUIRCLE } from "../ui";
 
 interface CompareChoice {
   id: string;
@@ -93,7 +93,7 @@ export function CompareReferenceModal(props: { slug: string }) {
   return (
     <View
       testID="compare-reference-modal"
-      class="border border-border bg-popover absolute top-4 right-4 bottom-4 left-4 rounded-xl corner-squircle shadow-[0_20px_60px_rgba(0,0,0,0.24)]"
+      class={`border border-border bg-popover absolute top-4 right-4 bottom-4 left-4 rounded-xl ${SQUIRCLE} shadow-[0_20px_60px_rgba(0,0,0,0.24)]`}
     >
       <View class="h-11 shrink-0 flex-row items-center justify-between gap-3 border-b border-hairline px-4">
         <View class="flex-row items-center gap-2 min-w-0">
@@ -138,7 +138,7 @@ export function CompareReferenceModal(props: { slug: string }) {
           </View>
 
           <View
-            class="flex-1 min-h-0 overflow-hidden border border-hairline bg-card rounded-lg corner-squircle"
+            class={`flex-1 min-h-0 overflow-hidden border border-hairline bg-card rounded-lg ${SQUIRCLE}`}
           >
             <If
               when={activeLiveUrl()}
@@ -178,7 +178,7 @@ export function CompareReferenceModal(props: { slug: string }) {
               items={choices().map((choice) => ({ value: choice.id, title: choice.label }))}
               value={selectedChoice()?.id ?? null}
               onChange={({ value }) => { if (value) setActiveCompareRefId(value); }}
-              popupClass="w-64 border p-1 shadow-md rounded-lg corner-squircle"
+              popupClass={`w-64 border p-1 shadow-md rounded-lg ${SQUIRCLE}`}
               itemClass="rounded-md focus:bg-field selected:bg-selection-row"
               renderItem={(item) => (
                 <View class="h-7 min-w-0 flex-row items-center gap-2 px-2">
@@ -205,7 +205,7 @@ export function CompareReferenceModal(props: { slug: string }) {
           </View>
 
           <View
-            class="flex-1 min-h-0 overflow-hidden border border-hairline bg-card items-center justify-center rounded-lg corner-squircle"
+            class={`flex-1 min-h-0 overflow-hidden border border-hairline bg-card items-center justify-center rounded-lg ${SQUIRCLE}`}
           >
             <If
               when={selectedChoice()}

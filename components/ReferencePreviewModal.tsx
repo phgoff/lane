@@ -1,6 +1,6 @@
 import { Image, Text, token, View } from "nsh";
 import { activeReferencePreview, closeReferencePreview } from "../store";
-import { UiButton, UiIcon, UiIconButton } from "../ui";
+import { UiButton, UiIcon, UiIconButton, SQUIRCLE } from "../ui";
 
 export function ReferencePreviewModal(props: { open: boolean }) {
   return (
@@ -8,7 +8,7 @@ export function ReferencePreviewModal(props: { open: boolean }) {
       {(item) => (
         <View testID="reference-preview-modal" class="absolute inset-0 z-50">
           <View testID="reference-preview-backdrop" class="absolute inset-0" style={{ backgroundColor: "rgba(0, 0, 0, 0.72)" }} onPressDown={closeReferencePreview} />
-          <View class="absolute top-8 right-12 bottom-8 left-12 flex-col overflow-hidden rounded-2xl corner-squircle border border-border bg-popover shadow-[0_20px_60px_rgba(0,0,0,0.28)]">
+          <View class={`absolute top-8 right-12 bottom-8 left-12 flex-col overflow-hidden rounded-2xl ${SQUIRCLE} border border-border bg-popover shadow-[0_20px_60px_rgba(0,0,0,0.28)]`}>
             <View class="h-11 shrink-0 flex-row items-center justify-between gap-2 border-b border-hairline px-4">
               <View class="flex-row items-center gap-2 flex-1 min-w-0">
                 <UiIcon name="Image" size={14} tone="icon-muted" />

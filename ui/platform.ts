@@ -23,6 +23,24 @@ export function isDesktopOs(os: string = platform.os): boolean {
   return os === "macos" || os === "windows" || os === "linux";
 }
 
+/**
+ * GTK4 (`nsh-platform-linux`) renders `corner-squircle` (`borderCurve: "continuous"`)
+ * by disabling fast widget clipping, replaying clipped subtrees 7-11x through Bezier
+ * masks, and baking offscreen shadows synchronously. Omit it on Linux so GTK4 uses
+ * native `gsk::RoundedRect` clips and cached nine-slice shadows.
+ */
+export function squircleClass(os: string = platform.os): string {
+  return isLinuxOs(os) ? "" : "corner-squircle";
+}
+
+export const SQUIRCLE = squircleClass();
+
+export function continuousCurve(os: string = platform.os): "continuous" | "circular" {
+  return isLinuxOs(os) ? "circular" : "continuous";
+}
+
+export const CONTINUOUS_CURVE = continuousCurve();
+
 export function isPrimaryModifier(
   mods?: ModifierFlagsLike | null,
   os: string = platform.os,

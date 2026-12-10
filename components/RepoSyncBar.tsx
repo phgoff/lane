@@ -7,7 +7,7 @@ import {
   pullRepoTokens,
   type RepoProfile,
 } from "../store/workspace-extras";
-import { basenamePath, UiButton, UiIcon } from "../ui";
+import { basenamePath, UiButton, UiIcon, SQUIRCLE } from "../ui";
 
 const CTRL = "text-(--type-control-size)/(--type-control-leading)";
 const CAP = "text-(--type-caption-size)/(--type-caption-leading)";
@@ -84,7 +84,7 @@ export function RepoSyncBar(props: {
   };
 
   return (
-    <View testID="repo-sync-bar" class="gap-2 rounded-xl corner-squircle border border-hairline bg-card px-3 py-2.5">
+    <View testID="repo-sync-bar" class={`gap-2 rounded-xl ${SQUIRCLE} border border-hairline bg-card px-3 py-2.5`}>
       <If
         when={linkedPath()}
         else={

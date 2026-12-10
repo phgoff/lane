@@ -49,13 +49,13 @@ import {
   type UpdateChannel,
   type UpdateState,
 } from "../store";
-import { formatShortcut, HarnessIcon, toolTooltip, UiButton, UiConfirmDelete, UiIcon, UiIconButton, UiInput, UiSegmented, UiSelect } from "../ui";
+import { formatShortcut, HarnessIcon, toolTooltip, UiButton, UiConfirmDelete, UiIcon, UiIconButton, UiInput, UiSegmented, UiSelect, SQUIRCLE } from "../ui";
 import { ThinkingOrb } from "../ui/ThinkingOrb";
 import { HARNESS_ICON_OPTIONS } from "../ui/Icons";
 import { UpdateReleaseNotesPopover } from "./UpdateReleaseNotesPopover";
 
 const AGENT_ROW_ICON_SIZE = 18;
-const SETTINGS_CARD = "rounded-xl corner-squircle border border-hairline bg-card px-3.5";
+const SETTINGS_CARD = `rounded-xl ${SQUIRCLE} border border-hairline bg-card px-3.5`;
 const SETTINGS_SECTION_TITLE = () =>
   `text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) font-[${token("weight-emphasis")}]`;
 const SETTINGS_ROW_TITLE = () =>
@@ -273,7 +273,7 @@ function SettingsSelect(props: SettingsSelectProps & { alignEnd?: boolean }) {
       itemClass="rounded px-2 py-1.5 text-foreground focus:bg-muted selected:bg-selection-row"
       trigger={
         <Button
-          class="h-8 w-full flex-row border border-transparent px-0 focus-visible:border-ring rounded-md corner-squircle"
+          class={`h-8 w-full flex-row border border-transparent px-0 focus-visible:border-ring rounded-md ${SQUIRCLE}`}
           style={{ width: "100%" }}
           classList={{ "justify-end": !!props.alignEnd, "justify-start": !props.alignEnd }}
         >
@@ -358,6 +358,8 @@ function SettingsToggle(props: {
   testID?: string;
   label: string;
   value: boolean;
+  disabled?: boolean;
+  tooltip?: ReturnType<typeof toolTooltip>;
   onChange: (checked: boolean) => void;
 }) {
   return (
@@ -365,8 +367,12 @@ function SettingsToggle(props: {
       testID={props.testID}
       accessibilityLabel={props.label}
       checked={props.value}
-      onChange={(event) => props.onChange(event.checked)}
-      trackClass="h-[18px] w-9 rounded-full bg-slider-track p-0.5 transition-colors checked:bg-accent"
+      disabled={props.disabled}
+      tooltip={props.tooltip}
+      onChange={(event) => {
+        if (!props.disabled) props.onChange(event.checked);
+      }}
+      trackClass="h-[18px] w-9 rounded-full bg-slider-track p-0.5 transition-colors checked:bg-accent disabled:opacity-40"
       thumbClass="h-3.5 w-5 rounded-full bg-switch-thumb shadow-xs transition-transform checked:translate-x-3"
     />
   );
@@ -436,7 +442,9 @@ function BuiltInAgentRow(props: {
       <SettingsToggle
         testID={`settings-agent-toggle-${props.harness.id}`}
         label={`Enable ${props.harness.label}`}
-        value={props.enabled}
+        value={missing() ? false : props.enabled}
+        disabled={missing()}
+        tooltip={missing() ? toolTooltip("Install adapter to enable") : undefined}
         onChange={props.onToggle}
       />
     </View>
@@ -709,7 +717,7 @@ function ShortcutKeys(props: { keys: string }) {
     <View class="shrink-0 flex-row items-center gap-1">
       <Each of={parts()} key={(part) => part}>
         {(part) => (
-          <View class="min-w-5 h-5 items-center justify-center rounded-sm corner-squircle bg-field px-1.5">
+          <View class={`min-w-5 h-5 items-center justify-center rounded-sm ${SQUIRCLE} bg-field px-1.5`}>
             <Text class="font-mono text-[11px]/[15px] text-muted-foreground tabular-nums">
               {part()}
             </Text>
@@ -730,7 +738,7 @@ function SecretInput(props: {
 }) {
   return (
     <View
-      class="h-7 w-full min-w-0 flex-row items-center gap-1 bg-field pl-2.5 pr-1 border border-hairline focus-within:border-ring rounded-md corner-squircle"
+      class={`h-7 w-full min-w-0 flex-row items-center gap-1 bg-field pl-2.5 pr-1 border border-hairline focus-within:border-ring rounded-md ${SQUIRCLE}`}
     >
       <Input
         value={props.value}
@@ -811,7 +819,7 @@ function formatDownloadMeta(received: number, total: number | null): string {
 
 function formatCurrentVersionLine(): string {
   const v = currentAppVersionInfo();
-  return v.build !== null ? `v${v.version} (build ${v.build})` : `v${v.version}`;
+  return `v${v.version}`;
 }
 
 function devBuildBadge(): string | null {
@@ -1297,11 +1305,17 @@ export function SettingsDialog() {
     }
     patchDraft({ disabledHarnesses: next });
   };
-  const standard = () => agentHarnesses().filter((harness) => !harness.custom);
+  const standard = () => {
+    const builtIns = agentHarnesses().filter((harness) => !harness.custom);
+    return [
+      ...builtIns.filter((harness) => harness.available),
+      ...builtIns.filter((harness) => !harness.available),
+    ];
+  };
   const agents = () => {
     const selected = draft().defaultHarness;
     const builtIns = standard()
-      .filter((harness) => isBuiltInEnabled(harness.id) || harness.id === selected)
+      .filter((harness) => (harness.available && isBuiltInEnabled(harness.id)) || harness.id === selected)
       .map((harness) => ({ value: harness.id, title: harness.label }));
     const customs = draft().customHarnesses
       .filter((harness) => harness.enabled !== false || harness.id === selected)
@@ -1544,7 +1558,7 @@ export function SettingsDialog() {
       closeOnEscape
       closeOnBackdropPress
       backdropClass="bg-black/35"
-      class="m-auto overflow-hidden border rounded-xl corner-squircle shadow-md"
+      class={`m-auto overflow-hidden border rounded-xl ${SQUIRCLE} shadow-md`}
       style={{
         ...glassStyle(),
         width: width(),
@@ -1778,7 +1792,7 @@ export function SettingsDialog() {
                                             tooltip={toolTooltip(option().label)}
                                             selected={selected()}
                                             onPress={() => patchHarness({ icon: option().id })}
-                                            class="size-8 shrink-0 items-center justify-center border active:scale-[0.96] focus-visible:border-ring rounded-md corner-squircle"
+                                            class={`size-8 shrink-0 items-center justify-center border active:scale-[0.96] focus-visible:border-ring rounded-md ${SQUIRCLE}`}
                                             classList={{
                                               "bg-selection-row border-accent": selected(),
                                               "bg-field border-hairline hover:bg-muted": !selected(),

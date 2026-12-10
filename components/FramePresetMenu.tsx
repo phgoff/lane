@@ -6,7 +6,7 @@ import {
   type DevicePresetSpec,
   profilesForGroup,
 } from "../ui/device-catalog";
-import { UiIcon } from "../ui";
+import { UiIcon, SQUIRCLE } from "../ui";
 
 export function FramePresetMenu(props: {
   onSelectPreset: (spec: DevicePresetSpec) => void;
@@ -35,7 +35,7 @@ export function FramePresetMenu(props: {
                 accessibilityLabel={`${group()} presets`}
                 onMouseEnter={() => activeGroup.set(group())}
                 onPress={() => activeGroup.set(group())}
-                class="h-7 flex-row items-center justify-between gap-2 px-2 rounded-[7px] corner-squircle"
+                class={`h-7 flex-row items-center justify-between gap-2 px-2 rounded-[7px] ${SQUIRCLE}`}
                 classList={{
                   "bg-muted": isActive(),
                   "hover:bg-field": !isActive(),
@@ -61,7 +61,7 @@ export function FramePresetMenu(props: {
               <Button
                 accessibilityLabel={`Add ${spec().label} (${spec().width} by ${spec().height})`}
                 onPress={() => props.onSelectPreset(spec())}
-                class="h-7 flex-row items-center justify-between gap-3 px-2.5 hover:bg-muted rounded-[7px] corner-squircle"
+                class={`h-7 flex-row items-center justify-between gap-3 px-2.5 hover:bg-muted rounded-[7px] ${SQUIRCLE}`}
               >
                 <Text
                   class="flex-1 text-left text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1"

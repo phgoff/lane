@@ -1,4 +1,5 @@
 import { type AnimatedNode, colorScheme, reduceMotion, Shader, token, View } from "nsh";
+import { isLinuxOs } from "../ui";
 
 const WORKING_BEAM_WGSL = `
 struct Uniforms {
@@ -135,6 +136,8 @@ export function FrameWorkingBeam(props: {
     return props.color ?? token("accent");
   };
 
+  const staticMotion = () => reduceMotion() || isLinuxOs();
+
   return (
     <If when={props.active}>
       <View
@@ -145,7 +148,7 @@ export function FrameWorkingBeam(props: {
         <Shader
           testID="frame-working-beam"
           source={FRAME_WORKING_BEAM_WGSL}
-          paused={reduceMotion()}
+          paused={staticMotion()}
           uniforms={{
             ink: ink(),
             box_x: props.boxX,
@@ -153,7 +156,7 @@ export function FrameWorkingBeam(props: {
             box_w: props.boxW,
             box_h: props.boxH,
             radius: props.radius,
-            motion: reduceMotion() ? 0 : 1,
+            motion: staticMotion() ? 0 : 1,
             dark: colorScheme() === "dark" ? 1 : 0,
           }}
           class="absolute inset-0 pointer-events-none"
@@ -208,15 +211,16 @@ export function RaceBuildingShimmer(props: {
   phaseOffset?: number;
   testID?: string;
 }) {
+  const staticMotion = () => reduceMotion() || isLinuxOs();
   return (
     <If when={props.active}>
       <Shader
         testID={props.testID ?? "race-building-shimmer"}
         source={RACE_BUILDING_SHIMMER_WGSL}
-        paused={reduceMotion()}
+        paused={staticMotion()}
         uniforms={{
           dark: colorScheme() === "dark" ? 1 : 0,
-          motion: reduceMotion() ? 0 : 1,
+          motion: staticMotion() ? 0 : 1,
           phase_offset: props.phaseOffset ?? 0,
         }}
         class="absolute inset-0 pointer-events-none"
@@ -233,6 +237,7 @@ export function FrameWorkingIndicator(props: {
   color?: string;
 }) {
   const width = () => Math.max(0, Math.floor(props.width ?? 72));
+  const staticMotion = () => reduceMotion() || isLinuxOs();
   const ink = () => {
     void colorScheme();
     return props.color ?? token("accent");
@@ -250,8 +255,8 @@ export function FrameWorkingIndicator(props: {
         <Shader
           testID="frame-working-dots"
           source={WORKING_BEAM_WGSL}
-          paused={reduceMotion()}
-          uniforms={{ ink: ink(), motion: reduceMotion() ? 0 : 1, left_align: props.fill ? 1 : 0 }}
+          paused={staticMotion()}
+          uniforms={{ ink: ink(), motion: staticMotion() ? 0 : 1, left_align: props.fill ? 1 : 0 }}
           class="h-[11px] pointer-events-none"
           classList={{ "absolute left-0 top-0": props.fill === true }}
           style={{ width: width() }}

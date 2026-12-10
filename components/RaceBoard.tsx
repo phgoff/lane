@@ -42,6 +42,7 @@ import {
   UiInput,
   UiSegmented,
   UiSelect,
+  SQUIRCLE,
 } from "../ui";
 import { SUBTLE_SCROLLBAR_THEME } from "../ui/scrollbar";
 import { FrameWorkingIndicator } from "./FrameWorkingIndicator";
@@ -769,7 +770,7 @@ export function RaceBoard(props: {
         <View
           accessibilityLabel="Race Board"
           testID="race-board"
-          class="pointer-events-auto flex-col border rounded-2xl corner-squircle shadow-lg overflow-hidden"
+          class={`pointer-events-auto flex-col border rounded-2xl ${SQUIRCLE} shadow-lg overflow-hidden`}
           style={{
             ...glassStyle(),
             width: cardWidth(),
@@ -1120,7 +1121,7 @@ export function RaceBoard(props: {
                   </View>
                 </View>
 
-                <View class="flex-row items-center justify-between gap-2 rounded-xl corner-squircle border border-hairline bg-card px-3 py-2">
+                <View class={`flex-row items-center justify-between gap-2 rounded-xl ${SQUIRCLE} border border-hairline bg-card px-3 py-2`}>
                   <View class="flex-1 min-w-0 gap-0.5">
                     <Text class={`text-foreground text-(--type-control-size)/(--type-control-leading) font-[${token("weight-emphasis")}]`}>
                       Blind arena
@@ -1146,7 +1147,7 @@ export function RaceBoard(props: {
                 <If
                   when={sessions().length > 0}
                   else={
-                    <View class="items-center justify-center gap-2 py-6 px-4 rounded-xl corner-squircle border border-hairline bg-card">
+                    <View class={`items-center justify-center gap-2 py-6 px-4 rounded-xl ${SQUIRCLE} border border-hairline bg-card`}>
                       <UiIcon name="GitCompare" size={18} tone="icon-muted" />
                       <Text class="text-muted-foreground text-center text-(--type-control-size)/(--type-control-leading)">
                         Compare multiple models side by side on the same screen.
@@ -1188,7 +1189,7 @@ export function RaceBoard(props: {
                       return (
                         <View
                           testID={`race-session-${session().raceId}`}
-                          class="overflow-hidden rounded-xl corner-squircle border border-hairline bg-card"
+                          class={`overflow-hidden rounded-xl ${SQUIRCLE} border border-hairline bg-card`}
                         >
                           <RaceSessionHeader
                             slug={props.slug}

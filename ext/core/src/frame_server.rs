@@ -32,6 +32,7 @@ const EARLY_PAUSE_SHIM_SCRIPT: &str = concat!(
     "const aRaf=new Map(),pRaf=new Map(),ints=new Map();",
     "const schedRaf=(id,cb)=>{const nativeId=oRAF((ts)=>{aRaf.delete(id);if(p){pRaf.set(id,cb);return;}cb(ts);});aRaf.set(id,{nativeId,cb});};",
     "if(oRAF&&oCAF){",
+    "window.__laneNativeRaf=oRAF;window.__laneNativeCaf=oCAF;",
     "window.requestAnimationFrame=(cb)=>{if(typeof cb!==\"function\")return 0;const id=rid++;if(p){pRaf.set(id,cb);return id;}schedRaf(id,cb);return id;};",
     "window.cancelAnimationFrame=(id)=>{pRaf.delete(id);const r=aRaf.get(id);if(r){aRaf.delete(id);oCAF(r.nativeId);return;}oCAF(id);};",
     "}",
@@ -92,6 +93,21 @@ pub(crate) fn find_chromium_binary() -> Option<PathBuf> {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        // Prefer direct browser binaries over distro wrapper scripts (such as Arch/Omarchy's
+        // `/usr/bin/chromium`, which injects user flags and extensions from chromium-flags.conf
+        // even into headless snapshot runs).
+        for direct in [
+            "/usr/lib/chromium/chromium",
+            "/usr/lib64/chromium/chromium",
+            "/opt/google/chrome/chrome",
+            "/opt/brave.com/brave/brave",
+            "/opt/microsoft/msedge/msedge",
+        ] {
+            let path = PathBuf::from(direct);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
         for name in [
             "google-chrome",
             "google-chrome-stable",
@@ -203,6 +219,9 @@ pub(crate) fn render_url_to_png_with_chromium(
         "--no-default-browser-check",
         "--disable-background-networking",
         "--disable-extensions",
+        "--disable-default-apps",
+        "--disable-sync",
+        "--mute-audio",
     ])
     .arg(format!("--user-data-dir={}", profile_dir.display()))
     .arg(format!("--window-size={w},{h}"))

@@ -14,7 +14,7 @@ import {
 import { frameThumbnailUrl, latestFrameThumbnailUrl, snapshotRevisionForPreview } from "../store/index";
 import { raceThumbnailUrl, type ViewportCamera } from "../store/snapshots";
 import type { DesignFrame } from "../types";
-import { formatShortcut, HarnessBadgeIcon, type IconName, UiButton, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
+import { formatShortcut, HarnessBadgeIcon, type IconName, UiButton, UiDivider, UiIcon, UiIconButton, UiPopover, SQUIRCLE } from "../ui";
 import { chromeOffsets } from "../ui/device-catalog";
 import {
   assertNever, createGestureDisplayLink, createGestureIdleWatcher, createThrottledPublisher,
@@ -593,12 +593,12 @@ function PreviewViewportMenu(props: {
       offset={4}
       closeOnEscape
       closeOnPressOutside
-      popupClass="w-56 gap-0.5 border p-1 shadow-md rounded-lg corner-squircle"
+      popupClass={`w-56 gap-0.5 border p-1 shadow-md rounded-lg ${SQUIRCLE}`}
       trigger={
         <Button
           testID="preview-viewport-menu"
           accessibilityLabel="Preview viewport dimensions"
-          class="h-7 shrink-0 flex-row items-center gap-1.5 rounded-md border px-2 hover:bg-card corner-squircle"
+          class={`h-7 shrink-0 flex-row items-center gap-1.5 rounded-md border px-2 hover:bg-card ${SQUIRCLE}`}
           classList={{
             "border-accent/50 bg-selection-row": isOverridden(),
             "border-hairline bg-field": !isOverridden(),
@@ -713,7 +713,7 @@ function PreviewCustomSizeBar(props: {
         onBlur={() => setFocused(false)}
         onChange={({ value }) => wDraft.set(value)}
         onSubmit={apply}
-        class={`h-6 w-20 rounded-md corner-squircle border border-hairline bg-field px-2 text-foreground tabular-nums focus:border-ring ${CTRL}`}
+        class={`h-6 w-20 rounded-md ${SQUIRCLE} border border-hairline bg-field px-2 text-foreground tabular-nums focus:border-ring ${CTRL}`}
       />
       <Text class={`text-muted-foreground ${CAP}`}>×</Text>
       <Input
@@ -724,7 +724,7 @@ function PreviewCustomSizeBar(props: {
         onBlur={() => setFocused(false)}
         onChange={({ value }) => hDraft.set(value)}
         onSubmit={apply}
-        class={`h-6 w-20 rounded-md corner-squircle border border-hairline bg-field px-2 text-foreground tabular-nums focus:border-ring ${CTRL}`}
+        class={`h-6 w-20 rounded-md ${SQUIRCLE} border border-hairline bg-field px-2 text-foreground tabular-nums focus:border-ring ${CTRL}`}
       />
       <UiButton testID="preview-custom-apply-btn" label="Apply" size="sm" variant="primary" onPress={apply} />
       <UiIconButton icon="X" size={11} accessibilityLabel="Close custom size bar" tooltip="Close" onPress={() => { setFocused(false); props.onClose(); }} class="size-6" />
@@ -738,12 +738,12 @@ function PreviewZoomControls(props: {
   cam: ReturnType<typeof createPreviewCamera>;
 }) {
   return (
-    <View testID="preview-zoom-controls" class="flex-row items-center gap-0.5 rounded-md border border-hairline bg-field p-0.5 corner-squircle">
+    <View testID="preview-zoom-controls" class={`flex-row items-center gap-0.5 rounded-md border border-hairline bg-field p-0.5 ${SQUIRCLE}`}>
       <UiIconButton testID="preview-zoom-out" icon="Minus" size={12} accessibilityLabel="Zoom out preview" tooltip={`Zoom out (${formatShortcut("mod+-")})`} onPress={() => props.cam.stepZoom(-1)} class="size-6" />
       <UiPopover
         open={props.open()} onOpenChange={(e) => props.onOpenChange(e.open)}
         placement="bottom" align="center" offset={4} closeOnEscape closeOnPressOutside
-        popupClass="w-40 gap-0.5 border p-1 shadow-md rounded-lg corner-squircle"
+        popupClass={`w-40 gap-0.5 border p-1 shadow-md rounded-lg ${SQUIRCLE}`}
         trigger={
           <Button testID="preview-zoom-menu" accessibilityLabel="Preview zoom level" class="h-6 min-w-14 flex-row items-center justify-center gap-1 rounded-sm px-1.5 hover:bg-card">
             <Text testID="preview-zoom-pct" class={`text-foreground ${CAP} tabular-nums`}>{`${props.cam.hudPct()}%`}</Text>
@@ -868,7 +868,7 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
     transitions.run(prevId, nextId, src, dst, pending?.toId === nextId ? pending.transition : "fade");
   });
 
-  const webViewConfig = () => ({ allowScroll: true, pick: false, theme: colorScheme() });
+  const webViewConfig = () => ({ allowScroll: true, pick: false, theme: colorScheme(), pauseMotion: false });
   effect(() => { const cfg = webViewConfig(); for (const ref of previewRefs.values()) syncFrameWebViewConfig(ref, cfg); });
 
   effect(() => {
@@ -944,9 +944,9 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
             <UiPopover
               open={openPopover() === "screen"} onOpenChange={(e) => openPopover.set(e.open ? "screen" : "none")}
               placement="bottom" align="start" offset={4} closeOnEscape closeOnPressOutside
-              popupClass="border p-1 shadow-md w-72 rounded-lg corner-squircle"
+              popupClass={`border p-1 shadow-md w-72 rounded-lg ${SQUIRCLE}`}
               trigger={
-                <Button testID="live-preview-model" accessibilityLabel="Select preview screen" class="h-7 min-w-0 shrink flex-row items-center gap-2 border border-border bg-card px-2.5 hover:bg-field max-w-90 rounded-md corner-squircle">
+                <Button testID="live-preview-model" accessibilityLabel="Select preview screen" class={`h-7 min-w-0 shrink flex-row items-center gap-2 border border-border bg-card px-2.5 hover:bg-field max-w-90 rounded-md ${SQUIRCLE}`}>
                   <If when={(() => { const c = candidate(), r = race(); return c && !(r && isRaceBlinded(r)) ? c : null; })()}>
                     {(item) => (
                       <HarnessBadgeIcon
@@ -1038,7 +1038,7 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
             </UiPopover>
             <If when={activeStates().length > 1}>
               <UiDivider vertical />
-              <View testID="preview-state-pills" class="shrink-0 flex-row items-center gap-0.5 rounded-md border border-hairline bg-field p-0.5 corner-squircle">
+              <View testID="preview-state-pills" class={`shrink-0 flex-row items-center gap-0.5 rounded-md border border-hairline bg-field p-0.5 ${SQUIRCLE}`}>
                 <Each of={activeStates()} key={(s) => s}>
                   {(s) => {
                     const sel = () => activeStateName() === s();
@@ -1046,7 +1046,7 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
                       <Button
                         testID={`preview-state-pill-${s()}`} accessibilityLabel={`Preview state ${s()}`} selected={sel()}
                         onPress={() => applyState(s())}
-                        class="h-6 px-2 items-center justify-center rounded-sm corner-squircle transition-transform duration-150 active:scale-[0.97]"
+                        class={`h-6 px-2 items-center justify-center rounded-sm ${SQUIRCLE} transition-transform duration-150 active:scale-[0.97]`}
                         classList={{ "bg-card border border-hairline": sel(), "bg-transparent hover:bg-selection-row": !sel() }}
                       >
                         <Text class={`${CAP} line-clamp-1`} classList={{ "text-foreground": sel(), "text-muted-foreground": !sel() }}>{s()}</Text>

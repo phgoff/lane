@@ -19,6 +19,7 @@ import type { CanvasReference, DesignComment, DesignFrame, FrameStatus, LayerKin
 import {
   formatShortcut, isPrimaryModifier, UiButton, UiDivider, UiIcon, UiIconButton, UiInput, UiPillField,
   UiPopover, UiPropRow, UiSegmented, UiSelect, type IconName, type ModifierFlagsLike,
+  SQUIRCLE,
 } from "../ui";
 import type { DevicePresetSpec } from "../ui/device-catalog";
 import { glassStyle } from "../ui/glass";
@@ -40,7 +41,6 @@ const LAYER_ROW_HEIGHT = 28;
 const LAYER_ROW_STEP = 30;
 const LAYER_MORE_STEP = 26;
 const EMPTY_LAYERS: LayerNode[] = [];
-const BODY = "text-(--type-body-size)/(--type-body-leading)";
 const CTRL = "text-(--type-control-size)/(--type-control-leading)";
 const CAP = "text-(--type-caption-size)/(--type-caption-leading)";
 const INSPECTOR_TABS = [
@@ -241,7 +241,7 @@ function TreeActionPopover(props: {
     <UiPopover
       open={props.open} onOpenChange={(e) => props.onOpenChange(e.open)}
       placement="bottom" align="end" offset={4} closeOnEscape closeOnPressOutside
-      popupClass={props.popupClass ?? "w-44 gap-0.5 border p-1 shadow-md rounded-lg corner-squircle"}
+      popupClass={props.popupClass ?? `w-44 gap-0.5 border p-1 shadow-md rounded-lg ${SQUIRCLE}`}
       trigger={
         <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel} class="size-5 items-center justify-center rounded bg-transparent">
           <View class="flex-row items-center gap-0.5">
@@ -332,8 +332,8 @@ function InspectorCommentsTab(props: { slug: string; agentWorking: boolean; comm
         when={visible().length > 0}
         else={
           <View class="flex-1 items-center justify-center px-4">
-            <Text class={`text-foreground ${BODY} font-[${token("weight-emphasis")}]`}>No comments</Text>
-            <Text class={`text-muted-foreground text-center pt-1 ${CTRL}`}>Press C and click a frame or the canvas to add a comment.</Text>
+            <Text class={`text-foreground ${CTRL} font-[${token("weight-emphasis")}]`}>No comments</Text>
+            <Text class={`text-muted-foreground text-center pt-1 ${CAP}`}>Press C and click a frame or the canvas to add a comment.</Text>
           </View>
         }
       >
@@ -343,7 +343,7 @@ function InspectorCommentsTab(props: { slug: string; agentWorking: boolean; comm
             const pinNum = () => pinMap().get(comment().id) ?? null;
             const isEditing = () => editing()?.id === comment().id;
             return (
-              <View class="mb-2 border p-2.5 gap-1.5 rounded-lg corner-squircle" style={{ ...glassStyle(), ...(isSel() ? { borderColor: token("accent") } : {}) }} classList={{ "opacity-60": comment().resolved }}>
+              <View class={`mb-2 border p-2.5 gap-1.5 rounded-lg ${SQUIRCLE}`} style={{ ...glassStyle(), ...(isSel() ? { borderColor: token("accent") } : {}) }} classList={{ "opacity-60": comment().resolved }}>
                 <View class="flex-row items-center justify-between gap-2">
                   <Button
                     testID={`comment-select-${comment().id}`}
@@ -359,8 +359,8 @@ function InspectorCommentsTab(props: { slug: string; agentWorking: boolean; comm
                         <Text class={`text-foreground ${CAP} tabular-nums font-[${token("weight-emphasis")}]`}>{`#${pinNum()}`}</Text>
                       </View>
                     </If>
-                    <Text class={`text-foreground ${BODY} line-clamp-1 font-[${token("weight-emphasis")}]`}>{comment().author}</Text>
-                    <Text class={`flex-1 text-left text-muted-foreground ${CTRL} line-clamp-1`}>{frameTitle(comment().frameId)}</Text>
+                    <Text class={`text-foreground ${CTRL} line-clamp-1 font-[${token("weight-emphasis")}]`}>{comment().author}</Text>
+                    <Text class={`flex-1 text-left text-muted-foreground ${CAP} line-clamp-1`}>{frameTitle(comment().frameId)}</Text>
                   </Button>
                   <If when={!isEditing()}>
                     <View class="flex-row items-center gap-0.5 shrink-0">
@@ -377,7 +377,7 @@ function InspectorCommentsTab(props: { slug: string; agentWorking: boolean; comm
                   </If>
                 </View>
 
-                <If when={isEditing()} else={<Text class={`text-foreground ${BODY}`}>{comment().body}</Text>}>
+                <If when={isEditing()} else={<Text class={`text-foreground ${CTRL}`}>{comment().body}</Text>}>
                   <View class="gap-1.5">
                     <UiInput value={editing()?.draft ?? ""} onChange={(draft) => editing.set({ id: comment().id, draft })} accessibilityLabel="Edit sidebar comment" />
                     <View class="flex-row items-center justify-end gap-1.5">
@@ -497,7 +497,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
             {INSPECTOR_TABS.map((tab) => (
               <Button testID={tab.testID} accessibilityLabel={tab.a11y} onPress={() => setInspectorTab(tab.id)} class="py-1">
                 <Text
-                  class={`${BODY} line-clamp-1 font-[${token(activeInspectorTab() === tab.id ? "weight-emphasis" : "weight-regular")}]`}
+                  class={`${CTRL} line-clamp-1 font-[${token(activeInspectorTab() === tab.id ? "weight-emphasis" : "weight-regular")}]`}
                   classList={{ "text-foreground": activeInspectorTab() === tab.id, "text-muted-foreground hover:text-foreground": activeInspectorTab() !== tab.id }}
                 >
                   {tab.label}
@@ -516,11 +516,11 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
             <Scroll testID="inspector-layer-tree" ref={autoScroll.setTreeScroll} onScroll={({ offset }) => autoScroll.onScroll(offset.y)} class="shrink-0 border-b border-hairline max-h-60">
               <View ref={autoScroll.setTreeContent} class="px-2 py-2 gap-0.5">
                 <View class="h-6 flex-row items-center justify-between px-1.5">
-                  <Text class={`text-muted-foreground ${CTRL}`}>{`${props.canvas.allPageFrames().length} ${props.canvas.allPageFrames().length === 1 ? "frame" : "frames"}`}</Text>
+                  <Text class={`text-muted-foreground ${CAP}`}>{`${props.canvas.allPageFrames().length} ${props.canvas.allPageFrames().length === 1 ? "frame" : "frames"}`}</Text>
                   <View class="flex-row items-center gap-0.5">
                     <UiPopover
                       open={props.popovers.presetOpen()} onOpenChange={(e) => props.popovers.setPresetOpen(e.open)}
-                      placement="left" align="start" offset={6} closeOnEscape closeOnPressOutside popupClass="border p-0 shadow-md rounded-xl corner-squircle"
+                      placement="left" align="start" offset={6} closeOnEscape closeOnPressOutside popupClass={`border p-0 shadow-md rounded-xl ${SQUIRCLE}`}
                       trigger={<Button accessibilityLabel="Add frame" disabled={props.agentWorking} tooltip="Add frame" class="size-5 items-center justify-center rounded hover:bg-field"><UiIcon name="Plus" size={12} tone="icon-muted" /></Button>}
                     >
                       <If when={props.popovers.presetOpen()}><FramePresetMenu onSelectPreset={props.actions.addPresetFrame} /></If>
@@ -568,7 +568,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                               class="flex-1 min-w-0 flex-row items-center gap-1.5"
                             >
                               <UiIcon name="Frame" size={12} tone={isSel() ? "foreground" : "icon-muted"} />
-                              <Text class={`flex-1 text-foreground ${CTRL} line-clamp-1 font-[${token("weight-light")}]`}>{frame().title}</Text>
+                              <Text class={`flex-1 text-foreground ${CAP} line-clamp-1`}>{frame().title}</Text>
                             </Button>
                             <If when={Boolean(frame().hidden)}><UiIcon name="EyeOff" size={11} tone="icon-muted" /></If>
                             <If when={Boolean(frame().locked)}><UiIcon name="Lock" size={11} tone="icon-muted" /></If>
@@ -608,8 +608,8 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                                       }}
                                       class="flex-1 min-w-0 flex-row items-center gap-1.5"
                                     >
-                                      <UiIcon name={layerIconName(layer().kind)} size={13} tone={picked() ? "foreground" : "icon-muted"} />
-                                      <Text class={`flex-1 text-foreground ${CTRL} line-clamp-1 font-[${token("weight-light")}]`}>{layer().label}</Text>
+                                      <UiIcon name={layerIconName(layer().kind)} size={12.5} tone={picked() ? "foreground" : "icon-muted"} />
+                                      <Text class={`flex-1 text-foreground ${CAP} line-clamp-1`}>{layer().label}</Text>
                                     </Button>
                                   </View>
                                 );
@@ -633,9 +633,9 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                     onPress={() => refsCollapsed.update((v) => !v)}
                     class="flex-1 min-w-0 flex-row items-center gap-1.5"
                   >
-                    <Text class={`text-muted-foreground ${CTRL}`}>References</Text>
+                    <Text class={`text-muted-foreground ${CAP}`}>References</Text>
                     <If when={props.canvas.allPageReferences().length > 0}>
-                      <Text class={`rounded bg-field px-1.5 text-muted-foreground ${CAP} line-clamp-1 tabular-nums`}>{String(props.canvas.allPageReferences().length)}</Text>
+                      <Text class="rounded bg-field px-1.5 text-muted-foreground text-[11px]/[14px] line-clamp-1 tabular-nums">{String(props.canvas.allPageReferences().length)}</Text>
                     </If>
                   </Button>
                   <View class="flex-row items-center gap-0.5">
@@ -662,10 +662,10 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                     {(r) => {
                       const menuKey = `ref:${r().id}`, sel = () => props.canvas.selectedRefId() === r().id;
                       return (
-                        <View onContextMenu={(e) => props.actions.referenceContextMenu(r(), e.pagePosition)} class="h-6 flex-row items-center gap-1.5 px-1.5 rounded-[5px] corner-squircle" classList={{ "bg-selection-row": sel(), "hover:bg-field": !sel(), "opacity-50": Boolean(r().hidden) }}>
+                        <View onContextMenu={(e) => props.actions.referenceContextMenu(r(), e.pagePosition)} class={`h-6 flex-row items-center gap-1.5 px-1.5 rounded-[5px] ${SQUIRCLE}`} classList={{ "bg-selection-row": sel(), "hover:bg-field": !sel(), "opacity-50": Boolean(r().hidden) }}>
                           <UiIcon name="Image" size={11} tone={sel() ? "accent" : "icon-muted"} />
                           <Button testID={`inspector-ref-row-${r().id}`} accessibilityLabel={`Focus reference ${r().title}`} onPress={() => props.actions.focusReference(r())} class="flex-1 min-w-0 flex-row items-center">
-                            <Text class={`flex-1 ${BODY} line-clamp-1`} classList={{ "text-accent": sel(), "text-foreground": !sel() }}>{r().title}</Text>
+                            <Text class={`flex-1 ${CAP} line-clamp-1`} classList={{ "text-accent": sel(), "text-foreground": !sel() }}>{r().title}</Text>
                           </Button>
                           <If when={Boolean(r().locked)}><UiIcon name="Lock" size={10} tone="icon-muted" /></If>
                           <TreeActionPopover
@@ -693,8 +693,8 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
               when={props.canvas.selectedFrame()}
               else={
                 <View class="gap-1.5 px-3 py-3">
-                  <Text class={`text-foreground ${BODY} font-[${token("weight-emphasis")}]`}>No selection</Text>
-                  <Text class={`text-muted-foreground ${CTRL}`}>Select a frame or element to inspect.</Text>
+                  <Text class={`text-foreground ${CAP} font-[${token("weight-emphasis")}]`}>No selection</Text>
+                  <Text class={`text-muted-foreground ${CAP}`}>Select a frame or element to inspect.</Text>
                 </View>
               }
             >
@@ -705,7 +705,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                     else={
                       <View class="pb-4">
                         <View class="border-b border-hairline px-3 py-3 gap-2">
-                          <Text class={`text-foreground pb-0.5 ${BODY} font-[${token("weight-emphasis")}]`}>Frame</Text>
+                          <Text class={`text-foreground pb-0.5 ${CAP} font-[${token("weight-emphasis")}]`}>Frame</Text>
                           <UiPropRow label="Name">
                             <UiPillField value={frame().title} disabled={props.agentWorking} onChange={(title) => updateFrame(props.slug, frame().id, { title })} placeholder="Frame title" accessibilityLabel="Frame title" />
                           </UiPropRow>
@@ -713,6 +713,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                           <ScrubNumberRow label="Height" accessibilityLabel="Frame height" value={frame().height} min={32} max={2560} disabled={props.agentWorking || Boolean(frame().locked)} onChange={(height) => updateFrame(props.slug, frame().id, { height })} />
                           <UiPropRow label="Status">
                             <UiSegmented<FrameStatus>
+                              dense
                               class="flex-1"
                               options={frame().status === "rejected" ? [{ id: "draft", label: "Draft" }, { id: "approved", label: "Approved" }, { id: "rejected", label: "Rejected" }] : [{ id: "draft", label: "Draft" }, { id: "approved", label: "Approved" }]}
                               value={frame().status} disabled={props.agentWorking} onChange={(status) => setFrameStatus(props.slug, frame().id, status)}
@@ -721,7 +722,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                         </View>
 
                         <View class="px-3 py-3 gap-2">
-                          <Text class={`text-foreground pb-0.5 ${BODY} font-[${token("weight-emphasis")}]`}>Appearance</Text>
+                          <Text class={`text-foreground pb-0.5 ${CAP} font-[${token("weight-emphasis")}]`}>Appearance</Text>
                           <UiPropRow label="Background">
                             <ColorTokenPopover
                               slug={props.slug} open={bgTokensOpen()} onOpenChange={(o) => bgTokensOpen.set(o)} preferHex
@@ -748,10 +749,10 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                               popupClass="w-52 gap-0.5 border p-1 shadow-md"
                               itemClass="rounded-md px-2 py-1.5 text-foreground focus:bg-muted selected:bg-selection-row"
                               trigger={
-                                <Button disabled={props.agentWorking || Boolean(frame().locked)} class="h-7 flex-1 flex-row items-center justify-between gap-1.5 rounded-lg corner-squircle bg-field px-2 border border-hairline hover:bg-muted focus-visible:border-ring">
+                                <Button disabled={props.agentWorking || Boolean(frame().locked)} class={`h-7 flex-1 flex-row items-center justify-between gap-1.5 rounded-lg ${SQUIRCLE} bg-field px-2 border border-hairline hover:bg-muted focus-visible:border-ring`}>
                                   <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
                                     <UiIcon name="Type" size={11.5} tone="icon-muted" />
-                                    <Text class={`flex-1 text-left text-foreground ${CTRL} line-clamp-1`}>{primaryFontLabel(frameFonts()[frame().id])}</Text>
+                                    <Text class={`flex-1 text-left text-foreground ${CAP} line-clamp-1`}>{primaryFontLabel(frameFonts()[frame().id])}</Text>
                                   </View>
                                   <UiIcon name="ChevronDown" size={11} tone="icon-muted" />
                                 </Button>
