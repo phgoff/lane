@@ -36,7 +36,7 @@ Download prebuilt releases from [GitHub Releases](https://github.com/phgoff/lane
 - **Windows (x64).** `Lane-<version>-windows-x86_64-setup.exe` or portable `Lane-<version>-windows-x86_64.zip`.
 - **Linux (x64).** `Lane-<version>-linux-x86_64.tar.gz` or `Lane-<version>-linux-x86_64.deb`.
 
-Lane checks for Ed25519-signed in-app updates via `nsh/updater` with binary delta patches between Stable releases. Switch between **Stable** and **Nightly** channels in **Settings, Updates**.
+Lane checks for Ed25519-signed in-app updates via `nsh/updater` with binary delta patches between Stable releases. Switch between **Stable** and **Nightly** channels or enable automatic installs in **Settings, Updates**.
 
 ## Built-in ACP agents
 
@@ -48,45 +48,32 @@ Lane checks for Ed25519-signed in-app updates via `nsh/updater` with binary delt
 | Grok Build | `grok agent stdio` |
 | OpenCode | `opencode acp` |
 | Pi | `pi-acp` |
-| Custom ACP | Any ACP CLI configured in Settings, Agents |
+| Custom ACP | Any ACP CLI configured in Settings, Agents & ACP |
 
 ## Capabilities
 
-- **Native cross-platform canvas.** Renders live native webview artboards (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) with GPU-cached thumbnails, continuous edge auto-pan, device chrome, and light and dark switching.
+- **Native cross-platform canvas.** Renders live native webview artboards (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) with GPU-cached thumbnails, continuous edge auto-pan, device chrome, light and dark switching, and responsive viewport size presets in Live Preview.
 - **Figma roundtrip and multi-format export.** Imports frames and tokens from Figma URLs or zero-token pasted Figma SVG and JSON, plus local HTML, SVG, DTCG JSON, and CSS token files. Exports standalone offline HTML prototypes with a screen switcher and theme bar, pure-vector Figma SVG, React with Tailwind v4, SwiftUI views, PNG, and design tokens in CSS, Tailwind, W3C DTCG, SwiftUI, and Figma Variables JSON.
-- **Local repo sync and reusable components.** Links any Lane project to a local Git repository to pull brand tokens from CSS or JSON and export React, SwiftUI, or HTML files into the codebase. Saves selected canvas elements as reusable `_components/*.html` fragments and inserts them across frames.
-- **Race Board and Blind Arena (`⌘R` / `Ctrl+R`).** Runs Antigravity, Claude Code, Codex, Grok Build, OpenCode, Pi, or custom ACP agents side by side on the same screen with live step progress, elapsed-time telemetry, Blind Arena masking, WCAG audit badges, and 16:9 Race Card PNG export.
+- **Local repo sync and reusable components.** Links any Lane project to a local Git repository to pull brand tokens from CSS or JSON and export React, SwiftUI, or HTML files into the codebase. Saves selected canvas elements as reusable HTML component fragments and inserts them across frames.
+- **Race Board and Blind Arena (`⌘R` / `Ctrl+R`).** Runs Antigravity, Claude Code, Codex, Grok Build, OpenCode, Pi, or custom ACP agents side by side per page with live step progress, elapsed-time telemetry, Blind Arena masking, WCAG audit badges, and 16:9 Race Card PNG export.
 - **Multi-agent squad.** Runs multiple agents across frames in parallel with live DOM element picking, inline text editing, and canvas cursors.
 - **Native AI assets (`generate_asset`).** Built-in xAI Grok Imagine (`grok-imagine-image-2.0` text-to-image and image-to-image editing), fal.ai, and Gemini providers with automatic cutout and trim.
 - **Skill auto-discovery (`$` and `/`).** Searches project and personal `SKILL.md` directories (`.agents`, Claude, Codex, OpenCode, Grok) and injects attached skills into every ACP agent.
 - **OKLCH design system and Rust audit.** Stores W3C DTCG tokens in `_system/tokens.json`, edits styles live in the inspector, and runs WCAG contrast, icon, and layout checks.
 - **Durable SQLite state.** Stores chat history in `~/.config/lane/state.db` (WAL mode) with incremental writes and FTS5 search.
 
-## Architecture and project layout
+## Architecture
 
 Lane pairs a Rust core (`ext/core`) with a TSX UI running on Native Shell (`nsh >= 0.9.0`, QuickJS with native AppKit, Win32, and GTK4 widgets).
 
 - **`ext/core/`** contains project storage, SQLite chat state, ACP process management, loopback MCP server, Figma and code import and export, AI asset generation, snapshot rendering, and WCAG and layout audits.
 - **`pages/`, `components/`, `store/`, `ui/`, `desktop/`** contain the reactive TSX interface, cross-platform shortcuts and menus, and OS adapters (`ui/platform.ts`).
 
-Each Lane project is a plain folder of readable files:
-
-```text
-my-project/
-├── manifest.json          # Project metadata, frames, device profiles, and canvas layout
-├── design.md              # Project design guidelines shared with agents
-├── _system/
-│   └── tokens.json        # W3C DTCG OKLCH design tokens (light and dark)
-├── pages/
-│   └── *.html             # Editable screen artboards
-├── _races/                # Race Board runs and Blind Arena variants
-├── _refs/                 # Pinned reference images and metadata
-└── assets/                # Generated, imported, and cropped visual assets
-```
+Each Lane project is a plain folder of readable HTML screens, W3C DTCG JSON tokens, markdown guidelines, and local assets, with no proprietary binary format.
 
 ## MCP
 
-Connect external MCP servers (`stdio` or `http`) in **Settings, MCP**. External coding agents can connect to Lane's built-in loopback MCP server (`list_projects`, `get_context`, `apply_changes`, `get_design_spec`, `get_design_tokens`, `get_design_screenshot`, `generate_asset`, and more).
+Connect external MCP servers (`stdio` or `http`) in **Settings, MCP Servers**. External coding agents can connect to Lane's built-in loopback MCP server (`list_projects`, `get_context`, `apply_changes`, `get_design_spec`, `get_design_tokens`, `get_design_screenshot`, `generate_asset`, and more).
 
 Read [docs/PLUGINS.md](docs/PLUGINS.md) for MCP setup and the full tool list.
 
@@ -101,7 +88,7 @@ Read [docs/PLUGINS.md](docs/PLUGINS.md) for MCP setup and the full tool list.
 - **OS build dependencies**
   - macOS 14 or newer: Xcode Command Line Tools
   - Windows 10 or newer: Visual Studio Build Tools (C++ workload) and WebView2 Runtime
-  - Linux: GTK 4.14+ and WebKitGTK 6.0 (`sudo apt install libgtk-4-dev libwebkitgtk-6.0-dev clang`)
+  - Linux: GTK 4.14+, WebKitGTK 6.0, and Wayland client headers (`sudo apt install libgtk-4-dev libwebkitgtk-6.0-dev libwayland-dev clang`)
 
 ### Common commands
 
