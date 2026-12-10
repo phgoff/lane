@@ -21,7 +21,7 @@ import {
   modelsForHarness,
   pickerHarnesses,
   projectBySlug,
-  racesForProject,
+  racesForPage,
   referencesForProject,
   restoreRaceForProject,
   runRaceCandidatesForProject,
@@ -468,18 +468,6 @@ function RaceCandidateRow(props: {
           candidate={props.candidate}
           index={props.index}
         />
-
-        <If when={isActive()}>
-          <View class="h-6 shrink-0 flex-row items-center gap-1.5 px-1.5">
-            <View class="size-1.5 rounded-full bg-live" />
-            <Text
-              class={`text-live text-(--type-caption-size)/(--type-caption-leading) font-[${token("weight-emphasis")}]`}
-              accessibilityLiveRegion="polite"
-            >
-              Active
-            </Text>
-          </View>
-        </If>
       </View>
 
       <If when={showInlineDetails()}>
@@ -528,7 +516,9 @@ export function RaceBoard(props: {
   rightOffset?: number;
   onFocusRace?: (raceId: string) => void;
 }) {
-  const initialHasActive = racesForProject(props.slug).some(
+  const currentPageId = () =>
+    activePageId() || projectBySlug(props.slug)?.project.pages[0]?.id || "page-1";
+  const initialHasActive = racesForPage(props.slug, currentPageId()).some(
     (race) => race.status !== "discarded" && !isRaceArchived(props.slug, race.raceId),
   );
   const activeTab = signal<RaceBoardTab>(initialHasActive ? "runs" : "setup");
@@ -552,13 +542,16 @@ export function RaceBoard(props: {
   });
 
   const screens = () =>
-    (projectBySlug(props.slug)?.project.frames ?? []).filter((frame) => !frame.hidden);
+    (projectBySlug(props.slug)?.project.frames ?? []).filter(
+      (frame) => !frame.hidden && frame.page === currentPageId(),
+    );
   const targetScreen = () =>
     screens().find((frame) => frame.id === screenId()) ??
-    screens().find((frame) => frame.page === activePageId()) ??
     screens()[0];
   const references = () =>
-    referencesForProject(props.slug).filter((reference) => reference.src.trim());
+    referencesForProject(props.slug).filter(
+      (reference) => reference.src.trim() && reference.page === currentPageId(),
+    );
   const reference = () => references().find((item) => item.id === referenceId());
   const resolvedViewport = (): RaceViewportSpec | null => {
     const mode = viewportMode();
@@ -597,11 +590,11 @@ export function RaceBoard(props: {
   const slots = signal<DraftRaceSlot[]>(initialRaceDraftSlots());
 
   const sessions = () =>
-    racesForProject(props.slug).filter(
+    racesForPage(props.slug, currentPageId()).filter(
       (s) => s.status !== "discarded" && !isRaceArchived(props.slug, s.raceId),
     );
   const archivedSessions = () =>
-    racesForProject(props.slug).filter(
+    racesForPage(props.slug, currentPageId()).filter(
       (s) => s.status !== "discarded" && isRaceArchived(props.slug, s.raceId),
     );
 
@@ -667,6 +660,7 @@ export function RaceBoard(props: {
     const context = [
       prompt,
       `Target screen: ${screen.title} [${screen.id}] (${screen.file}). Make changes to this screen. Keep other screens unchanged.`,
+      `Target page: [${screen.page}]`,
       vpLine,
       ref
         ? `Reference: ${ref.title} [${ref.id}] (${ref.src}). Inspect this reference with your image tools before editing. If you cannot view it, report that limitation instead of claiming a visual match.`

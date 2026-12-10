@@ -708,7 +708,7 @@ export function ProjectWorkspace(props: { slug: string }) {
     return new Set([cur && frames.some((f) => f.id === cur) ? cur : last.id]);
   });
 
-  const canvasRaceLayouts = createCanvasRaceLayouts(props.slug, pageFrames);
+  const canvasRaceLayouts = createCanvasRaceLayouts(props.slug, pageFrames, activePageId);
   const showGhostBuildingFrame = computed(() => isTurnBusy() && pageFrames().length === 0 && canvasRaceLayouts().length === 0);
   effect(() => { const id = activeCommentId(); if (foreground() && id && !showResolvedPins() && commentsForProject(props.slug).some((c) => c.id === id && c.resolved)) setActiveCommentId(null); });
 

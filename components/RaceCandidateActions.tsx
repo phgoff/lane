@@ -36,7 +36,7 @@ export function RaceCandidateActions(props: {
     : "size-6 rounded-md hover:bg-field";
   const buttonChrome = props.onCanvas
     ? "h-5.5 flex-row items-center gap-1 rounded-md px-1.5 active:scale-[0.97] hover:bg-selection-row disabled:opacity-40"
-    : "h-6 flex-row items-center rounded-md px-2 active:scale-[0.97] hover:bg-field disabled:opacity-35";
+    : "h-6 w-[62px] flex-row items-center justify-center rounded-md px-2 active:scale-[0.97] hover:bg-field disabled:opacity-35";
 
   return (
     <View class="shrink-0 flex-row items-center gap-0.5">
@@ -59,7 +59,21 @@ export function RaceCandidateActions(props: {
         }}
         class={iconChrome}
       />
-      <If when={!isActive()}>
+      <If
+        when={!isActive()}
+        else={
+          <If when={!props.onCanvas}>
+            <View class="h-6 w-[62px] shrink-0 items-center justify-center px-2">
+              <Text
+                class={`text-live ${CAP} font-[${token("weight-emphasis")}]`}
+                accessibilityLiveRegion="polite"
+              >
+                Active
+              </Text>
+            </View>
+          </If>
+        }
+      >
         <If
           when={props.compact}
           else={

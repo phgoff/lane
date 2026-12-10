@@ -16,7 +16,7 @@ import {
 } from "../bridge/race";
 import { formatCompactModelName } from "../components/model-label";
 import type {
-  AgentActivityStep, ChatAgent, ChatCompaction, ChatHandoff, ChatMessage, ChatSession, LayerNode, McpSearchCard,
+  AgentActivityStep, ChatAgent, ChatCompaction, ChatHandoff, ChatMessage, ChatSession, DesignFrame, LayerNode, McpSearchCard,
   PickedElement, ReasoningEffort, TraceStep, TurnChange, TurnUsage,
 } from "../types";
 import { classifyCanvasActivity, formatSelectorLabel, type AgentCanvasActivity, type AgentCanvasPhase } from "../ui/activity-classifier";
@@ -3029,6 +3029,36 @@ export function racesForProject(slug: string): RaceSession[] {
     racesFingerprintByProject.set(slug, "[]");
     return [];
   }
+}
+
+export function resolveRacePageId(
+  race: Pick<RaceSession, "targetPageId" | "targetFrameId" | "targetFile">,
+  frames: readonly Pick<DesignFrame, "id" | "file" | "page">[],
+  defaultPageId: string,
+): string {
+  const explicit = race.targetPageId?.trim();
+  if (explicit) return explicit;
+  if (race.targetFrameId) {
+    const byId = frames.find((f) => f.id === race.targetFrameId);
+    if (byId?.page) return byId.page;
+  }
+  if (race.targetFile) {
+    const byFile = frames.find((f) => f.file === race.targetFile);
+    if (byFile?.page) return byFile.page;
+  }
+  return defaultPageId;
+}
+
+export function raceBelongsToPage(slug: string, race: RaceSession, pageId?: string): boolean {
+  const project = projectBySlug(slug)?.project;
+  const frames = project?.frames ?? [];
+  const defaultPageId = project?.pages[0]?.id ?? "page-1";
+  const resolvedPage = pageId || activePageId() || defaultPageId;
+  return resolveRacePageId(race, frames, defaultPageId) === resolvedPage;
+}
+
+export function racesForPage(slug: string, pageId?: string): RaceSession[] {
+  return racesForProject(slug).filter((race) => raceBelongsToPage(slug, race, pageId));
 }
 
 export const isRaceRunning = (session: RaceSession): boolean =>
