@@ -696,7 +696,7 @@ export function RaceBoard(props: {
     const winH = windowSize().height || 840;
     const maxH = Math.max(320, winH - 120);
     if (activeTab() === "setup") {
-      const setupH = 442 + Math.max(0, slots().length - 2) * 34;
+      const setupH = 462 + Math.max(0, slots().length - 2) * 34;
       return Math.min(setupH, maxH);
     }
     return Math.min(500, maxH);
@@ -1127,24 +1127,6 @@ export function RaceBoard(props: {
                     thumbClass="h-3.5 w-5 rounded-full bg-switch-thumb shadow-xs transition-transform checked:translate-x-3"
                   />
                 </View>
-
-                <View class="flex-row items-center justify-end gap-2 pt-1">
-                  <UiButton
-                    label="Prepare race"
-                    size="sm"
-                    variant="secondary"
-                    disabled={!promptDraft().trim() || !targetScreen() || slots().length < 2}
-                    onPress={launchRace}
-                  />
-                  <UiButton
-                    label="Start race"
-                    icon="Play"
-                    size="sm"
-                    variant="primary"
-                    disabled={!promptDraft().trim() || !targetScreen() || slots().length < 2}
-                    onPress={launchAndRunRace}
-                  />
-                </View>
               </View>
             </If>
 
@@ -1325,6 +1307,26 @@ export function RaceBoard(props: {
               </View>
             </If>
           </Scroll>
+
+          <If when={activeTab() === "setup"}>
+            <View class="shrink-0 flex-row items-center justify-end gap-2 border-t border-hairline px-3.5 py-2.5">
+              <UiButton
+                label="Prepare race"
+                size="sm"
+                variant="secondary"
+                disabled={!promptDraft().trim() || !targetScreen() || slots().length < 2}
+                onPress={launchRace}
+              />
+              <UiButton
+                label="Start race"
+                icon="Play"
+                size="sm"
+                variant="primary"
+                disabled={!promptDraft().trim() || !targetScreen() || slots().length < 2}
+                onPress={launchAndRunRace}
+              />
+            </View>
+          </If>
         </View>
       </If>
     </View>

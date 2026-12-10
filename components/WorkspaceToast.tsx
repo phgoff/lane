@@ -30,7 +30,7 @@ function toastBadgeSpec(tone: ToastTone): {
   return {
     icon: "Info",
     iconTone: "icon",
-    badgeClass: "bg-field border border-hairline",
+    badgeClass: "bg-field",
     strokeWidth: 1.8,
   };
 }
@@ -55,7 +55,7 @@ export function WorkspaceToastBanner(props: {
     >
       <View
         testID="workspace-toast"
-        class="min-w-[220px] max-w-[440px] flex-row items-start gap-2.5 border py-2 pl-2.5 pr-2 rounded-[10px] corner-squircle shadow-md"
+        class="max-w-[440px] flex-row items-start gap-2.5 border py-2 pl-2.5 pr-2 rounded-[10px] corner-squircle shadow-md"
         classList={{ "border-destructive/40": isError() }}
         style={isError() ? { ...glassStyle(), borderColor: undefined } : glassStyle()}
       >
