@@ -110,6 +110,59 @@ jobs:
             [ -n "$MATCH" ]
           }
 
+          classify_failed_ci_run() {
+            local run_id="$1"
+            local jobs_json
+            jobs_json=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" 2>/dev/null || echo '{"jobs":[]}')
+            printf '%s' "$jobs_json" | python3 -c '
+          import json, sys
+
+          jobs = json.load(sys.stdin).get("jobs") or []
+          non_gate = [j for j in jobs if j.get("name") != "CI Gate"]
+          if not non_gate:
+              print("code_failure")
+              sys.exit(0)
+
+          abandoned = []
+          for j in non_gate:
+              conc = j.get("conclusion") or ""
+              if conc in ("success", "skipped", "neutral"):
+                  continue
+              runner_id = j.get("runner_id") or 0
+              runner_name = (j.get("runner_name") or "").strip()
+              steps = j.get("steps") or []
+              if not runner_id and not runner_name and len(steps) == 0 and conc in ("cancelled", "failure", "timed_out"):
+                  abandoned.append(j.get("name", ""))
+              else:
+                  print("code_failure")
+                  sys.exit(0)
+
+          if not abandoned:
+              print("code_failure")
+              sys.exit(0)
+
+          by_name = {j.get("name"): j for j in non_gate}
+          ubuntu_verify_jobs = {
+              "Static, NSH & privacy audit",
+              "Rust tests & clippy",
+              "TLA+ state-machine models",
+              "NSH check, build & headless tests",
+          }
+          if (
+              by_name.get("Detect change scope", {}).get("conclusion") == "success"
+              and by_name.get("Static, NSH & privacy audit", {}).get("conclusion") == "success"
+              and all(name not in ubuntu_verify_jobs for name in abandoned)
+              and all(
+                  by_name.get(name, {}).get("conclusion") in ("success", "skipped")
+                  for name in ubuntu_verify_jobs
+              )
+          ):
+              print("abandoned_all_linux_ok")
+          else:
+              print("abandoned_need_verify")
+          '
+          }
+
           if has_green_ci_gate; then
             echo "ci_verified=true" >> "$GITHUB_OUTPUT"
             echo "CI Gate already passed on ${GITHUB_SHA}; skipping redundant verify job."
@@ -122,6 +175,7 @@ jobs:
           POLL_SECS=15
           ELAPSED=0
           WAITED=0
+          RETRY_GRACE_USED=0
 
           while true; do
             RUNS_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&per_page=10" 2>/dev/null || echo '{"workflow_runs":[]}')
@@ -148,7 +202,9 @@ jobs:
               exit 0
             fi
 
-            LATEST_CONCLUSION=$(printf '%s' "$RUNS_JSON" | python3 -c 'import json,sys; runs=[r for r in json.load(sys.stdin).get("workflow_runs",[]) if r.get("status")=="completed"]; print(runs[0].get("conclusion","") if runs else "")')
+            LATEST_META=$(printf '%s' "$RUNS_JSON" | python3 -c 'import json,sys; runs=[r for r in json.load(sys.stdin).get("workflow_runs",[]) if r.get("status")=="completed"]; print((str(runs[0].get("id") or "") + "|" + str(runs[0].get("conclusion") or "")) if runs else "|")')
+            LATEST_RUN_ID="${LATEST_META%%|*}"
+            LATEST_CONCLUSION="${LATEST_META#*|}"
             if [ "$LATEST_CONCLUSION" = "success" ]; then
               sleep 3
               if has_green_ci_gate; then
@@ -159,8 +215,33 @@ jobs:
             fi
 
             if [ "$LATEST_CONCLUSION" = "failure" ] || [ "$LATEST_CONCLUSION" = "timed_out" ] || [ "$LATEST_CONCLUSION" = "startup_failure" ] || [ "$LATEST_CONCLUSION" = "action_required" ]; then
-              echo "ERROR: CI workflow failed on ${GITHUB_SHA} (conclusion=${LATEST_CONCLUSION}); aborting release." >&2
-              exit 1
+              FAILURE_CLASS="code_failure"
+              if [ -n "$LATEST_RUN_ID" ]; then
+                FAILURE_CLASS=$(classify_failed_ci_run "$LATEST_RUN_ID")
+              fi
+
+              if [ "$FAILURE_CLASS" = "code_failure" ]; then
+                echo "ERROR: CI workflow failed on ${GITHUB_SHA} (run=${LATEST_RUN_ID:-unknown}, conclusion=${LATEST_CONCLUSION}); aborting release." >&2
+                exit 1
+              fi
+
+              if [ "$RETRY_GRACE_USED" -eq 0 ] && [ "$ELAPSED" -lt "$MAX_WAIT_SECS" ]; then
+                echo "CI run ${LATEST_RUN_ID} failed solely from zero-step runner abandonment (${FAILURE_CLASS}); waiting 25s for auto-retry..."
+                RETRY_GRACE_USED=1
+                sleep 25
+                ELAPSED=$((ELAPSED + 25))
+                continue
+              fi
+
+              if [ "$FAILURE_CLASS" = "abandoned_all_linux_ok" ]; then
+                echo "CI run ${LATEST_RUN_ID} only lost a non-Linux runner in queue; Linux verification passed and package builds all 3 OSes. Proceeding with ci_verified=true."
+                echo "ci_verified=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+
+              echo "CI run ${LATEST_RUN_ID} lost an Ubuntu verification runner in queue; falling back to verify job."
+              echo "ci_verified=false" >> "$GITHUB_OUTPUT"
+              exit 0
             fi
 
             echo "ci_verified=false" >> "$GITHUB_OUTPUT"
@@ -218,12 +299,13 @@ jobs:
     env:
       CARGO_PROFILE_RUNNER_LTO: thin
       CARGO_PROFILE_RUNNER_CODEGEN_UNITS: "16"
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
     strategy:
       fail-fast: false
       matrix:
         include:
           - label: macOS arm64
-            os: macos-15
+            os: macos-26
             target: macos
             artifact: lane-macos-aarch64
           - label: Windows x86_64
