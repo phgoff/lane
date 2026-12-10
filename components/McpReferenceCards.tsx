@@ -2,7 +2,7 @@ import { computed, effect, Image, signal, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import { cardThumbnailUrl } from "../store";
 import type { McpSearchCard } from "../types";
-import { toolTooltip, UiIcon } from "../ui";
+import { toolTooltip, UiIcon, SQUIRCLE } from "../ui";
 
 type GridMode = "collapsed" | "preview" | "all";
 const PLATFORM_BADGES: Record<string, string> = { ios: "iOS", web: "Web", site: "Site" };
@@ -44,7 +44,7 @@ function McpReferenceCardItem(props: {
   const badge = () => formatPlatformBadge(props.card.platform);
 
   return (
-    <View testID={`mcp-card-${props.card.id}`} class="flex-1 min-w-0 overflow-hidden border border-hairline bg-card rounded-lg corner-squircle">
+    <View testID={`mcp-card-${props.card.id}`} class={`flex-1 min-w-0 overflow-hidden border border-hairline bg-card rounded-lg ${SQUIRCLE}`}>
       <Button
         testID={`mcp-card-preview-${props.card.id}`} accessibilityLabel={`Preview ${primaryTitle()}`}
         tooltip={toolTooltip("Click to preview reference")} onPress={() => props.onPreview(props.card)}
@@ -80,7 +80,7 @@ function McpReferenceCardItem(props: {
           <Button
             testID={`mcp-card-prompt-${props.card.id}`} accessibilityLabel="Attach to prompt" tooltip={toolTooltip("Attach to prompt (@ref)")}
             onPress={() => props.onAttachPrompt(props.card)}
-            class="flex-1 min-w-0 h-6 flex-row items-center justify-center gap-1 px-1.5 rounded-md corner-squircle border border-hairline bg-field hover:bg-muted"
+            class={`flex-1 min-w-0 h-6 flex-row items-center justify-center gap-1 px-1.5 rounded-md ${SQUIRCLE} border border-hairline bg-field hover:bg-muted`}
           >
             <UiIcon name="Plus" size={10.5} tone="icon-muted" />
             <Text class="text-foreground text-[11px] leading-[14px] line-clamp-1">Prompt</Text>
@@ -88,7 +88,7 @@ function McpReferenceCardItem(props: {
           <Button
             testID={`mcp-card-canvas-${props.card.id}`} accessibilityLabel="Pin to canvas" tooltip={toolTooltip("Pin to canvas")}
             onPress={() => props.onAttachFrame(props.card)}
-            class="flex-1 min-w-0 h-6 flex-row items-center justify-center gap-1 px-1.5 rounded-md corner-squircle border border-hairline bg-field hover:bg-muted"
+            class={`flex-1 min-w-0 h-6 flex-row items-center justify-center gap-1 px-1.5 rounded-md ${SQUIRCLE} border border-hairline bg-field hover:bg-muted`}
           >
             <UiIcon name="Frame" size={10.5} tone="icon-muted" />
             <Text class="text-foreground text-[11px] leading-[14px] line-clamp-1">Canvas</Text>

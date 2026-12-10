@@ -1,7 +1,7 @@
 import { effect, Scroll, signal, Text, token, View, windowSize, type ScrollRef } from "nsh";
 import { Button } from "nsh/base";
 import type { SkillSummary } from "../types";
-import { toolTooltip, UiIconButton } from "../ui";
+import { toolTooltip, UiIconButton, SQUIRCLE } from "../ui";
 import { glassStyle } from "../ui/glass";
 import { SUBTLE_SCROLLBAR_THEME } from "../ui/scrollbar";
 
@@ -80,7 +80,7 @@ export function ChatSkillPicker(props: {
         testID="chat-skill-picker"
         focusable={false}
         onPressDown={() => {}}
-        class="min-h-0 border absolute z-50 rounded-xl corner-squircle shadow-md overflow-hidden"
+        class={`min-h-0 border absolute z-50 rounded-xl ${SQUIRCLE} shadow-md overflow-hidden`}
         style={{
           ...glassStyle(),
           left: props.docked ? 12 : 0,
@@ -168,7 +168,7 @@ export function ChatSkillPicker(props: {
                       tooltip={toolTooltip(fullTooltip(), "right")}
                       onMouseEnter={() => props.onHoverIndex(idx())}
                       onPress={() => props.onSelect(skill())}
-                      class="h-[46px] w-full min-w-0 px-2.5 py-1 rounded-lg corner-squircle justify-center gap-0.5"
+                      class={`h-[46px] w-full min-w-0 px-2.5 py-1 rounded-lg ${SQUIRCLE} justify-center gap-0.5`}
                       classList={{
                         "bg-selection-row": isActive(),
                         "bg-transparent": !isActive(),

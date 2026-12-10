@@ -4,7 +4,7 @@ import {
   agentHarnessLabel, customHarnessBadge, formatCompactTokens, harnessIconId, projectBySlug, selectPreviewFrame,
 } from "../store";
 import type { ChatCompaction, ChatHandoff, TurnChange } from "../types";
-import { basenamePath, HarnessBadgeIcon, UiButton, UiIcon } from "../ui";
+import { basenamePath, HarnessBadgeIcon, UiButton, UiIcon, SQUIRCLE } from "../ui";
 import { formatCompactModelName } from "./model-label";
 
 const captionCls = "text-(--type-caption-size)/(--type-caption-leading)";
@@ -31,7 +31,7 @@ export function TurnChangesBar(props: {
   };
 
   return (
-    <View testID="chat-turn-changes" class="border border-hairline bg-field/80 rounded-lg corner-squircle overflow-hidden">
+    <View testID="chat-turn-changes" class={`border border-hairline bg-field/80 rounded-lg ${SQUIRCLE} overflow-hidden`}>
       <View class="flex-row items-center justify-between gap-2 px-2 py-1">
         <Button
           accessibilityLabel={expanded() ? "Hide changed files" : "Show changed files"} selected={expanded()}
@@ -186,7 +186,7 @@ export function ChatCompactionDivider(props: { compaction: ChatCompaction }) {
         <View class="h-px min-w-1.5 flex-1 bg-hairline" />
       </View>
       <If when={expanded() && hasSummary()}>
-        <View testID="chat-compaction-summary" class="rounded-lg corner-squircle border border-hairline bg-field/80 px-2.5 py-2">
+        <View testID="chat-compaction-summary" class={`rounded-lg ${SQUIRCLE} border border-hairline bg-field/80 px-2.5 py-2`}>
           <Text class={`text-muted-foreground ${captionCls}`}>{summaryText()}</Text>
         </View>
       </If>

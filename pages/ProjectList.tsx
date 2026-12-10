@@ -33,7 +33,7 @@ import {
   setProjectArchived,
 } from "../store";
 import type { DesignProjectSummary } from "../types";
-import { isDesktopOs, UiButton, UiDivider, UiIcon, UiInput, UiPopover } from "../ui";
+import { isDesktopOs, UiButton, UiDivider, UiIcon, UiInput, UiPopover, SQUIRCLE } from "../ui";
 
 const FILTER_THRESHOLD = 8;
 
@@ -109,7 +109,7 @@ function ProjectRow(props: {
         open={menuOpen()}
         onOpenChange={(e) => menuOpen.set(e.open)}
         placement="bottom"
-        popupClass="w-40 gap-0.5 border p-1 rounded-[10px] corner-squircle shadow-md"
+        popupClass={`w-40 gap-0.5 border p-1 rounded-[10px] ${SQUIRCLE} shadow-md`}
         trigger={
           <Button
             testID={`project-actions-${props.item.slug}`}
@@ -385,12 +385,12 @@ export function ProjectList() {
               }}
             >
               <View
-                class="min-h-0 p-px bg-border rounded-[10px] corner-squircle shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
+                class={`min-h-0 p-px bg-border rounded-[10px] ${SQUIRCLE} shadow-[0_1px_2px_rgba(0,0,0,0.04)]`}
                 classList={{ "flex-1": recentCardHeight() === undefined }}
                 style={recentCardHeight() !== undefined ? { height: recentCardHeight() } : undefined}
               >
                 <View
-                  class="flex-1 min-h-0 overflow-hidden bg-card rounded-[9px] corner-squircle"
+                  class={`flex-1 min-h-0 overflow-hidden bg-card rounded-[9px] ${SQUIRCLE}`}
                 >
                   <Scroll
                     ref={(node) => { recentScroll = node; }}
@@ -457,7 +457,7 @@ export function ProjectList() {
         <Dialog
           open={newOpen()}
           onOpenChange={(e) => newOpen.set(e.open)}
-          class="m-auto w-96 gap-3 border p-5 rounded-xl corner-squircle shadow-md"
+          class={`m-auto w-96 gap-3 border p-5 rounded-xl ${SQUIRCLE} shadow-md`}
           style={glassStyle()}
           backdropClass="bg-black/50"
         >
@@ -498,7 +498,7 @@ export function ProjectList() {
           onOpenChange={(e) => {
             if (!e.open) renamingItem.set(null);
           }}
-          class="m-auto w-96 gap-3 border p-5 rounded-xl corner-squircle shadow-md"
+          class={`m-auto w-96 gap-3 border p-5 rounded-xl ${SQUIRCLE} shadow-md`}
           style={glassStyle()}
           backdropClass="bg-black/50"
         >

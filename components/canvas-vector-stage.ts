@@ -11,10 +11,13 @@ import {
 } from "../store";
 import {
   frameSnapshotKeyFor, hasFrameThumbnail, hasSnapshotTilesReady, scheduleFrameSnapshotCapture,
-  SNAPSHOT_TILE_MIN_HEIGHT, snapshotRevisionForPreview,
+  snapshotRevisionForPreview,
 } from "../store/index";
 import { currentLoopbackOrigin } from "../store/projects";
-import { hasRaceThumbnail, isFrameInPaddedViewport, scheduleRaceSnapshotCapture, snapshotEpochForProject } from "../store/snapshots";
+import {
+  hasRaceThumbnail, isFrameInPaddedViewport, needsSnapshotTiles,
+  scheduleRaceSnapshotCapture, snapshotEpochForProject,
+} from "../store/snapshots";
 import type { DesignFrame } from "../types";
 import { chromeOffsets } from "../ui/device-catalog";
 import { isMacOs } from "../ui/platform";
@@ -54,7 +57,7 @@ function isLargeProjectFrameCached(
   theme: ReturnType<typeof colorScheme>,
 ): boolean {
   if (!hasFrameThumbnail(slug, frame, rev, theme)) return false;
-  return frame.height <= SNAPSHOT_TILE_MIN_HEIGHT || hasSnapshotTilesReady(slug, frameSnapshotKeyFor(frame, rev, theme));
+  return !needsSnapshotTiles(frame.height) || hasSnapshotTilesReady(slug, frameSnapshotKeyFor(frame, rev, theme));
 }
 
 function scheduleVisibleFrameSnapshots(
@@ -426,11 +429,23 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
   effect(() => {
     if (!deps.isRustSource() || !camera.initialCameraReady() || isGesturing()) return;
     const theme = colorScheme();
-    scheduleVisibleFrameSnapshots(deps.slug, deps.pageFrames(), deps.selectedFrameIdSet(), camera.viewportCamera(), theme);
+    const metal = Boolean(deps.useMetalCanvas?.());
+    // On Linux and Windows (`!metal`), live WebViews already render active frames directly;
+    // avoid spawning heavy background headless Chromium captures for frames that are mounted live.
+    const liveIds = metal ? EMPTY_SET : liveFrameIds();
+    const framesToCapture = metal
+      ? deps.pageFrames()
+      : deps.pageFrames().filter((f) => !liveIds.has(f.id));
+    if (framesToCapture.length > 0) {
+      scheduleVisibleFrameSnapshots(deps.slug, framesToCapture, deps.selectedFrameIdSet(), camera.viewportCamera(), theme);
+    }
+    const liveRaceKeys = metal ? EMPTY_SET : liveRaceCandidateKeys();
     for (const r of deps.canvasRaceLayouts()) {
       if (r.race.status === "running") continue;
       for (const c of r.race.candidates) {
         if (c.status !== "running") {
+          const candKey = `${r.race.raceId}:${c.candidateId}`;
+          if (!metal && liveRaceKeys.has(candKey)) continue;
           scheduleRaceSnapshotCapture(deps.slug, r.race.raceId, c.candidateId, r.candFile, theme, r.candW, r.candH, c.revision ?? 0);
         }
       }

@@ -2,7 +2,7 @@ import { computed, Image, View } from "nsh";
 import {
   hasSnapshotTilesReady,
   isFrameInPaddedViewport,
-  SNAPSHOT_TILE_MIN_HEIGHT,
+  needsSnapshotTiles,
   snapshotKeyFromUrl,
   snapshotTilesForBaseUrl,
   type SnapshotTile,
@@ -34,7 +34,7 @@ export function CanvasFrameTiles(props: CanvasFrameTilesProps) {
     if (props.active && !props.active()) return [];
     const url = props.baseUrl();
     const h = props.height();
-    if (!url || h <= SNAPSHOT_TILE_MIN_HEIGHT) return [];
+    if (!url || !needsSnapshotTiles(h)) return [];
     const key = snapshotKeyFromUrl(url);
     if (!key || !hasSnapshotTilesReady(props.slug, key)) return [];
     return snapshotTilesForBaseUrl(url, h);

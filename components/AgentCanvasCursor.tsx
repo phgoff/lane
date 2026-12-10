@@ -4,7 +4,7 @@ import {
 } from "nsh";
 import { customHarnessBadge, harnessIconId, type AgentCanvasPhase, type AgentElementTarget } from "../store/agent";
 import type { LayerNode } from "../types";
-import { HarnessBadgeIcon } from "../ui";
+import { CONTINUOUS_CURVE, HarnessBadgeIcon } from "../ui";
 import { tintRgba } from "../ui/thinking-orbs-engine";
 
 export interface AgentCursorTrack {
@@ -719,7 +719,7 @@ export function GhostBuildingArtboard(props: {
 }) {
   return (
     <View testID="ghost-building-artboard" class="absolute pointer-events-none" style={{ left: props.left, top: props.top, width: props.width, height: props.height }}>
-      <View class="absolute inset-0 overflow-hidden px-6 pt-14 pb-8 justify-between bg-background" style={{ borderRadius: 24, borderCurve: "continuous" }}>
+      <View class="absolute inset-0 overflow-hidden px-6 pt-14 pb-8 justify-between bg-background" style={{ borderRadius: 24, borderCurve: CONTINUOUS_CURVE }}>
         <View class="gap-3">
           <View class="flex-row items-center justify-between">
             <View class="h-3 w-20 rounded-full bg-field" />

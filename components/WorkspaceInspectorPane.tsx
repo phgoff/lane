@@ -19,6 +19,7 @@ import type { CanvasReference, DesignComment, DesignFrame, FrameStatus, LayerKin
 import {
   formatShortcut, isPrimaryModifier, UiButton, UiDivider, UiIcon, UiIconButton, UiInput, UiPillField,
   UiPopover, UiPropRow, UiSegmented, UiSelect, type IconName, type ModifierFlagsLike,
+  SQUIRCLE,
 } from "../ui";
 import type { DevicePresetSpec } from "../ui/device-catalog";
 import { glassStyle } from "../ui/glass";
@@ -241,7 +242,7 @@ function TreeActionPopover(props: {
     <UiPopover
       open={props.open} onOpenChange={(e) => props.onOpenChange(e.open)}
       placement="bottom" align="end" offset={4} closeOnEscape closeOnPressOutside
-      popupClass={props.popupClass ?? "w-44 gap-0.5 border p-1 shadow-md rounded-lg corner-squircle"}
+      popupClass={props.popupClass ?? `w-44 gap-0.5 border p-1 shadow-md rounded-lg ${SQUIRCLE}`}
       trigger={
         <Button testID={props.testID} accessibilityLabel={props.accessibilityLabel} class="size-5 items-center justify-center rounded bg-transparent">
           <View class="flex-row items-center gap-0.5">
@@ -343,7 +344,7 @@ function InspectorCommentsTab(props: { slug: string; agentWorking: boolean; comm
             const pinNum = () => pinMap().get(comment().id) ?? null;
             const isEditing = () => editing()?.id === comment().id;
             return (
-              <View class="mb-2 border p-2.5 gap-1.5 rounded-lg corner-squircle" style={{ ...glassStyle(), ...(isSel() ? { borderColor: token("accent") } : {}) }} classList={{ "opacity-60": comment().resolved }}>
+              <View class={`mb-2 border p-2.5 gap-1.5 rounded-lg ${SQUIRCLE}`} style={{ ...glassStyle(), ...(isSel() ? { borderColor: token("accent") } : {}) }} classList={{ "opacity-60": comment().resolved }}>
                 <View class="flex-row items-center justify-between gap-2">
                   <Button
                     testID={`comment-select-${comment().id}`}
@@ -520,7 +521,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                   <View class="flex-row items-center gap-0.5">
                     <UiPopover
                       open={props.popovers.presetOpen()} onOpenChange={(e) => props.popovers.setPresetOpen(e.open)}
-                      placement="left" align="start" offset={6} closeOnEscape closeOnPressOutside popupClass="border p-0 shadow-md rounded-xl corner-squircle"
+                      placement="left" align="start" offset={6} closeOnEscape closeOnPressOutside popupClass={`border p-0 shadow-md rounded-xl ${SQUIRCLE}`}
                       trigger={<Button accessibilityLabel="Add frame" disabled={props.agentWorking} tooltip="Add frame" class="size-5 items-center justify-center rounded hover:bg-field"><UiIcon name="Plus" size={12} tone="icon-muted" /></Button>}
                     >
                       <If when={props.popovers.presetOpen()}><FramePresetMenu onSelectPreset={props.actions.addPresetFrame} /></If>
@@ -662,7 +663,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                     {(r) => {
                       const menuKey = `ref:${r().id}`, sel = () => props.canvas.selectedRefId() === r().id;
                       return (
-                        <View onContextMenu={(e) => props.actions.referenceContextMenu(r(), e.pagePosition)} class="h-6 flex-row items-center gap-1.5 px-1.5 rounded-[5px] corner-squircle" classList={{ "bg-selection-row": sel(), "hover:bg-field": !sel(), "opacity-50": Boolean(r().hidden) }}>
+                        <View onContextMenu={(e) => props.actions.referenceContextMenu(r(), e.pagePosition)} class={`h-6 flex-row items-center gap-1.5 px-1.5 rounded-[5px] ${SQUIRCLE}`} classList={{ "bg-selection-row": sel(), "hover:bg-field": !sel(), "opacity-50": Boolean(r().hidden) }}>
                           <UiIcon name="Image" size={11} tone={sel() ? "accent" : "icon-muted"} />
                           <Button testID={`inspector-ref-row-${r().id}`} accessibilityLabel={`Focus reference ${r().title}`} onPress={() => props.actions.focusReference(r())} class="flex-1 min-w-0 flex-row items-center">
                             <Text class={`flex-1 ${BODY} line-clamp-1`} classList={{ "text-accent": sel(), "text-foreground": !sel() }}>{r().title}</Text>
@@ -748,7 +749,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                               popupClass="w-52 gap-0.5 border p-1 shadow-md"
                               itemClass="rounded-md px-2 py-1.5 text-foreground focus:bg-muted selected:bg-selection-row"
                               trigger={
-                                <Button disabled={props.agentWorking || Boolean(frame().locked)} class="h-7 flex-1 flex-row items-center justify-between gap-1.5 rounded-lg corner-squircle bg-field px-2 border border-hairline hover:bg-muted focus-visible:border-ring">
+                                <Button disabled={props.agentWorking || Boolean(frame().locked)} class={`h-7 flex-1 flex-row items-center justify-between gap-1.5 rounded-lg ${SQUIRCLE} bg-field px-2 border border-hairline hover:bg-muted focus-visible:border-ring`}>
                                   <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
                                     <UiIcon name="Type" size={11.5} tone="icon-muted" />
                                     <Text class={`flex-1 text-left text-foreground ${CTRL} line-clamp-1`}>{primaryFontLabel(frameFonts()[frame().id])}</Text>

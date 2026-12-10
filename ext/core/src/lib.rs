@@ -475,6 +475,22 @@ fn win_key_held(vk: u16) -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn focus_gtk_descendant(widget: &nsh_platform_linux::gtk4::Widget) -> bool {
+    use nsh_platform_linux::gtk4::prelude::WidgetExt;
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if c.is_focusable() && c.grab_focus() {
+            return true;
+        }
+        if focus_gtk_descendant(&c) {
+            return true;
+        }
+        child = c.next_sibling();
+    }
+    false
+}
+
 /// Registers native macOS components (the Metal GPU canvas surface) with the NSH host.
 #[cfg(target_os = "macos")]
 #[native_components(macos)]
@@ -496,6 +512,27 @@ impl DesignCore {
     /// Returns the perf report directory when macOS E2E frame-pacing telemetry is enabled.
     pub fn perf_report_dir() -> String {
         std::env::var("LANE_PERF_REPORT_DIR").unwrap_or_default()
+    }
+
+    /// Moves native keyboard focus into a hosted `<WebView>` widget on Linux GTK4 so
+    /// double-clicking a text element routes typing immediately to WebKitGTK `contentEditable`.
+    pub fn focus_webview_node(
+        node: nsh_core::element::NodeRef,
+        cx: &mut nsh_core::element::ModuleCx,
+    ) {
+        #[cfg(target_os = "linux")]
+        {
+            let id = node.0;
+            drop(cx.run_on_main_thread(move || {
+                if let Some(widget) = nsh_platform_linux::native_view(id) {
+                    focus_gtk_descendant(&widget);
+                }
+            }));
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (node, cx);
+        }
     }
 
     /// Reads the primary shortcut modifier (Command on macOS, Control on Windows).

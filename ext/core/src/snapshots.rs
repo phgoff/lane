@@ -27,7 +27,10 @@ const MAX_MIP1_WIDTH: u32 = 1440;
 const MAX_MIP1_HEIGHT: u32 = 16384;
 const MIN_MIP_SOURCE_DIM: u32 = 16;
 const MTIME_TOUCH_INTERVAL_SECS: u64 = 3600;
+#[cfg(target_os = "macos")]
 const CAPTURE_WORKERS: usize = 3;
+#[cfg(not(target_os = "macos"))]
+const CAPTURE_WORKERS: usize = 1;
 const CACHE_BYTES_UNINIT: u64 = u64::MAX;
 const MAX_CACHED_MANIFESTS: usize = 64;
 const MAX_CACHED_SLUG_INDICES: usize = 128;
@@ -492,6 +495,7 @@ pub fn list_tiled_snapshots(cache_root: &Path, slug: &str) -> Result<Vec<String>
     Ok(list_snapshot_index(cache_root, slug)?.tiled_keys)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn has_complete_snapshot_set(cache_root: &Path, slug: &str, key: &str, height: i32) -> Result<bool, String> {
     if resolve_snapshot_path_existing(cache_root, slug, key)?.is_none() {
         return Ok(false);
@@ -502,6 +506,20 @@ fn has_complete_snapshot_set(cache_root: &Path, slug: &str, key: &str, height: i
         }
     }
     Ok(true)
+}
+
+/// Checks whether the platform's expected snapshot artifacts already exist on disk.
+/// macOS captures overview + vertical `-rN` tile strips; Linux and Windows capture a single overview PNG.
+fn has_complete_platform_snapshot_set(cache_root: &Path, slug: &str, key: &str, height: i32) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        has_complete_snapshot_set(cache_root, slug, key, height)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = height;
+        Ok(resolve_snapshot_path_existing(cache_root, slug, key)?.is_some())
+    }
 }
 
 pub fn save_snapshot(cache_root: &Path, slug: &str, key: &str, image_bytes: &[u8]) -> Result<String, String> {
@@ -1365,7 +1383,7 @@ struct TiledCaptureJob {
 
 fn enqueue_tiled_capture(job: TiledCaptureJob) -> Result<String, String> {
     let cache_root = crate::paths::resolve_cache_root();
-    if has_complete_snapshot_set(&cache_root, &job.slug, &job.key, job.height)? {
+    if has_complete_platform_snapshot_set(&cache_root, &job.slug, &job.key, job.height)? {
         return Ok(job.key);
     }
     let dedup_key = format!("{}/{}", job.slug, job.key);
@@ -2498,5 +2516,30 @@ mod tests {
 
         // Already-present key returns immediately even with a zero timeout.
         assert!(wait_for_snapshot_ready(root.path(), "demo", key, 0).unwrap());
+    }
+
+    #[test]
+    fn platform_snapshot_completeness_matches_target_tiling_support() {
+        let root = tempfile::tempdir().unwrap();
+        let png = STANDARD.decode(TEST_PNG).unwrap();
+        let key = "wk-platform-rev1-light-393x852";
+
+        assert!(!has_complete_platform_snapshot_set(root.path(), "demo", key, 852).unwrap());
+
+        save_snapshot(root.path(), "demo", key, &png).unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            assert!(!has_complete_platform_snapshot_set(root.path(), "demo", key, 852).unwrap());
+            for tile_idx in 0..expected_tile_count(852) {
+                save_snapshot(root.path(), "demo", &format!("{key}{TILE_SUFFIX}{tile_idx}"), &png).unwrap();
+            }
+            assert!(has_complete_platform_snapshot_set(root.path(), "demo", key, 852).unwrap());
+            assert_eq!(CAPTURE_WORKERS, 3);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(has_complete_platform_snapshot_set(root.path(), "demo", key, 852).unwrap());
+            assert_eq!(CAPTURE_WORKERS, 1);
+        }
     }
 }

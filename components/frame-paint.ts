@@ -51,8 +51,9 @@ export function trackFramePaint() {
           await ref.evaluate(`
             new Promise(resolve => {
               const fallback = setTimeout(() => resolve(true), 220);
+              const raf = window.__laneNativeRaf || requestAnimationFrame;
               (document.fonts ? document.fonts.ready : Promise.resolve()).then(() =>
-                requestAnimationFrame(() => requestAnimationFrame(() => {
+                raf(() => raf(() => {
                   clearTimeout(fallback);
                   resolve(true);
                 }))

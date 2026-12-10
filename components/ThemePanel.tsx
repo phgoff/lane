@@ -13,7 +13,7 @@ import {
   setThemePreviewMode,
   studioTokensForProject,
 } from "../store";
-import { UiIconButton, UiSectionTitle, UiSegmented, UiPopover } from "../ui";
+import { UiIconButton, UiSectionTitle, UiSegmented, UiPopover, SQUIRCLE } from "../ui";
 
 const TOKEN_GROUPS = [
   { raw: "Surfaces", title: "Surfaces" },
@@ -95,14 +95,14 @@ export function ThemePanel(props: {
                         offset={10}
                         closeOnEscape
                         closeOnPressOutside
-                        popupClass="w-64 gap-2.5 border p-3 rounded-xl corner-squircle shadow-md"
+                        popupClass={`w-64 gap-2.5 border p-3 rounded-xl ${SQUIRCLE} shadow-md`}
                         trigger={
                           <Button
                             onPress={() => {
                               selectedRoleKey.set(role().key);
                             }}
                             accessibilityLabel={`Edit ${role().label}`}
-                            class="h-6 w-full flex-row items-center justify-between px-1.5 rounded-md corner-squircle"
+                            class={`h-6 w-full flex-row items-center justify-between px-1.5 rounded-md ${SQUIRCLE}`}
                             classList={{
                               "bg-selection-row": isSelected() || isOpen(),
                               "hover:bg-field": !isSelected() && !isOpen(),
@@ -110,7 +110,7 @@ export function ThemePanel(props: {
                           >
                             <View class="flex-row items-center gap-2 flex-1 min-w-0">
                               <View
-                                class="size-3.5 shrink-0 border border-input rounded-sm corner-squircle"
+                                class={`size-3.5 shrink-0 border border-input rounded-sm ${SQUIRCLE}`}
                                 style={{ backgroundColor: hex() }}
                               />
                               <Text

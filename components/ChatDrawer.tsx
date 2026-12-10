@@ -28,6 +28,7 @@ import type { AgentActivityStep, ChatMessage, McpSearchCard, SkillSummary } from
 import {
   formatShortcut, type IconTone, isDesktopOs, isMacOs, isPrimaryModifier, isWindowsOs,
   type ModifierFlagsLike, toolTooltip, UiButton, UiCard, UiDivider, UiIcon, UiIconButton, UiPopover,
+  SQUIRCLE,
 } from "../ui";
 import { assertNever, formatSelectorLabel } from "../ui/activity-classifier";
 import { glassStyle } from "../ui/glass";
@@ -216,7 +217,7 @@ function ChatPendingQueue(props: { slug: string }) {
   const pending = computed(() => queuedChatMessages(props.slug));
   return (
     <If when={pending().length > 0}>
-      <View testID="chat-pending-queue" class="w-full min-w-0 rounded-lg corner-squircle border border-hairline bg-field px-2.5 py-1.5 gap-1">
+      <View testID="chat-pending-queue" class={`w-full min-w-0 rounded-lg ${SQUIRCLE} border border-hairline bg-field px-2.5 py-1.5 gap-1`}>
         <If when={pending().length > 1}>
           <Text class={`text-muted-foreground ${chatCaption} font-[${token("weight-emphasis")}] tabular-nums`}>{`Queued · ${pending().length}`}</Text>
         </If>
@@ -246,7 +247,7 @@ function ChatSquadRoster(props: { slug: string }) {
     players().some((other) => other.label === label && other.slotIndex !== slotIndex);
   return (
     <If when={players().length > 0}>
-      <View testID="chat-squad-roster" class="border border-hairline bg-card/90 px-2.5 py-2 gap-1.5 rounded-xl corner-squircle">
+      <View testID="chat-squad-roster" class={`border border-hairline bg-card/90 px-2.5 py-2 gap-1.5 rounded-xl ${SQUIRCLE}`}>
         <View class="flex-row items-center justify-between gap-2">
           <Text class={`text-muted-foreground ${chatCaption} font-[${token("weight-emphasis")}]`}>Parallel Squad</Text>
           <Text class={`text-muted-foreground ${chatCaption} tabular-nums`}>{`${players().filter((p) => p.status === "done").length}/${players().length} done`}</Text>
@@ -318,13 +319,13 @@ function ChatContextStrip(props: {
           else={
             <Each of={props.contexts} key={(c) => c.targetKey}>
               {(ctx) => (
-                <View class="min-w-0 shrink max-w-full flex-row items-center gap-1.5 bg-field pl-2 pr-1 py-0.5 rounded-md corner-squircle">
+                <View class={`min-w-0 shrink max-w-full flex-row items-center gap-1.5 bg-field pl-2 pr-1 py-0.5 rounded-md ${SQUIRCLE}`}>
                   <UiIcon name={ctx().kind === "element" ? "Sliders" : "Layers"} size={11} tone="muted-foreground" />
                   <Text testID="chat-context-label" class={`min-w-0 shrink text-muted-foreground ${chatCaption} line-clamp-1`}>{ctx().label}</Text>
                   <Button
                     accessibilityLabel="Remove context chip"
                     onPress={() => dismissSingleContext(ctx())}
-                    class="size-4 shrink-0 items-center justify-center hover:bg-muted rounded-sm corner-squircle"
+                    class={`size-4 shrink-0 items-center justify-center hover:bg-muted rounded-sm ${SQUIRCLE}`}
                   >
                     <UiIcon name="X" size={10} tone="muted-foreground" />
                   </Button>
@@ -333,11 +334,11 @@ function ChatContextStrip(props: {
             </Each>
           }
         >
-          <View class="min-w-0 shrink max-w-full flex-row items-center gap-0.5 bg-field pl-2 pr-1 py-0.5 rounded-md corner-squircle">
+          <View class={`min-w-0 shrink max-w-full flex-row items-center gap-0.5 bg-field pl-2 pr-1 py-0.5 rounded-md ${SQUIRCLE}`}>
             <UiPopover
               open={groupOpen()} onOpenChange={(e) => groupOpen.set(e.open)}
               placement="top" align="start" offset={6} closeOnEscape closeOnPressOutside
-              popupClass="w-72 border border-border p-1.5 rounded-[10px] corner-squircle shadow-md"
+              popupClass={`w-72 border border-border p-1.5 rounded-[10px] ${SQUIRCLE} shadow-md`}
               trigger={
                 <Button
                   testID="chat-context-group-trigger"
@@ -369,7 +370,7 @@ function ChatContextStrip(props: {
                           <Button
                             accessibilityLabel={`Remove ${ctx().shortLabel}`}
                             onPress={() => dismissSingleContext(ctx())}
-                            class="size-4 shrink-0 items-center justify-center hover:bg-muted rounded-sm corner-squircle"
+                            class={`size-4 shrink-0 items-center justify-center hover:bg-muted rounded-sm ${SQUIRCLE}`}
                           >
                             <UiIcon name="X" size={10} tone="muted-foreground" />
                           </Button>
@@ -384,7 +385,7 @@ function ChatContextStrip(props: {
               accessibilityLabel="Remove context chip"
               tooltip="Remove all"
               onPress={clearAllContexts}
-              class="size-4 shrink-0 items-center justify-center hover:bg-muted rounded-sm corner-squircle"
+              class={`size-4 shrink-0 items-center justify-center hover:bg-muted rounded-sm ${SQUIRCLE}`}
             >
               <UiIcon name="X" size={10} tone="muted-foreground" />
             </Button>
@@ -395,7 +396,7 @@ function ChatContextStrip(props: {
             <View
               testID={`chat-file-chip-${idx()}`}
               tooltip={toolTooltip(file().path, "top")}
-              class="min-w-0 shrink max-w-full flex-row items-center gap-1.5 bg-field border border-hairline pl-2 pr-1 py-0.5 rounded-md corner-squircle"
+              class={`min-w-0 shrink max-w-full flex-row items-center gap-1.5 bg-field border border-hairline pl-2 pr-1 py-0.5 rounded-md ${SQUIRCLE}`}
             >
               <UiIcon name={file().kind === "image" ? "Image" : "FileText"} size={11} tone="muted-foreground" />
               <Text testID="chat-file-chip-label" class={`min-w-0 shrink text-foreground ${chatCaption} line-clamp-1`}>{file().name}</Text>
@@ -403,7 +404,7 @@ function ChatContextStrip(props: {
                 testID={`chat-file-chip-remove-${idx()}`}
                 accessibilityLabel={`Remove file ${file().name}`}
                 onPress={() => props.onRemoveFile(file().path)}
-                class="size-4 shrink-0 items-center justify-center hover:bg-muted rounded-sm corner-squircle"
+                class={`size-4 shrink-0 items-center justify-center hover:bg-muted rounded-sm ${SQUIRCLE}`}
               >
                 <UiIcon name="X" size={10} tone="muted-foreground" />
               </Button>
@@ -548,13 +549,13 @@ function ChatContextMeter(props: { slug: string; onBeforeOpen?: () => void }) {
         offset={6}
         closeOnEscape
         closeOnPressOutside
-        popupClass="w-64 border border-border p-2.5 rounded-[10px] corner-squircle shadow-md"
+        popupClass={`w-64 border border-border p-2.5 rounded-[10px] ${SQUIRCLE} shadow-md`}
         trigger={
           <Button
             testID="chat-context-meter-trigger"
             accessibilityLabel={a11yLabel()}
             tooltip={toolTooltip(compacting() ? "Compacting context…" : `Context · ${contextHeaderRightText(snapshot())}`, "top")}
-            class="h-7 px-1.5 shrink-0 flex-row items-center gap-1 rounded-md corner-squircle bg-transparent hover:bg-field active:bg-selection-row"
+            class={`h-7 px-1.5 shrink-0 flex-row items-center gap-1 rounded-md ${SQUIRCLE} bg-transparent hover:bg-field active:bg-selection-row`}
           >
             <If
               when={compacting()}
@@ -747,7 +748,7 @@ function ChatComposerToolbar(props: {
       </View>
 
       <View class="flex-row items-center gap-1.5 flex-1 min-w-0 justify-end">
-        <Button testID="chat-model-trigger" accessibilityLabel="Select agent and model" onPress={props.onToggleModel} class="h-7 max-w-full min-w-0 shrink flex-row items-center gap-1.5 px-2 bg-transparent hover:bg-muted rounded-md corner-squircle">
+        <Button testID="chat-model-trigger" accessibilityLabel="Select agent and model" onPress={props.onToggleModel} class={`h-7 max-w-full min-w-0 shrink flex-row items-center gap-1.5 px-2 bg-transparent hover:bg-muted rounded-md ${SQUIRCLE}`}>
           <HarnessBadgeIcon harness={harnessIconId(activeAcpHarness())} badge={activeHarnessBadge()} compact badgeTestID="chat-model-provider-badge" />
           <View class="min-w-0 shrink flex-row items-center gap-1.5">
             <Text class={`min-w-0 shrink text-foreground ${chatCaption} line-clamp-1`}>{compactModelName()}</Text>
@@ -824,7 +825,7 @@ function ChatMessageRow(props: {
               <Text class={`text-muted-foreground ${chatCaption}`}>{props.msg.guidance === "steered" ? "Steer" : "Steer unconfirmed"}</Text>
             </View>
           </If>
-          <View class="bg-field px-3 py-2 max-w-[86%] rounded-xl corner-squircle">
+          <View class={`bg-field px-3 py-2 max-w-[86%] rounded-xl ${SQUIRCLE}`}>
             <If when={userParsed().pills.length > 0}>
               <View testID="chat-user-pills" class="flex-row flex-wrap gap-1.5" classList={{ "mb-1.5": Boolean(userParsed().text.trim()) }}>
                 <If
@@ -944,7 +945,7 @@ function ChatMessageRow(props: {
       </If>
 
       <If when={isSystem() && !props.msg.compaction && !interruptedNotice()}>
-        <View class="gap-1.5 rounded-lg corner-squircle" classList={{ "bg-field p-2.5": !hasSteps(), "px-1 py-1": hasSteps() }}>
+        <View class={`gap-1.5 rounded-lg ${SQUIRCLE}`} classList={{ "bg-field p-2.5": !hasSteps(), "px-1 py-1": hasSteps() }}>
           <If when={hasSteps()}><CollapsibleTraceCard steps={props.msg.steps ?? []} durationMs={props.msg.stepDurationMs} /></If>
           <If when={Boolean(props.msg.content.trim())}><TextView markdown={props.msg.content} selectable links="open" classes={props.classes.system} /></If>
         </View>
@@ -1359,7 +1360,7 @@ export function ChatDrawer(props: {
                   testID="chat-composer-shell"
                   onFileDrop={handleComposerFileDrop}
                   style={{ ...glassStyle(), borderColor: undefined }}
-                  class="border border-composer-border focus-within:border-composer-border-focus p-2 gap-1.5 rounded-xl corner-squircle"
+                  class={`border border-composer-border focus-within:border-composer-border-focus p-2 gap-1.5 rounded-xl ${SQUIRCLE}`}
                 >
                   <ChatContextStrip
                     contexts={selectionContexts()}

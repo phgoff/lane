@@ -16,7 +16,7 @@ import {
   type FigmaPreviewResult,
   type ImportMarkupKind,
 } from "../store/io";
-import { basenamePath, dirnamePath, UiButton, UiIcon, UiIconButton } from "../ui";
+import { basenamePath, dirnamePath, UiButton, UiIcon, UiIconButton, SQUIRCLE } from "../ui";
 
 const CTRL = "text-(--type-control-size)/(--type-control-leading)";
 const CAPTION = "text-(--type-caption-size)/(--type-caption-leading)";
@@ -180,7 +180,7 @@ function ImportSourceTabs(props: {
   onChange: (next: ImportTab) => void;
 }) {
   return (
-    <View class="flex-row items-center gap-0.5 rounded-lg corner-squircle bg-field p-0.5">
+    <View class={`flex-row items-center gap-0.5 rounded-lg ${SQUIRCLE} bg-field p-0.5`}>
       <Each of={IMPORT_TAB_OPTIONS} key={(opt) => opt.id}>
         {(opt) => {
           const isSelected = () => props.value === opt().id;
@@ -188,7 +188,7 @@ function ImportSourceTabs(props: {
             <Button
               testID={`import-tab-${opt().id}`}
               onPress={() => props.onChange(opt().id)}
-              class="h-7 flex-1 items-center justify-center rounded-md corner-squircle px-2 active:scale-[0.97]"
+              class={`h-7 flex-1 items-center justify-center rounded-md ${SQUIRCLE} px-2 active:scale-[0.97]`}
               classList={{
                 "bg-selection-row": isSelected(),
                 "bg-transparent hover:bg-muted/60": !isSelected(),
@@ -221,7 +221,7 @@ function CompactPill(props: {
     <Button
       testID={props.testID}
       onPress={props.onPress}
-      class="h-6 shrink-0 items-center justify-center rounded-md corner-squircle px-2 active:scale-[0.97]"
+      class={`h-6 shrink-0 items-center justify-center rounded-md ${SQUIRCLE} px-2 active:scale-[0.97]`}
       classList={{
         "bg-selection-row": props.active,
         "bg-field hover:bg-muted/70": !props.active,
@@ -247,7 +247,7 @@ function InlineErrorBanner(props: {
   onAction?: () => void;
 }) {
   return (
-    <View class="gap-1.5 rounded-xl corner-squircle border border-destructive/30 bg-destructive/10 px-3 py-2.5">
+    <View class={`gap-1.5 rounded-xl ${SQUIRCLE} border border-destructive/30 bg-destructive/10 px-3 py-2.5`}>
       <View class="flex-row items-start gap-2">
         <UiIcon name="AlertTriangle" size={13} tone="destructive" />
         <Text class={`flex-1 text-destructive ${CAPTION}`}>{props.message}</Text>
@@ -308,7 +308,7 @@ function FigmaFrameChecklist(props: {
 
       <View
         testID="import-figma-frame-list"
-        class="overflow-hidden rounded-xl corner-squircle border border-hairline bg-card"
+        class={`overflow-hidden rounded-xl ${SQUIRCLE} border border-hairline bg-card`}
       >
         <If
           when={props.preview.frames.length > 0}
@@ -376,7 +376,7 @@ function FigmaFrameChecklist(props: {
         </View>
       </If>
 
-      <View class="flex-row items-center justify-between gap-3 rounded-xl corner-squircle border border-hairline bg-card px-3 py-2">
+      <View class={`flex-row items-center justify-between gap-3 rounded-xl ${SQUIRCLE} border border-hairline bg-card px-3 py-2`}>
         <View class="min-w-0 flex-1">
           <Text class={`text-foreground ${CTRL} font-[${token("weight-emphasis")}]`}>
             Sync color tokens
@@ -439,7 +439,7 @@ function FigmaImportTab(props: {
               onBlur={() => setUiInputFocused(false)}
               onChange={({ value }) => props.onChangeUrl(value)}
               onSubmit={props.onFetch}
-              class={`h-8 w-full rounded-lg corner-squircle border border-hairline bg-field px-2.5 text-foreground focus:border-ring ${CTRL}`}
+              class={`h-8 w-full rounded-lg ${SQUIRCLE} border border-hairline bg-field px-2.5 text-foreground focus:border-ring ${CTRL}`}
             />
           </View>
           <UiButton
@@ -465,7 +465,7 @@ function FigmaImportTab(props: {
             </View>
           </If>
         </View>
-        <View class="h-8 w-full min-w-0 flex-row items-center gap-1 rounded-lg corner-squircle border border-hairline bg-field pl-2.5 pr-1 focus-within:border-ring">
+        <View class={`h-8 w-full min-w-0 flex-row items-center gap-1 rounded-lg ${SQUIRCLE} border border-hairline bg-field pl-2.5 pr-1 focus-within:border-ring`}>
           <Input
             testID="import-figma-token-input"
             accessibilityLabel="Figma personal access token"
@@ -569,7 +569,7 @@ function PasteImportTab(props: {
           onFocus={() => setUiInputFocused(true)}
           onBlur={() => setUiInputFocused(false)}
           onChange={({ value }) => props.onChangeTitle(value)}
-          class={`h-8 w-full rounded-lg corner-squircle border border-hairline bg-field px-2.5 text-foreground focus:border-ring ${CTRL}`}
+          class={`h-8 w-full rounded-lg ${SQUIRCLE} border border-hairline bg-field px-2.5 text-foreground focus:border-ring ${CTRL}`}
         />
 
         <View class="flex-row items-center justify-between gap-2">
@@ -628,13 +628,13 @@ function PasteImportTab(props: {
           onFocus={() => setUiInputFocused(true)}
           onBlur={() => setUiInputFocused(false)}
           onChange={({ value }) => props.onChangeContent(value)}
-          class="h-36 w-full rounded-xl corner-squircle border border-hairline bg-field px-3 py-2 text-foreground font-mono text-[11.5px]/[16px] focus:border-ring"
+          class={`h-36 w-full rounded-xl ${SQUIRCLE} border border-hairline bg-field px-3 py-2 text-foreground font-mono text-[11.5px]/[16px] focus:border-ring`}
         />
       </View>
 
       <If when={props.figmaPreview}>
         {(preview) => (
-          <View class="flex-row items-center justify-between gap-3 rounded-xl corner-squircle border border-hairline bg-card px-3 py-2">
+          <View class={`flex-row items-center justify-between gap-3 rounded-xl ${SQUIRCLE} border border-hairline bg-card px-3 py-2`}>
             <View class="min-w-0 flex-1">
               <Text class={`text-foreground ${CTRL} font-[${token("weight-emphasis")}] line-clamp-1`}>
                 {`${preview().fileName} · ${pluralize(preview().frames.length, "frame", "frames")}`}
@@ -670,7 +670,7 @@ function FilesImportTab(props: {
 }) {
   return (
     <View class="gap-3">
-      <View class="flex-row items-center justify-between gap-3 rounded-xl corner-squircle border border-hairline bg-card px-3.5 py-3">
+      <View class={`flex-row items-center justify-between gap-3 rounded-xl ${SQUIRCLE} border border-hairline bg-card px-3.5 py-3`}>
         <View class="min-w-0 flex-1 gap-0.5">
           <Text class={`text-foreground ${CTRL} font-[${token("weight-emphasis")}]`}>
             Local design files
@@ -709,7 +709,7 @@ function FilesImportTab(props: {
 
         <View
           testID="import-files-list"
-          class="overflow-hidden rounded-xl corner-squircle border border-hairline bg-card"
+          class={`overflow-hidden rounded-xl ${SQUIRCLE} border border-hairline bg-card`}
         >
           <If
             when={props.files.length > 0}
@@ -964,7 +964,7 @@ export function WorkspaceImportDialog(props: {
       testID="import-dialog"
       class="absolute inset-0 items-center justify-center bg-background/60 p-6"
     >
-      <View class="w-[520px] max-w-full overflow-hidden rounded-2xl corner-squircle border border-floating-border bg-popover shadow-lg">
+      <View class={`w-[520px] max-w-full overflow-hidden rounded-2xl ${SQUIRCLE} border border-floating-border bg-popover shadow-lg`}>
         <View class="flex-row items-start justify-between gap-3 border-b border-hairline px-4 py-3.5">
           <View class="min-w-0 flex-1 gap-0.5">
             <Text

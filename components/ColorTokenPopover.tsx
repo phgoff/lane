@@ -9,7 +9,7 @@ import {
 } from "nsh/base";
 import { studioTokensForProject } from "../store";
 import { COLOR_PICKER_SWATCHES, DEFAULT_PICKER_HEX } from "../ui/device-catalog";
-import { UiIcon, UiIconButton, UiPillField, UiPopover } from "../ui";
+import { UiIcon, UiIconButton, UiPillField, UiPopover, SQUIRCLE } from "../ui";
 
 interface TokenOptionRow {
   id: string;
@@ -128,7 +128,7 @@ export function ColorTokenPopover(props: {
       onPress={() => {
         if (!props.disabled) props.onOpenChange(!props.open);
       }}
-      class="size-3.5 shrink-0 border border-hairline rounded-sm corner-squircle"
+      class={`size-3.5 shrink-0 border border-hairline rounded-sm ${SQUIRCLE}`}
       style={{ backgroundColor: swatchColor() }}
     />
   );
@@ -145,7 +145,7 @@ export function ColorTokenPopover(props: {
       offset={6}
       closeOnEscape
       closeOnPressOutside
-      popupClass="w-60 gap-2 border p-2.5 shadow-md rounded-xl corner-squircle"
+      popupClass={`w-60 gap-2 border p-2.5 shadow-md rounded-xl ${SQUIRCLE}`}
       trigger={
         <If
           when={Boolean(props.onTextChange)}
@@ -154,7 +154,7 @@ export function ColorTokenPopover(props: {
               testID={props.testID}
               disabled={props.disabled}
               accessibilityLabel={props.triggerLabel}
-              class="flex-1 h-7 flex-row items-center gap-2 border bg-field px-2 hover:bg-muted rounded-md corner-squircle"
+              class={`flex-1 h-7 flex-row items-center gap-2 border bg-field px-2 hover:bg-muted rounded-md ${SQUIRCLE}`}
               classList={{
                 "border-ring": props.open,
                 "border-hairline": !props.open,
@@ -268,7 +268,7 @@ export function ColorTokenPopover(props: {
                   const active = () => isRowSelected(row());
                   return (
                     <Button
-                      class="flex-row items-center justify-between gap-2 px-2 py-1.5 hover:bg-muted rounded-lg corner-squircle"
+                      class={`flex-row items-center justify-between gap-2 px-2 py-1.5 hover:bg-muted rounded-lg ${SQUIRCLE}`}
                       classList={{
                         "bg-muted": active(),
                       }}

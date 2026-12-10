@@ -9,7 +9,7 @@ import {
   setRaceBlindModeForProject, setUiInputFocused, squadPlayerForFrame,
 } from "../store";
 import type { CanvasReference, DesignFrame } from "../types";
-import { HarnessBadgeIcon, UiIcon, UiIconButton } from "../ui";
+import { HarnessBadgeIcon, UiIcon, UiIconButton, SQUIRCLE } from "../ui";
 import { chromeOffsets } from "../ui/device-catalog";
 import { FRAME_HEADER_HEIGHT } from "./canvas-frame-index";
 import { REFERENCE_CORNERS, type CanvasPointerController, type RectBox } from "./canvas-pointer";
@@ -82,7 +82,7 @@ function CanvasHeaderTooltipView(props: { state: () => CanvasTooltipState | null
       {(tip) => (
         <View
           testID="canvas-header-tooltip"
-          class="absolute max-w-[260px] flex-row items-center gap-2 border border-border bg-tooltip px-2.5 py-1.5 rounded-lg corner-squircle shadow-[0_4px_14px_rgba(0,0,0,0.22)] pointer-events-none"
+          class={`absolute max-w-[260px] flex-row items-center gap-2 border border-border bg-tooltip px-2.5 py-1.5 rounded-lg ${SQUIRCLE} shadow-[0_4px_14px_rgba(0,0,0,0.22)] pointer-events-none`}
           style={{ left: tip().left, top: tip().top, zIndex: 60 }}
         >
           <Text class="min-w-0 shrink text-(--type-caption-size)/(--type-caption-leading) text-tooltip-foreground line-clamp-1">
@@ -324,7 +324,7 @@ export function FrameMeasureGuideLayer(props: { guides: () => FrameMeasureGuide[
             <If when={g().kind === "distance" && Boolean(g().label)}>
               <View
                 testID={`frame-measure-badge-${g().id}`}
-                class="bg-measure px-1.5 py-0.5 absolute rounded-sm corner-squircle origin-center"
+                class={`bg-measure px-1.5 py-0.5 absolute rounded-sm ${SQUIRCLE} origin-center`}
                 style={{ left: gx() + (g().axis === "x" ? g().length / 2 : 0), top: gy() + (g().axis === "y" ? g().length / 2 : 0), transform: [{ translateX: -14 }, { translateY: -9 }, { scale: props.camera.invZoomAnim }] }}
               >
                 <Text class={`text-measure-foreground ${CAP} line-clamp-1 tabular-nums`}>{g().label ?? ""}</Text>

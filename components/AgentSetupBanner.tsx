@@ -2,7 +2,7 @@ import { cleanup, Clipboard, computed, signal, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import type { AcpHarnessInfo } from "../bridge/acp";
 import { agentHarnesses, openSettingsDialog, refreshAgentHarnesses } from "../store";
-import { HarnessIcon, isWindowsOs, toolTooltip, UiButton, UiIcon, UiIconButton } from "../ui";
+import { HarnessIcon, isWindowsOs, toolTooltip, UiButton, UiIcon, UiIconButton, SQUIRCLE } from "../ui";
 
 const FALLBACK_INSTALL_COMMANDS: Readonly<Record<string, string>> = {
   claude: "npm i -g @zed-industries/claude-agent-acp",
@@ -97,7 +97,7 @@ export function AgentSetupBanner() {
 
   return (
     <If when={visible()}>
-      <View testID="agent-setup-banner" class="shrink-0 gap-2.5 rounded-[10px] corner-squircle border border-hairline bg-card p-3.5">
+      <View testID="agent-setup-banner" class={`shrink-0 gap-2.5 rounded-[10px] ${SQUIRCLE} border border-hairline bg-card p-3.5`}>
         <View class="flex-row items-start justify-between gap-2">
           <View class="min-w-0 flex-1 gap-0.5">
             <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>

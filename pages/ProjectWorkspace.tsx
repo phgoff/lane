@@ -5,7 +5,7 @@ import {
   type JSX, type PixelSize, type Point, type Signal, type ViewProps, type WebViewRef,
 } from "nsh";
 import { Button, Input, NavPage } from "nsh/base";
-import { nativePrepareCanvasFileDrops } from "../bridge/core";
+import { nativeFocusWebViewNode, nativePrepareCanvasFileDrops } from "../bridge/core";
 import { GhostBuildingArtboard } from "../components/AgentCanvasCursor";
 import { buildFrameActions, buildReferenceActions, popupCanvasMenu, type CanvasActionHost } from "../components/canvas-actions";
 import { createCanvasFrameIndex } from "../components/canvas-frame-index";
@@ -62,8 +62,9 @@ import { refreshSnapshotsForProject } from "../store/index";
 import { isFrameInPaddedViewport } from "../store/snapshots";
 import type { CanvasReference, DesignFrame } from "../types";
 import {
-  basenamePath, formatShortcut, isDesktopOs, isWindowsOs, toolTooltip,
+  basenamePath, formatShortcut, isDesktopOs, isLinuxOs, isWindowsOs, toolTooltip,
   UiButton, UiDivider, UiIcon, UiIconButton, UiPopover,
+  SQUIRCLE,
 } from "../ui";
 import { chromeOffsets, type DevicePresetSpec } from "../ui/device-catalog";
 import { glassStyle } from "../ui/glass";
@@ -245,13 +246,13 @@ function WorkspaceTransferMenu(props: { onOpenImport: () => void; onOpenExportHt
       offset={6}
       closeOnEscape
       closeOnPressOutside
-      popupClass="w-60 gap-0.5 border p-1 rounded-[10px] corner-squircle shadow-md"
+      popupClass={`w-60 gap-0.5 border p-1 rounded-[10px] ${SQUIRCLE} shadow-md`}
       trigger={
         <Button
           testID="transfer-toolbar"
           accessibilityLabel="Import and export"
           tooltip={open() ? undefined : toolTooltip("Import and export")}
-          class="h-7 shrink-0 flex-row items-center gap-0.5 px-1.5 rounded-md corner-squircle hover:bg-field active:scale-[0.97]"
+          class={`h-7 shrink-0 flex-row items-center gap-0.5 px-1.5 rounded-md ${SQUIRCLE} hover:bg-field active:scale-[0.97]`}
           classList={{ "bg-selection-row": open() }}
         >
           <UiIcon name="Upload" size={13.5} tone={open() ? "foreground" : "icon"} />
@@ -339,9 +340,9 @@ function WorkspacePageMenu(props: {
         if (props.inlineEdit().kind === "rename-page") { props.inlineEdit.set({ kind: "none" }); setUiInputFocused(false); }
       }}
       placement="bottom" align="start" offset={6} closeOnEscape closeOnPressOutside
-      popupClass="w-52 gap-1 border p-1.5 rounded-[10px] corner-squircle shadow-md"
+      popupClass={`w-52 gap-1 border p-1.5 rounded-[10px] ${SQUIRCLE} shadow-md`}
       trigger={
-        <Button testID="page-menu-trigger" accessibilityLabel="Switch page" class="h-6 min-w-0 shrink flex-row items-center gap-1.5 px-2 bg-field hover:bg-muted max-w-65 rounded-md corner-squircle">
+        <Button testID="page-menu-trigger" accessibilityLabel="Switch page" class={`h-6 min-w-0 shrink flex-row items-center gap-1.5 px-2 bg-field hover:bg-muted max-w-65 rounded-md ${SQUIRCLE}`}>
           <UiIcon name="Layers" size={11.5} tone="icon" />
           <Text class={`min-w-0 shrink text-foreground ${CTRL} line-clamp-1`}>{props.pages().find((pg) => pg.id === props.activePageId())?.title ?? "Page 1"}</Text>
           <UiIcon name="ChevronDown" size={11} tone="icon-muted" />
@@ -443,7 +444,7 @@ function CanvasBottomCapsule(props: {
           ))}
           <UiPopover
             open={presetOpen()} onOpenChange={(e) => props.setSimplePopover("canvas-preset", e.open)}
-            placement="top" align="start" offset={10} closeOnEscape closeOnPressOutside popupClass="border p-0 rounded-xl corner-squircle shadow-md"
+            placement="top" align="start" offset={10} closeOnEscape closeOnPressOutside popupClass={`border p-0 rounded-xl ${SQUIRCLE} shadow-md`}
             trigger={
               <Button testID="tool-frame-preset" accessibilityLabel="Add frame preset" disabled={props.isTurnBusy()} tooltip={toolTooltip("Frame presets", "top")} class={TOOL_BTN} classList={{ "bg-selection-row": presetOpen(), "bg-transparent hover:bg-field": !presetOpen() }}>
                 <UiIcon name="Frame" size={13.5} tone={presetOpen() ? "foreground" : "icon"} />
@@ -466,7 +467,7 @@ function CanvasBottomCapsule(props: {
           <UiIconButton icon="Minus" size={12} testID="zoom-out-button" accessibilityLabel="Zoom out" tooltip="Zoom out" onPress={() => props.camera.handleStepZoom(-10)} class="size-7" />
           <UiPopover
             open={zoomOpen()} onOpenChange={(e) => props.setSimplePopover("zoom", e.open)}
-            placement="top" align="center" offset={8} closeOnEscape closeOnPressOutside popupClass="w-44 gap-0.5 border p-1 rounded-[10px] corner-squircle shadow-md"
+            placement="top" align="center" offset={8} closeOnEscape closeOnPressOutside popupClass={`w-44 gap-0.5 border p-1 rounded-[10px] ${SQUIRCLE} shadow-md`}
             trigger={
               <Button testID="zoom-menu-trigger" accessibilityLabel="Zoom menu" class="h-7 flex-row items-center gap-1 px-2 hover:bg-field rounded-full">
                 <Text class={`text-foreground ${CTRL} line-clamp-1 tabular-nums`}>{`${currentZoom()}%`}</Text>
@@ -507,7 +508,7 @@ function WindowsWebView2Banner(props: { visible: () => boolean; onDismiss: () =>
         class="absolute left-4 right-4 top-3 z-45 items-center"
         style={{ pointerEvents: "box-none" }}
       >
-        <View class="max-w-[520px] flex-row items-center gap-2.5 border border-destructive/40 px-3 py-2 rounded-xl corner-squircle shadow-md" style={glassStyle()}>
+        <View class={`max-w-[520px] flex-row items-center gap-2.5 border border-destructive/40 px-3 py-2 rounded-xl ${SQUIRCLE} shadow-md`} style={glassStyle()}>
           <UiIcon name="AlertTriangle" size={14} tone="destructive" />
           <Text class={`min-w-0 flex-1 text-foreground ${CTRL}`}>{WINDOWS_WEBVIEW2_NOTICE}</Text>
           <UiIconButton icon="X" size={11} class="size-6 shrink-0" accessibilityLabel="Dismiss WebView2 notice" onPress={props.onDismiss} />
@@ -727,7 +728,12 @@ export function ProjectWorkspace(props: { slug: string }) {
   effect(() => { if (foreground()) syncZoomFromScroll(camera.zoom); else activePopover.set({ kind: "none" }); });
 
   const stageSlot: { current?: CanvasVectorStage } = {};
-  const focusFrameWebView = (fid: string) => { webViewRefs[fid]?.focus(); stageSlot.current?.focusNativeWebView(fid); };
+  const focusFrameWebView = (fid: string) => {
+    const ref = webViewRefs[fid];
+    ref?.focus();
+    if (ref && isLinuxOs()) nativeFocusWebViewNode(ref);
+    stageSlot.current?.focusNativeWebView(fid);
+  };
   const finishActiveInlineEdit = (commit = true) => {
     if (!untracked(isDomInlineEditing)) return;
     evalFrame(untracked(activeFrameId), "__laneFinishInlineEdit", commit);
@@ -927,7 +933,21 @@ export function ProjectWorkspace(props: { slug: string }) {
     if (inlineEdit().kind !== "none") { inlineEdit.set({ kind: "none" }); setUiInputFocused(false); }
   });
 
-  const frameWebViewConfig = () => ({ allowScroll: currentCanvasTool() === "play", pick: currentCanvasTool() === "select" && !isTurnBusy(), theme: colorScheme() });
+  const modalCoversCanvas = computed(() =>
+    isSettingsOpen() ||
+    isCommandPaletteOpen() ||
+    isRaceBoardOpen() ||
+    isCompareModalOpen() ||
+    exportDialog.open() ||
+    importDialog.open() ||
+    Boolean(activeReferencePreview()),
+  );
+  const frameWebViewConfig = () => ({
+    allowScroll: currentCanvasTool() === "play",
+    pick: currentCanvasTool() === "select" && !isTurnBusy(),
+    theme: colorScheme(),
+    pauseMotion: !foreground() || modalCoversCanvas() || (!useMetalCanvas() && currentCanvasTool() !== "play"),
+  });
   effect(() => { const cfg = frameWebViewConfig(); for (const ref of Object.values(webViewRefs)) syncFrameWebViewConfig(ref, cfg); });
 
   const selectedOrActiveFrameIds = (): string[] => { const ids = selectedFrameIds(); if (ids.length > 0) return ids; const a = activeFrameId(); return a ? [a] : []; };
@@ -1379,7 +1399,7 @@ export function ProjectWorkspace(props: { slug: string }) {
               <If when={canvasFileDragOver() && !isTurnBusy()}>
                 <View
                   testID="canvas-file-drop-indicator"
-                  class="absolute inset-3 z-40 items-center justify-center rounded-xl corner-squircle border-2 border-dashed border-accent/60 bg-accent/6 pointer-events-none"
+                  class={`absolute inset-3 z-40 items-center justify-center rounded-xl ${SQUIRCLE} border-2 border-dashed border-accent/60 bg-accent/6 pointer-events-none`}
                 >
                   <View class="flex-row items-center gap-2 rounded-full border border-accent/30 bg-card/95 px-3.5 py-1.5 shadow-sm">
                     <UiIcon name="Image" size={14} tone="accent" />

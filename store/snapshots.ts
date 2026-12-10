@@ -9,11 +9,24 @@ import {
 } from "../bridge/core";
 import type { DesignFrame } from "../types";
 import { currentLoopbackOrigin, projectBySlug } from "./projects";
+import { isMacOs } from "../ui/platform";
 
 export type ThumbnailLodTier = "hi" | "lo";
 
 export const SNAPSHOT_TILE_HEIGHT = 720;
 export const SNAPSHOT_TILE_MIN_HEIGHT = 0;
+
+/**
+ * Only macOS produces native 2x vertical `-r0..rN` tile strips; Linux and Windows
+ * capture a single overview PNG via headless Chromium, so never require tiles there.
+ */
+export function supportsSnapshotTiles(os: string = platform.os): boolean {
+  return isMacOs(os);
+}
+
+export function needsSnapshotTiles(height: number, os: string = platform.os): boolean {
+  return supportsSnapshotTiles(os) && height > SNAPSHOT_TILE_MIN_HEIGHT;
+}
 
 const frameMapByList = new WeakMap<readonly DesignFrame[], Map<string, DesignFrame>>();
 
@@ -553,7 +566,7 @@ export function scheduleRaceSnapshotCapture(
   if (theme !== "light" && theme !== "dark") return;
   const rev = Math.max(0, Math.floor(revision));
   const expectedKey = raceSnapshotKey(raceId, candidateId, theme, width, height, rev);
-  const needsTiles = height > SNAPSHOT_TILE_MIN_HEIGHT;
+  const needsTiles = needsSnapshotTiles(height);
   const cached = untracked(() => snapshotsByProject()[slug]?.[expectedKey] === true);
   const tilesDone = !needsTiles || untracked(() => hasSnapshotTilesReady(slug, expectedKey));
   if (cached && tilesDone) return;
@@ -726,7 +739,7 @@ function dispatchSnapshotCaptureTask(task: SnapshotCapture): boolean {
       prefetchSnapshotKeys(task.slug, [key]);
       return false;
     }
-    const tileCount = task.height > SNAPSHOT_TILE_MIN_HEIGHT ? Math.ceil(task.height / SNAPSHOT_TILE_HEIGHT) : 0;
+    const tileCount = needsSnapshotTiles(task.height) ? Math.ceil(task.height / SNAPSHOT_TILE_HEIGHT) : 0;
     void waitForCapturedKey(
       task.slug,
       task.expectedKey,
@@ -768,7 +781,7 @@ function dispatchSnapshotCaptureTask(task: SnapshotCapture): boolean {
     return false;
   }
   const height = frameMeta?.height ?? 0;
-  const tileCount = height > SNAPSHOT_TILE_MIN_HEIGHT ? Math.ceil(height / SNAPSHOT_TILE_HEIGHT) : 0;
+  const tileCount = needsSnapshotTiles(height) ? Math.ceil(height / SNAPSHOT_TILE_HEIGHT) : 0;
   void waitForCapturedKey(
     slug,
     expectedKey,
@@ -829,7 +842,7 @@ export function scheduleFrameSnapshotCapture(
     const key = snapshotKey(frameId, revision, theme, frame.width, frame.height);
     const cached = snapshotsByProject()[slug]?.[key] === true;
     if (!cached) return false;
-    if (frame.height <= SNAPSHOT_TILE_MIN_HEIGHT) return true;
+    if (!needsSnapshotTiles(frame.height)) return true;
     return hasSnapshotTilesReady(slug, key);
   });
   if (skip) return;

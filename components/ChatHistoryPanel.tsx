@@ -2,7 +2,7 @@ import { computed, List, signal, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
 import { activeChatSessionId, chatSessionsForProject, deleteChatSession, renameChatSession, selectChatSession, toggleChatSessionArchived } from "../store";
 import type { ChatSession } from "../types";
-import { type IconName, UiButton, UiConfirmDelete, UiIcon, UiInput } from "../ui";
+import { type IconName, UiButton, UiConfirmDelete, UiIcon, UiInput, SQUIRCLE } from "../ui";
 import { assertNever } from "../ui/activity-classifier";
 import { SUBTLE_SCROLLBAR_THEME } from "../ui/scrollbar";
 
@@ -119,7 +119,7 @@ export function ChatHistoryPanel(props: { slug: string; onSelectSession: () => v
             const isArmed = () => armedDeleteId() === session().id;
             return (
               <View
-                class="gap-1 px-2.5 py-2 rounded-lg corner-squircle"
+                class={`gap-1 px-2.5 py-2 rounded-lg ${SQUIRCLE}`}
                 classList={{ "bg-selection-row": isActive(), "hover:bg-field": !isActive() }}
                 onMouseEnter={() => hovered.set({ id: session().id })}
                 onMouseLeave={() => { if (hovered()?.id === session().id) hovered.set(null); }}

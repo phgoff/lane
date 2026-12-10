@@ -7,7 +7,7 @@ import {
   insertProjectComponent,
   saveElementAsComponent,
 } from "../store/workspace-extras";
-import { UiButton, UiConfirmDelete, UiIcon, UiIconButton } from "../ui";
+import { UiButton, UiConfirmDelete, UiIcon, UiIconButton, SQUIRCLE } from "../ui";
 
 const CTRL = "text-(--type-control-size)/(--type-control-leading)";
 const CAP = "text-(--type-caption-size)/(--type-caption-leading)";
@@ -43,7 +43,7 @@ export function ComponentLibrarySection(props: {
         >
           <Each of={items()} key={(item) => item.id}>
             {(item) => (
-              <View testID={`component-row-${item().id}`} class="h-7 flex-row items-center gap-1.5 px-1.5 rounded-[5px] corner-squircle hover:bg-field">
+              <View testID={`component-row-${item().id}`} class={`h-7 flex-row items-center gap-1.5 px-1.5 rounded-[5px] ${SQUIRCLE} hover:bg-field`}>
                 <UiIcon name="Component" size={11.5} tone="icon-muted" />
                 <Text class={`flex-1 min-w-0 text-foreground ${CTRL} line-clamp-1`}>{item().name}</Text>
                 <View class="shrink-0 flex-row items-center gap-0.5">
@@ -113,7 +113,7 @@ export function SaveComponentBar(props: {
         onBlur={() => setFocused(false)}
         onChange={({ value }) => draft.set(value)}
         onSubmit={submit}
-        class={`h-6 min-w-0 flex-1 rounded-md corner-squircle border border-hairline bg-field px-2 text-foreground focus:border-ring ${CTRL}`}
+        class={`h-6 min-w-0 flex-1 rounded-md ${SQUIRCLE} border border-hairline bg-field px-2 text-foreground focus:border-ring ${CTRL}`}
       />
       <UiButton
         testID="confirm-save-component-btn"

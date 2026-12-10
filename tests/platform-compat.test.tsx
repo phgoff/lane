@@ -3,8 +3,11 @@ import { isZoomWheelModifier } from "../components/camera-input";
 import { resolvePressModifiers } from "../components/canvas-pointer";
 import { isWindowsWebView2UnavailableError } from "../components/CanvasArtboardSurface";
 import { shouldSuppressLiveWebViews, type WindowsWebViewOverlayFlags } from "../pages/ProjectWorkspace";
+import { needsSnapshotTiles, supportsSnapshotTiles } from "../store/snapshots";
+import { glassStyle } from "../ui/glass";
 import {
   basenamePath,
+  continuousCurve,
   dirnamePath,
   formatShortcut,
   isDesktopOs,
@@ -12,6 +15,7 @@ import {
   isMacOs,
   isPrimaryModifier,
   isWindowsOs,
+  squircleClass,
 } from "../ui/platform";
 
 const ALL_OVERLAYS_CLOSED: WindowsWebViewOverlayFlags = {
@@ -187,4 +191,52 @@ test("isZoomWheelModifier recognizes Ctrl+wheel for Windows/Linux pinch and zoom
   expect(isZoomWheelModifier({ control: false, platform: true, alt: false })).toBe(true);
   expect(isZoomWheelModifier({ control: false, platform: false, alt: false })).toBe(false);
   expect(isZoomWheelModifier({ ctrlKey: true, metaKey: false, altKey: false })).toBe(true);
+});
+
+test("squircleClass and continuousCurve omit continuous curves on Linux and preserve them on macOS and Windows", () => {
+  expect(squircleClass("linux")).toBe("");
+  expect(squircleClass("macos")).toBe("corner-squircle");
+  expect(squircleClass("windows")).toBe("corner-squircle");
+  expect(continuousCurve("linux")).toBe("circular");
+  expect(continuousCurve("macos")).toBe("continuous");
+  expect(continuousCurve("windows")).toBe("continuous");
+});
+
+test("glassStyle uses solid circular surfaces on Linux, vibrancy on macOS, and blur on Windows", () => {
+  const linuxRegular = glassStyle("regular", "linux");
+  expect(linuxRegular.borderCurve).toBe("circular");
+  expect(linuxRegular.glassEffect).toBe(undefined);
+  expect(linuxRegular.backdropFilter).toBe(undefined);
+  expect(linuxRegular.backgroundColor).toBeDefined();
+  expect(linuxRegular.borderColor).toBeDefined();
+
+  const linuxClear = glassStyle("clear", "linux");
+  expect(linuxClear.borderCurve).toBe("circular");
+  expect(linuxClear.glassEffect).toBe(undefined);
+  expect(linuxClear.backdropFilter).toBe(undefined);
+
+  const macRegular = glassStyle("regular", "macos");
+  expect(macRegular.glassEffect).toBe("regular");
+  expect(macRegular.glassTintColor).toBeDefined();
+  expect(macRegular.backdropFilter).toBe(undefined);
+
+  const macClear = glassStyle("clear", "macos");
+  expect(macClear.glassEffect).toBe("clear");
+
+  const winRegular = glassStyle("regular", "windows");
+  expect(winRegular.glassEffect).toBe(undefined);
+  expect(winRegular.glassTintColor).toBe(undefined);
+  expect(typeof winRegular.backdropFilter).toBe("string");
+  expect(winRegular.backdropFilter).toContain("blur(");
+});
+
+test("snapshot vertical tiles are required only on macOS", () => {
+  expect(supportsSnapshotTiles("macos")).toBe(true);
+  expect(supportsSnapshotTiles("linux")).toBe(false);
+  expect(supportsSnapshotTiles("windows")).toBe(false);
+
+  expect(needsSnapshotTiles(852, "macos")).toBe(true);
+  expect(needsSnapshotTiles(0, "macos")).toBe(false);
+  expect(needsSnapshotTiles(852, "linux")).toBe(false);
+  expect(needsSnapshotTiles(1800, "windows")).toBe(false);
 });

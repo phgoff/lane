@@ -166,7 +166,7 @@ jobs:
       - name: Install Linux system libraries & mold
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev mold
+          sudo apt-get install -y libgtk-4-dev libwayland-dev mold
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -224,7 +224,7 @@ jobs:
       - name: Install Linux system libraries & mold
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwayland-dev mold
+          sudo apt-get install -y libgtk-4-dev libwayland-dev mold
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -306,6 +306,13 @@ jobs:
         run: |
           nsh package --target linux
           ls -la .nsh/out/*.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lane-linux-x86_64-ci
+          path: .nsh/out/*.tar.gz
+          retention-days: 3
+          if-no-files-found: error
 
   windows-native-build:
     name: Windows native Rust

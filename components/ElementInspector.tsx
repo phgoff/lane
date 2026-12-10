@@ -16,6 +16,7 @@ import {
   UiSegmented,
   UiSelect,
   UiPopover,
+  SQUIRCLE,
 } from "../ui";
 
 const BLUR_PRESETS: Array<{ label: string; px: number }> = [
@@ -514,13 +515,13 @@ export function ElementInspector(props: {
             offset={4}
             closeOnEscape
             closeOnPressOutside
-            popupClass="w-36 gap-0.5 border p-1 rounded-[10px] corner-squircle shadow-md"
+            popupClass={`w-36 gap-0.5 border p-1 rounded-[10px] ${SQUIRCLE} shadow-md`}
             trigger={
               <Button
                 disabled={props.disabled}
                 accessibilityLabel="Quick add element"
                 tooltip={quickAddOpen() ? undefined : toolTooltip("Quick add element")}
-                class="size-6 items-center justify-center rounded-md corner-squircle hover:bg-field disabled:opacity-40"
+                class={`size-6 items-center justify-center rounded-md ${SQUIRCLE} hover:bg-field disabled:opacity-40`}
                 classList={{ "bg-selection-row": quickAddOpen() }}
               >
                 <UiIcon name="Plus" size={12.5} tone={quickAddOpen() ? "foreground" : "icon"} />
@@ -771,7 +772,7 @@ export function ElementInspector(props: {
           <If
             when={hasBlurFx()}
             else={
-              <View class="flex-1 h-7 flex-row items-center px-2.5 bg-field rounded-lg corner-squircle">
+              <View class={`flex-1 h-7 flex-row items-center px-2.5 bg-field rounded-lg ${SQUIRCLE}`}>
                 <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
                   None
                 </Text>
@@ -786,13 +787,13 @@ export function ElementInspector(props: {
               offset={4}
               closeOnEscape
               closeOnPressOutside
-              popupClass="w-60 gap-2.5 border p-2.5 shadow-md rounded-xl corner-squircle"
+              popupClass={`w-60 gap-2.5 border p-2.5 shadow-md rounded-xl ${SQUIRCLE}`}
               trigger={
                 <Button
                   testID="blur-fx-trigger"
                   disabled={props.disabled}
                   accessibilityLabel="Edit blur and filter"
-                  class="flex-1 min-w-0 h-7 flex-row items-center justify-between gap-1.5 border bg-field px-2 hover:bg-muted rounded-md corner-squircle"
+                  class={`flex-1 min-w-0 h-7 flex-row items-center justify-between gap-1.5 border bg-field px-2 hover:bg-muted rounded-md ${SQUIRCLE}`}
                   classList={{
                     "border-ring": blurPopoverOpen(),
                     "border-hairline": !blurPopoverOpen(),
@@ -892,7 +893,7 @@ export function ElementInspector(props: {
                     }}
                   />
 
-                  <View class="flex-row items-center gap-0.5 bg-field p-0.5 rounded-[7px] corner-squircle">
+                  <View class={`flex-row items-center gap-0.5 bg-field p-0.5 rounded-[7px] ${SQUIRCLE}`}>
                     <Each of={BLUR_PRESETS} key={(p) => p.label}>
                       {(preset) => {
                         const active = () => blurPxNum() === preset().px;
@@ -909,7 +910,7 @@ export function ElementInspector(props: {
                               );
                               applyEffectValue(mode, nextStr);
                             }}
-                            class="flex-1 h-6 items-center justify-center border rounded-md corner-squircle"
+                            class={`flex-1 h-6 items-center justify-center border rounded-md ${SQUIRCLE}`}
                             classList={{
                               "bg-card border-hairline shadow-[0_1px_2px_rgba(0,0,0,0.06)]": active(),
                               "bg-transparent border-transparent hover:bg-muted/60": !active(),
@@ -1042,7 +1043,7 @@ export function ElementInspector(props: {
         </View>
 
         <View
-          class="flex-row items-center gap-0.5 bg-field p-0.5 rounded-[7px] corner-squircle"
+          class={`flex-row items-center gap-0.5 bg-field p-0.5 rounded-[7px] ${SQUIRCLE}`}
         >
           <Each of={RADIUS_PRESETS} key={(p) => p.label}>
             {(preset) => {
@@ -1055,7 +1056,7 @@ export function ElementInspector(props: {
                   disabled={props.disabled}
                   onPress={() => patch("borderRadius", preset().value)}
                   accessibilityLabel={`Radius ${preset().label}`}
-                  class="flex-1 h-6 items-center justify-center border rounded-md corner-squircle"
+                  class={`flex-1 h-6 items-center justify-center border rounded-md ${SQUIRCLE}`}
                   classList={{
                     "bg-card border-hairline shadow-[0_1px_2px_rgba(0,0,0,0.06)]": active(),
                     "bg-transparent border-transparent hover:bg-muted/60":
@@ -1135,7 +1136,7 @@ export function ElementInspector(props: {
             when={hasBorder()}
             else={
               <View
-                class="flex-1 h-7 flex-row items-center px-2.5 bg-field rounded-lg corner-squircle"
+                class={`flex-1 h-7 flex-row items-center px-2.5 bg-field rounded-lg ${SQUIRCLE}`}
               >
                 <Text
                   class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)"
@@ -1209,7 +1210,7 @@ export function ElementInspector(props: {
               <Button
                 testID="inspector-font-family"
                 disabled={props.disabled}
-                class="h-7 w-full flex-row items-center justify-between gap-2 rounded-lg corner-squircle bg-field px-2.5 border border-hairline hover:bg-muted focus-visible:border-ring"
+                class={`h-7 w-full flex-row items-center justify-between gap-2 rounded-lg ${SQUIRCLE} bg-field px-2.5 border border-hairline hover:bg-muted focus-visible:border-ring`}
               >
                 <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
                   <UiIcon name="Type" size={12} tone="icon-muted" />
@@ -1236,7 +1237,7 @@ export function ElementInspector(props: {
               <Button
                 testID="inspector-font-weight"
                 disabled={props.disabled}
-                class="h-7 w-full flex-row items-center justify-between gap-2 rounded-lg corner-squircle bg-field px-2.5 border border-hairline hover:bg-muted focus-visible:border-ring"
+                class={`h-7 w-full flex-row items-center justify-between gap-2 rounded-lg ${SQUIRCLE} bg-field px-2.5 border border-hairline hover:bg-muted focus-visible:border-ring`}
               >
                 <Text class="flex-1 text-left text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">
                   {fontWeightLabel()}

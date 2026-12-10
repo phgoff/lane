@@ -2,12 +2,14 @@
   const isRacePreviewDoc =
     typeof location === "object" && location !== null &&
     typeof location.pathname === "string" && location.pathname.startsWith("/design-race/");
-  let pickEnabled = !isRacePreviewDoc, canvasPaused = false;
+  let pickEnabled = !isRacePreviewDoc, canvasPaused = false, motionPaused = false;
   let hoverBox = null, selectBox = null, selectTag = null;
   let multiSelectLayer = null, guideLayer = null, measureLayer = null;
   let selectedEls = [], selectionRevision = -1, inlineEdit = null, dragState = null;
 
   const safe = (fn, fallback) => { try { return fn(); } catch (_) { return fallback; } };
+  const bridgeRaf = (cb) => (typeof window.__laneNativeRaf === "function" ? window.__laneNativeRaf(cb) : requestAnimationFrame(cb));
+  const bridgeCaf = (id) => (typeof window.__laneNativeCaf === "function" ? window.__laneNativeCaf(id) : cancelAnimationFrame(id));
   const primarySelected = () => selectedEls[0] || null;
   const isPickUi = (el) => el instanceof Element && Boolean(el.closest("[data-lane-pick-ui]"));
   const isSelectable = (el) =>
@@ -112,10 +114,10 @@
       replayStyleEl = mkUi("", document.head || document.documentElement, ".lane-replay-reset,.lane-replay-reset *{animation:none!important;transition:none!important;}", "style");
     }
     const prev = replayRafs.get(target);
-    if (prev) cancelAnimationFrame(prev);
+    if (prev) bridgeCaf(prev);
     target.classList.add("lane-replay-reset");
     void target.getBoundingClientRect();
-    replayRafs.set(target, requestAnimationFrame(() => { replayRafs.delete(target); target.classList.remove("lane-replay-reset"); }));
+    replayRafs.set(target, bridgeRaf(() => { replayRafs.delete(target); target.classList.remove("lane-replay-reset"); }));
   };
 
   // Prevent WKWebView LargeImageAsyncDecoding from painting blank gray placeholders when images resize.
@@ -141,10 +143,10 @@
     if (!resizeQuietStyleEl?.isConnected) {
       resizeQuietStyleEl = mkUi("", document.head || root, ".lane-resize-quiet,.lane-resize-quiet *{transition:none!important;}", "style");
     }
-    if (resizeQuietRaf) cancelAnimationFrame(resizeQuietRaf);
+    if (resizeQuietRaf) bridgeCaf(resizeQuietRaf);
     root.classList.add("lane-resize-quiet");
-    resizeQuietRaf = requestAnimationFrame(() => {
-      resizeQuietRaf = requestAnimationFrame(() => {
+    resizeQuietRaf = bridgeRaf(() => {
+      resizeQuietRaf = bridgeRaf(() => {
         resizeQuietRaf = 0;
         root.classList.remove("lane-resize-quiet");
       });
@@ -410,7 +412,7 @@
       link.setAttribute("rel", "stylesheet"); link.setAttribute("href", href);
       s.replaceWith(link);
     });
-    clone.querySelectorAll("[data-lane-bridge],[data-lane-pick-ui],[data-lane-theme],[data-lane-safe-area],[data-lane-scrollbars],[data-lane-live-tokens]").forEach((n) => n.remove());
+    clone.querySelectorAll("[data-lane-bridge],[data-lane-pick-ui],[data-lane-theme],[data-lane-safe-area],[data-lane-scrollbars],[data-lane-live-tokens],[data-lane-motion-pause]").forEach((n) => n.remove());
     for (const v of patchedTokenVars) clone.style.removeProperty(v);
     if (!clone.getAttribute("style")?.trim()) clone.removeAttribute("style");
     let keptColorScheme = false;
@@ -449,9 +451,9 @@
   document.addEventListener("mousemove", (e) => {
     if (!pickEnabled || canvasPaused) return;
     pendingHoverX = e.clientX; pendingHoverY = e.clientY;
-    if (!hoverRaf) hoverRaf = requestAnimationFrame(flushHoverMove);
+    if (!hoverRaf) hoverRaf = bridgeRaf(flushHoverMove);
   }, true);
-  document.addEventListener("mouseleave", () => { if (hoverRaf) { cancelAnimationFrame(hoverRaf); hoverRaf = 0; } hideEl(hoverBox); });
+  document.addEventListener("mouseleave", () => { if (hoverRaf) { bridgeCaf(hoverRaf); hoverRaf = 0; } hideEl(hoverBox); });
 
   const showPickedElements = (els, emit = true) => {
     selectedEls = uniqueSelectable(els);
@@ -660,7 +662,7 @@
     const finish = (commit) => {
       if (done) return;
       done = true;
-      if (caretRaf) { cancelAnimationFrame(caretRaf); caretRaf = 0; }
+      if (caretRaf) { bridgeCaf(caretRaf); caretRaf = 0; }
       target.removeEventListener("blur", onBlur); target.removeEventListener("keydown", onKeyDown, true); target.removeEventListener("input", onInput);
       const changed = target.innerHTML !== originalHtml;
       if (!commit) target.innerHTML = originalHtml;
@@ -675,7 +677,7 @@
     inlineEdit = { el: target, finish, focus: ensureCaret, anchor: null };
     if (!placeCaretAtPoint(target, clickX, clickY, 1)) placeCaretAtEnd(target);
     queueMicrotask(ensureCaret);
-    caretRaf = requestAnimationFrame(() => { caretRaf = 0; ensureCaret(); });
+    caretRaf = bridgeRaf(() => { caretRaf = 0; ensureCaret(); });
     postToHost({ type: "design:inline-edit", active: true });
     target.addEventListener("blur", onBlur); target.addEventListener("keydown", onKeyDown, true); target.addEventListener("input", onInput);
     return true;
@@ -1163,8 +1165,10 @@
     postToHost({ type: "design:picked", framePath: location.pathname, elements: connected.map(summarize) });
   };
 
-  // Pause continuous CSS/Web animations & early-shim timers during pan/zoom or vector stage cover.
+  // Pause continuous CSS/Web animations & early-shim timers during pan/zoom, vector stage cover,
+  // modal cover, or static canvas editing without disabling pointer hover boxes when only motion is paused.
   const pausedWebAnims = new Set();
+  let effectiveMotionPaused = false, motionPauseStyleEl = null;
   const pauseRunningAnimations = () => safe(() => {
     if (typeof document.getAnimations !== "function") return;
     const hasTrans = typeof CSSTransition === "function";
@@ -1173,13 +1177,34 @@
       anim.pause(); pausedWebAnims.add(anim);
     }
   });
+  const syncMotionPaused = () => {
+    const next = Boolean(canvasPaused || motionPaused);
+    if (next === effectiveMotionPaused) return;
+    effectiveMotionPaused = next;
+    safe(() => { if (typeof window.__lanePauseTimers === "function") window.__lanePauseTimers(next); });
+    if (next) {
+      if (!motionPauseStyleEl?.isConnected) {
+        motionPauseStyleEl = mkUi("", document.head || document.documentElement, "*,*::before,*::after{animation-play-state:paused!important;}", "style");
+        motionPauseStyleEl.setAttribute("data-lane-motion-pause", "1");
+      }
+      pauseRunningAnimations();
+    } else {
+      if (motionPauseStyleEl?.isConnected) motionPauseStyleEl.remove();
+      for (const anim of pausedWebAnims) safe(() => anim.play());
+      pausedWebAnims.clear();
+    }
+  };
   window.__laneSetCanvasPaused = (paused) => {
     const next = Boolean(paused);
     if (next === canvasPaused) return;
     canvasPaused = next;
-    safe(() => { if (typeof window.__lanePauseTimers === "function") window.__lanePauseTimers(next); });
-    if (next) pauseRunningAnimations();
-    else { for (const anim of pausedWebAnims) safe(() => anim.play()); pausedWebAnims.clear(); }
+    syncMotionPaused();
+  };
+  window.__laneSetMotionPaused = (paused) => {
+    const next = Boolean(paused);
+    if (next === motionPaused) return;
+    motionPaused = next;
+    syncMotionPaused();
   };
 
   const patchedTokenVars = new Set();
@@ -1235,7 +1260,7 @@
         if (fetched.has(file)) applyFetchedSystemStyle(node, file, fetched.get(file));
       }
       history.replaceState(history.state, "", next.href);
-      if (primarySelected()?.isConnected) requestAnimationFrame(() => window.__laneRefreshPicked?.());
+      if (primarySelected()?.isConnected) bridgeRaf(() => window.__laneRefreshPicked?.());
       return true;
     } catch {
       return false;
@@ -1250,7 +1275,7 @@
     document.documentElement.classList.toggle("theme-dark", m === "dark");
     document.documentElement.classList.toggle("theme-light", m === "light");
     document.documentElement.style.colorScheme = m;
-    if (primarySelected()?.isConnected) requestAnimationFrame(() => window.__laneRefreshPicked?.());
+    if (primarySelected()?.isConnected) bridgeRaf(() => window.__laneRefreshPicked?.());
   };
 
   const syncSelectedBox = () => { if (selectedEls.length > 0 && selectBox?.style.display === "block") renderSelectionBoxes(); };

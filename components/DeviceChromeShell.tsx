@@ -2,6 +2,7 @@
 // so WebViews never unmount/remount or flash white.
 import { Canvas, colorScheme, type JSX, Path2D, Text, token, View } from "nsh";
 import type { DesignFrame } from "../types";
+import { CONTINUOUS_CURVE } from "../ui";
 import {
   CHROME_BAR_TEXT_DARK,
   CHROME_BAR_TEXT_LIGHT,
@@ -121,7 +122,7 @@ export function DeviceChromeShell(props: {
         paddingBottom: offsets().padBottom,
         paddingLeft: offsets().padLeft,
         borderRadius: offsets().outerRadius,
-        borderCurve: isHandheld() || isWindow() || offsets().outerRadius > 4 ? "continuous" : undefined,
+        borderCurve: isHandheld() || isWindow() || offsets().outerRadius > 4 ? CONTINUOUS_CURVE : undefined,
         backgroundColor: outerBg(),
         overflow: isWindow() ? "hidden" : undefined,
         boxShadow: outerShadow(),
@@ -181,7 +182,7 @@ export function DeviceChromeShell(props: {
           width: props.frame.width,
           height: props.frame.height,
           borderRadius: offsets().innerRadius,
-          borderCurve: isHandheld() || offsets().innerRadius > 4 ? "continuous" : undefined,
+          borderCurve: isHandheld() || offsets().innerRadius > 4 ? CONTINUOUS_CURVE : undefined,
           backgroundColor: frameBg(),
         }}
       >
@@ -225,7 +226,7 @@ export function DeviceChromeShell(props: {
                   borderRadius: isNotch() ? 0 : Math.ceil(cameraHeight() / 2),
                   borderBottomLeftRadius: isNotch() ? 18 : undefined,
                   borderBottomRightRadius: isNotch() ? 18 : undefined,
-                  borderCurve: isNotch() ? "continuous" : undefined,
+                  borderCurve: isNotch() ? CONTINUOUS_CURVE : undefined,
                   backgroundColor: CHROME_CAMERA_FILL,
                 }}
               />
@@ -344,7 +345,7 @@ export function DeviceChromeShell(props: {
         class="absolute inset-0 z-30 pointer-events-none"
         style={{
           borderRadius: offsets().outerRadius,
-          borderCurve: isHandheld() || isWindow() || offsets().outerRadius > 4 ? "continuous" : undefined,
+          borderCurve: isHandheld() || isWindow() || offsets().outerRadius > 4 ? CONTINUOUS_CURVE : undefined,
           borderWidth: isHandheld() ? 1.5 : 1,
           borderColor: outerBorderColor(),
         }}

@@ -33,7 +33,7 @@ import {
   toggleRightInspector,
   undoProject,
 } from "../store";
-import { formatShortcut, UiButton, UiIcon } from "../ui";
+import { formatShortcut, UiButton, UiIcon, SQUIRCLE } from "../ui";
 
 function formatShortcutHint(shortcut?: string | null): string {
   if (!shortcut) return "";
@@ -268,7 +268,7 @@ export function CommandPalette(props: { slug: string }) {
       />
 
       <View
-        class="overflow-hidden border mt-16 w-130 max-h-115 rounded-[14px] corner-squircle shadow-md"
+        class={`overflow-hidden border mt-16 w-130 max-h-115 rounded-[14px] ${SQUIRCLE} shadow-md`}
         style={glassStyle()}
       >
         <View class="h-10 flex-row items-center justify-between border-b border-hairline px-3.5">
@@ -312,7 +312,7 @@ export function CommandPalette(props: { slug: string }) {
               </Text>
               <If when={Boolean(entry.shortcutLabel || entry.shortcut)}>
                 <View
-                  class="bg-field px-1.5 py-0.5 rounded-sm corner-squircle"
+                  class={`bg-field px-1.5 py-0.5 rounded-sm ${SQUIRCLE}`}
                 >
                   <Text
                     class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums"
