@@ -6,12 +6,15 @@ import {
   cancelUpdateDownload,
   checkForAppUpdates,
   downloadAppUpdate,
+  formatReleaseNotesPreview,
   formatUpdateBytes,
   formatUpdateError,
   isUpdaterSupported,
+  releaseNotesPageUrl,
   resetUpdaterStateForTests,
   restartToApplyUpdate,
   setAutoCheckUpdates,
+  setAutoInstallUpdates,
   setUpdateChannel,
   setUpdaterAdapterForTests,
   skipUpdateVersion,
@@ -53,6 +56,7 @@ function makeTestSettings(overrides: Partial<LaneSettings> = {}): LaneSettings {
     geminiApiKey: "",
     geminiModel: "",
     autoCheckUpdates: true,
+    autoInstallUpdates: false,
     updateChannel: "stable",
     skippedUpdateVersion: "",
     figmaToken: "",
@@ -124,11 +128,17 @@ test("TitleBar update pill and Settings Updates flow through available, ready, i
   await app.clock?.runFor(4100);
   await app.waitFor("id:titlebar-update-pill >> text:Update v1.2.0");
 
-  // Clicking the TitleBar pill jumps directly to Settings -> Updates.
+  // Clicking the TitleBar pill opens the Update popover with release notes and actions.
   await app.press("id:titlebar-update-pill");
+  await app.waitFor("id:updates-notes-popover");
+  expect(app.shows("text:Update ready to download")).toBe(true);
+  expect(app.shows("id:updates-popover-download-btn")).toBe(true);
+  await app.press("id:updates-popover-settings-btn");
   await app.waitFor("id:settings-updates-tab");
   expect(app.shows("text:Lane v1.2.0 is available")).toBe(true);
-  expect(app.shows("text:Signed desktop builds and faster canvas.")).toBe(true);
+  // Release notes stay out of the inline card to prevent layout shifting until opened.
+  expect(app.shows("id:updates-release-notes-btn")).toBe(true);
+  expect(app.shows("id:updates-notes-popover")).toBe(false);
   expect(app.shows("id:updates-download-btn")).toBe(true);
 
   // Download completes -> transitions to ready state in Settings & TitleBar pill.
@@ -138,16 +148,23 @@ test("TitleBar update pill and Settings Updates flow through available, ready, i
   expect(app.shows("id:updates-restart-btn")).toBe(true);
   expect(app.shows("id:updates-install-on-quit-btn")).toBe(true);
 
-  // Closing Settings reveals the primary Restart to update TitleBar pill.
+  // Closing Settings reveals the primary Restart to update TitleBar pill and its popover.
   await app.press("role:button[Close settings]");
   await app.waitFor("id:titlebar-update-pill >> text:Restart to update");
+  await app.press("id:titlebar-update-pill");
+  await app.waitFor("id:updates-notes-popover");
+  expect(app.shows("text:Update ready to install")).toBe(true);
+  expect(app.shows("id:updates-popover-restart-btn")).toBe(true);
+  expect(app.shows("id:updates-popover-install-on-quit-btn")).toBe(true);
+  await app.keyboard.press("Escape");
+  await app.waitFor("id:updates-notes-popover", { state: "gone" });
 
   // Reopen Settings -> Updates and verify Install on Quit and Restart to Update.
   await app.press("id:open-settings-btn");
   await app.press("id:settings-tab-updates");
   await app.press("id:updates-install-on-quit-btn");
   await app.waitUntil(() => installOnQuitCalled);
-  await app.waitFor("text:Scheduled to install automatically when you quit Lane.");
+  await app.waitFor("text:Installs when you quit Lane.");
   expect(app.enabled("id:updates-install-on-quit-btn")).toBe(false);
 
   await app.press("id:updates-restart-btn");
@@ -180,6 +197,9 @@ test("canInstall: false routes to Download manually and opens the release URL", 
   await app.clock?.runFor(4100);
   await app.waitFor("id:titlebar-update-pill >> text:Update v1.3.0");
   await app.press("id:titlebar-update-pill");
+  await app.waitFor("id:updates-popover-download-manual-btn");
+  expect(app.shows("id:updates-popover-download-btn")).toBe(false);
+  await app.press("id:updates-popover-settings-btn");
   await app.waitFor("id:updates-download-manual-btn");
   expect(app.shows("id:updates-download-btn")).toBe(false);
 
@@ -340,10 +360,12 @@ test("Windows renders Ctrl+ shortcuts, Command Palette includes Check for Update
   await app.waitFor("iOS home");
   await app.keyboard.press("mod+k");
   await app.waitFor("Command palette");
-  await app.waitFor("text:Check for Updates");
-  await app.press("text:Check for Updates");
+  await app.waitFor("text:Check for updates");
+  await app.press("text:Check for updates");
   await app.waitFor("id:settings-updates-tab");
-  expect(app.texts()).toContain("Windows");
+  expect(app.shows("id:updates-auto-install-toggle")).toBe(true);
+  expect(app.texts().some((text) => text.includes("NSH runtime"))).toBe(false);
+  expect(app.texts()).not.toContain("Windows");
 });
 
 test("store/updater enforces dev/local-nightly guards, quiet skip/error rules, and shutdown-before-restart order", async () => {
@@ -514,7 +536,137 @@ test("Settings Updates shows v0.1.0 and friendly copy instead of raw release URL
   await app.waitFor("text:Lane v0.1.0 (build 1)");
   await app.press("id:updates-check-btn");
   await app.waitFor("text:No updates published yet");
-  expect(app.shows("text:No Stable release has been published yet.")).toBe(true);
+  expect(app.texts().some((text) => text.includes("No Stable release has been published yet."))).toBe(true);
   expect(app.shows("id:updates-retry-btn")).toBe(true);
   expect(app.texts().some((text) => text.includes("https://") || text.includes("HTTP 404"))).toBe(false);
+  expect(app.texts().some((text) => text.includes("NSH runtime"))).toBe(false);
+});
+
+test("Long release notes stay in a popover, truncate excess bullets, and link to GitHub release page", async () => {
+  expect(releaseNotesPageUrl("1.4.0", "stable")).toBe("https://github.com/phgoff/lane/releases/tag/v1.4.0");
+  expect(releaseNotesPageUrl("0.1.1-nightly.20261209.3", "nightly")).toBe(
+    "https://github.com/phgoff/lane/releases/tag/nightly",
+  );
+
+  const nightlyShort = formatReleaseNotesPreview(
+    "# Lane Nightly (0.1.1-nightly.20261209.3)\n\nAutomated rolling prerelease built from `main`.",
+  );
+  expect(nightlyShort).toEqual({
+    markdown: "Automated rolling prerelease built from `main`.",
+    truncated: false,
+    remainingCount: 0,
+  });
+
+  const longBullets = [
+    "# Lane v1.4.0",
+    "- **Canvas zoom.** Smoother pinch gestures.",
+    "- **Export picker.** Native macOS save sheet.",
+    "- **Toast cards.** Cleaner icon alignment.",
+    "- **Delete confirm.** Two-step guard for destructive actions.",
+    "- **Input focus.** Eliminated macOS AutoFill flash.",
+    "- **SQLite chat.** Faster thread switching.",
+    "- **Figma import.** Preserves auto-layout padding.",
+    "- **Theme undo.** In-place token updates without reload.",
+    "**Full Changelog**: https://github.com/phgoff/lane/compare/v1.3.0...v1.4.0",
+  ].join("\n");
+
+  const preview = formatReleaseNotesPreview(longBullets);
+  expect(preview?.truncated).toBe(true);
+  expect(preview?.remainingCount).toBe(5);
+  expect(preview?.markdown.includes("Full Changelog")).toBe(false);
+
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    clock: {},
+    modules: {
+      ...DESKTOP_OPTS.modules,
+      nsh: {
+        appInfo: PACKAGED_APP_INFO,
+      },
+      "nsh/updater": {
+        shellInfo: PACKAGED_SHELL_INFO,
+        checkForUpdate: () => ({
+          version: "1.4.0",
+          notes: longBullets,
+          url: "https://github.com/phgoff/lane/releases/download/v1.4.0/Lane-1.4.0-macos-aarch64.tar.gz",
+          canInstall: true,
+          shell: false,
+        }),
+      },
+    },
+  });
+
+  await app.press("id:open-settings-btn");
+  await app.press("id:settings-tab-updates");
+  await app.press("id:updates-check-btn");
+  await app.waitFor("text:Lane v1.4.0 is available");
+
+  // Card stays compact with zero inline notes expansion until Release notes is clicked.
+  expect(app.shows("id:updates-notes-popover")).toBe(false);
+  expect(app.shows("id:updates-release-notes-btn")).toBe(true);
+
+  await app.press("id:updates-release-notes-btn");
+  await app.waitFor("id:updates-notes-popover");
+  expect(app.shows("id:updates-notes-more-summary")).toBe(true);
+  expect(app.shows("text:Plus 5 more changes.")).toBe(true);
+  expect(app.shows("text:View full release notes")).toBe(true);
+
+  await app.press("id:updates-notes-github-link");
+  await app.waitUntil(() =>
+    app.openedUrls().includes("https://github.com/phgoff/lane/releases/tag/v1.4.0"),
+  );
+});
+
+test("autoInstallUpdates downloads in background and arms install-on-quit during quiet checks", async () => {
+  let settings = makeTestSettings({ autoCheckUpdates: true, autoInstallUpdates: false });
+  let downloadCalls = 0;
+  let installOnQuitCalls = 0;
+  const sampleUpdate = {
+    version: "1.5.0",
+    notes: "Background auto-install test.",
+    url: "https://github.com/phgoff/lane/releases/download/v1.5.0/Lane-1.5.0-macos-aarch64.tar.gz",
+    canInstall: true,
+    shell: false,
+  };
+
+  try {
+    setUpdaterAdapterForTests({
+      appInfo: () => PACKAGED_APP_INFO,
+      shellInfo: () => PACKAGED_SHELL_INFO,
+      getSettings: () => settings,
+      saveSettings: async (next) => {
+        settings = next;
+        return next;
+      },
+      checkForUpdate: async () => sampleUpdate,
+      downloadUpdate: async () => {
+        downloadCalls += 1;
+      },
+      installOnQuit: async () => {
+        installOnQuitCalls += 1;
+      },
+    });
+
+    // Enabling auto-install forces auto-check on; disabling auto-check clears auto-install.
+    await setAutoCheckUpdates(false);
+    expect(settings.autoCheckUpdates).toBe(false);
+    expect(settings.autoInstallUpdates).toBe(false);
+    await setAutoInstallUpdates(true);
+    expect(settings.autoCheckUpdates).toBe(true);
+    expect(settings.autoInstallUpdates).toBe(true);
+
+    // Quiet background check automatically downloads and arms install-on-quit.
+    await checkForAppUpdates({ quiet: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(downloadCalls).toBe(1);
+    expect(installOnQuitCalls).toBe(1);
+    expect(updateState()).toMatchObject({
+      kind: "ready",
+      update: sampleUpdate,
+      installOnQuitArmed: true,
+    });
+  } finally {
+    resetUpdaterStateForTests();
+    setUpdaterAdapterForTests(null);
+  }
 });

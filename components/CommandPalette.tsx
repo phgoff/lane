@@ -120,7 +120,7 @@ export function CommandPalette(props: { slug: string }) {
     },
     {
       id: "check-updates",
-      label: "Check for Updates",
+      label: "Check for updates",
       group: "App",
       keywords: ["update", "version", "upgrade", "release", "nightly"],
     },

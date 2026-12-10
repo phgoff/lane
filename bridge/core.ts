@@ -35,6 +35,7 @@ export interface LaneSettings extends NativeLaneSettings {
   geminiApiKey: string;
   geminiModel: string;
   autoCheckUpdates: boolean;
+  autoInstallUpdates: boolean;
   updateChannel: string;
   skippedUpdateVersion: string;
 }
@@ -535,6 +536,7 @@ export function nativeGetSettings(): LaneSettings {
     ...raw,
     autoCompact: readOptionalBool(raw, "autoCompact", true),
     autoCheckUpdates: readOptionalBool(raw, "autoCheckUpdates", true),
+    autoInstallUpdates: readOptionalBool(raw, "autoInstallUpdates", false),
     updateChannel: channel === "nightly" ? "nightly" : "stable",
     skippedUpdateVersion: readOptionalString(raw, "skippedUpdateVersion", ""),
     figmaToken: readOptionalString(raw, "figmaToken", ""),
@@ -554,6 +556,7 @@ export function nativeSaveSettings(
       ...saved,
       autoCompact: readOptionalBool(saved, "autoCompact", settings.autoCompact),
       autoCheckUpdates: readOptionalBool(saved, "autoCheckUpdates", settings.autoCheckUpdates),
+      autoInstallUpdates: readOptionalBool(saved, "autoInstallUpdates", settings.autoInstallUpdates),
       updateChannel: channel === "nightly" ? "nightly" : "stable",
       skippedUpdateVersion: readOptionalString(saved, "skippedUpdateVersion", settings.skippedUpdateVersion),
       figmaToken: readOptionalString(saved, "figmaToken", settings.figmaToken ?? ""),

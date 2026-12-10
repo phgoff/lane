@@ -26,7 +26,7 @@ type PasteFormatChoice = "auto" | "svg" | "figma-json" | "html" | "tokens";
 
 const IMPORT_TAB_OPTIONS: ReadonlyArray<{ id: ImportTab; label: string }> = [
   { id: "figma", label: "Figma" },
-  { id: "paste", label: "Paste SVG / JSON" },
+  { id: "paste", label: "Paste SVG or JSON" },
   { id: "files", label: "Files" },
 ];
 
@@ -116,7 +116,7 @@ function computeImportFooterHint(params: {
     if (params.fetchingFigma) return "Loading frames from Figma…";
     if (!params.figmaPreview) return "Paste a Figma URL and click Fetch frames";
     if (params.figmaCheckedCount === 0) return "Select at least one frame to import";
-    const tokenSuffix = params.figmaSyncTokens ? " + tokens" : "";
+    const tokenSuffix = params.figmaSyncTokens ? " and tokens" : "";
     return `Ready to import ${pluralize(params.figmaCheckedCount, "frame", "frames")}${tokenSuffix}`;
   }
   if (params.tab === "paste") {
@@ -124,7 +124,8 @@ function computeImportFooterHint(params: {
     if (params.pasteFigmaCount > 0) {
       return `Ready to import ${pluralize(params.pasteFigmaCount, "Figma frame", "Figma frames")}`;
     }
-    return params.pasteBadge ? `Ready to import (${params.pasteBadge})` : "Ready to import";
+    const kind = params.pasteBadge.replace(/ detected$/i, "").trim();
+    return kind && kind !== "Text ready" ? `Ready to import ${kind}` : "Ready to import";
   }
   if (params.fileCount === 0) return "Choose one or more local files to import";
   return `Ready to import ${pluralize(params.fileCount, "file", "files")}`;
@@ -314,7 +315,7 @@ function FigmaFrameChecklist(props: {
           else={
             <View class="items-center justify-center px-3 py-4">
               <Text class={`text-muted-foreground ${CTRL}`}>
-                No top-level frames found in this Figma file.
+                This Figma file has no top-level frames.
               </Text>
             </View>
           }
@@ -515,7 +516,7 @@ function FigmaImportTab(props: {
       <If when={Boolean(props.error)}>
         <InlineErrorBanner
           message={props.error}
-          actionLabel="Or switch to Paste SVG / JSON (no token needed)"
+          actionLabel="Switch to Paste SVG or JSON without a token"
           actionTestID="import-switch-to-paste"
           onAction={props.onSwitchToPaste}
         />
@@ -556,14 +557,14 @@ function PasteImportTab(props: {
   return (
     <View class="gap-3">
       <Text class={`text-muted-foreground ${CAPTION}`}>
-        In Figma, right-click any frame → Copy as SVG (or paste Figma JSON, HTML, or CSS tokens).
+        Right-click a frame in Figma and choose Copy as SVG, or paste Figma JSON, HTML, or CSS tokens.
       </Text>
 
       <View class="gap-2">
         <Input
           testID="import-paste-title-input"
           accessibilityLabel="Optional frame title"
-          placeholder="Frame title (optional)"
+          placeholder="Optional frame title"
           value={props.title}
           onFocus={() => setUiInputFocused(true)}
           onBlur={() => setUiInputFocused(false)}
@@ -622,7 +623,7 @@ function PasteImportTab(props: {
           multiline
           autoCorrect={false}
           autoCapitalize="none"
-          placeholder="<svg ...> or Figma JSON / HTML / CSS tokens"
+          placeholder="Paste <svg>, Figma JSON, HTML, or CSS tokens"
           value={props.content}
           onFocus={() => setUiInputFocused(true)}
           onBlur={() => setUiInputFocused(false)}
@@ -675,7 +676,7 @@ function FilesImportTab(props: {
             Local design files
           </Text>
           <Text class={`text-muted-foreground ${CAPTION}`}>
-            HTML screens (.html), SVG vectors (.svg), Figma JSON (.json), and design tokens (.json, .css).
+            Supports .html, .svg, Figma .json, and .css token files.
           </Text>
         </View>
         <UiButton
@@ -715,7 +716,7 @@ function FilesImportTab(props: {
             else={
               <View class="items-center justify-center px-3 py-6">
                 <Text class={`text-muted-foreground ${CTRL}`}>
-                  No files selected yet.
+                  No files selected.
                 </Text>
               </View>
             }
@@ -972,7 +973,7 @@ export function WorkspaceImportDialog(props: {
               Import
             </Text>
             <Text class={`text-muted-foreground ${CAPTION}`}>
-              Bring Figma frames, SVGs, HTML screens, or design tokens onto your canvas.
+              Import Figma frames, SVGs, HTML screens, or design tokens.
             </Text>
           </View>
           <UiIconButton

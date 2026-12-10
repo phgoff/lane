@@ -43,7 +43,9 @@ import { ChatHistoryPanel } from "./ChatHistoryPanel";
 import { ChatMentionPicker, filterMentionItems, parseComposerMentionTrigger, replaceComposerMentionTrigger, type ChatMentionItem, type ComposerMentionTrigger } from "./ChatMentionPicker";
 import { HarnessBadgeIcon } from "./ChatModelPicker";
 import { ChatSkillPicker } from "./ChatSkillPicker";
-import { ChatCompactionDivider, ChatHandoffDivider, TurnChangesBar } from "./ChatTurnMeta";
+import {
+  ChatCompactionDivider, ChatHandoffDivider, ChatTurnInterruptedDivider, parseInterruptedSystemNotice, TurnChangesBar,
+} from "./ChatTurnMeta";
 import { McpReferenceCardGrid } from "./McpReferenceCards";
 import { formatCompactEffortLabel, formatCompactModelName } from "./model-label";
 
@@ -152,7 +154,7 @@ function sendButtonTone(canSend: boolean, queue: boolean): IconTone {
   return queue ? "accent-foreground" : "primary-foreground";
 }
 
-function ChatDrawerHeader(props: { slug: string; historyOpen: boolean; busy: boolean; onToggleHistory: () => void; onBack: () => void; onNewChat: () => void }) {
+function ChatDrawerHeader(props: { slug: string; historyOpen: boolean; onToggleHistory: () => void; onBack: () => void; onNewChat: () => void }) {
   const compacting = () => isSessionCompacting(props.slug);
   const statusLabel = () => {
     if (compacting()) return "Compacting context…";
@@ -165,7 +167,6 @@ function ChatDrawerHeader(props: { slug: string; historyOpen: boolean; busy: boo
           when={props.historyOpen}
           else={
             <View class="flex-row items-center gap-2 flex-1 min-w-0">
-              <If when={props.busy || compacting()}><ThinkingOrb active state="working" size={16} /></If>
               <Text class={`text-foreground ${chatBody} line-clamp-1 font-[${token("weight-emphasis")}]`}>Chat</Text>
               <If when={statusLabel()}>{(label) => <Text class={`text-muted-foreground ${chatCaption} line-clamp-1`}>{label()}</Text>}</If>
             </View>
@@ -655,12 +656,58 @@ function ChatContextMeter(props: { slug: string; onBeforeOpen?: () => void }) {
   );
 }
 
+function ChatComposerActionButton(props: {
+  busy: boolean;
+  canSend: boolean;
+  canContinue: boolean;
+  sendsToQueue: boolean;
+  onSend: () => void;
+  onContinue: () => void;
+  onStop: () => void;
+}) {
+  return (
+    <If
+      when={props.busy && !props.canSend}
+      else={
+        <If
+          when={!props.busy && !props.canSend && props.canContinue}
+          else={
+            <Button
+              testID="chat-send" accessibilityLabel={props.sendsToQueue ? "Queue message" : "Send"} disabled={!props.canSend}
+              tooltip={props.busy ? toolTooltip(props.sendsToQueue ? `Queue message (${formatShortcut("mod+enter")})` : `Steer (${formatShortcut("enter")})`, "top") : undefined}
+              onPress={props.onSend}
+              class="size-7 shrink-0 items-center justify-center disabled:opacity-35 rounded-full"
+              classList={{ "bg-accent": props.canSend && props.sendsToQueue, "bg-primary": props.canSend && !props.sendsToQueue, "bg-field": !props.canSend }}
+            >
+              <UiIcon name={props.sendsToQueue ? "ListPlus" : "Send"} size={props.sendsToQueue ? 14 : 12.5} tone={sendButtonTone(props.canSend, props.sendsToQueue)} />
+            </Button>
+          }
+        >
+          <Button
+            testID="chat-continue-turn"
+            accessibilityLabel="Continue turn"
+            tooltip={toolTooltip("Continue turn", "top")}
+            onPress={props.onContinue}
+            class="size-7 shrink-0 items-center justify-center pl-0.5 bg-accent hover:opacity-90 transition-transform duration-150 active:scale-[0.96] rounded-full"
+          >
+            <UiIcon name="Play" size={14.5} tone="accent-foreground" strokeWidth={1.75} />
+          </Button>
+        </If>
+      }
+    >
+      <Button accessibilityLabel="Stop turn" onPress={props.onStop} class="size-7 shrink-0 items-center justify-center bg-primary transition-transform duration-150 active:scale-[0.96] rounded-full">
+        <UiIcon name="Square" size={11} tone="primary-foreground" />
+      </Button>
+    </If>
+  );
+}
+
 function ChatComposerToolbar(props: {
-  slug: string; busy: boolean; canSend: boolean; sendsToQueue: boolean; attachingFile?: boolean;
+  slug: string; busy: boolean; canSend: boolean; canContinue: boolean; sendsToQueue: boolean; attachingFile?: boolean;
   squadPickerOpen?: boolean; modelPickerOpen?: boolean;
   onAttachFiles: () => void; onToggleSquad: () => void; onToggleModel: () => void;
   onOpenContextMeter?: () => void;
-  onSend: () => void; onStop: () => void;
+  onSend: () => void; onContinue: () => void; onStop: () => void;
 }) {
   const activeHarnessBadge = computed(() => customHarnessBadge(activeAcpHarness()));
   const compactModelName = () =>
@@ -712,24 +759,15 @@ function ChatComposerToolbar(props: {
 
         <ChatContextMeter slug={props.slug} onBeforeOpen={props.onOpenContextMeter} />
 
-        <If
-          when={props.busy && !props.canSend}
-          else={
-            <Button
-              testID="chat-send" accessibilityLabel={props.sendsToQueue ? "Queue message" : "Send"} disabled={!props.canSend}
-              tooltip={props.busy ? toolTooltip(props.sendsToQueue ? `Queue message (${formatShortcut("mod+enter")})` : `Steer (${formatShortcut("enter")})`, "top") : undefined}
-              onPress={props.onSend}
-              class="size-7 shrink-0 items-center justify-center disabled:opacity-35 rounded-full"
-              classList={{ "bg-accent": props.canSend && props.sendsToQueue, "bg-primary": props.canSend && !props.sendsToQueue, "bg-field": !props.canSend }}
-            >
-              <UiIcon name={props.sendsToQueue ? "ListPlus" : "Send"} size={props.sendsToQueue ? 14 : 12.5} tone={sendButtonTone(props.canSend, props.sendsToQueue)} />
-            </Button>
-          }
-        >
-          <Button accessibilityLabel="Stop turn" onPress={props.onStop} class="size-7 shrink-0 items-center justify-center bg-primary transition-transform duration-150 active:scale-[0.96] rounded-full">
-            <UiIcon name="Square" size={11} tone="primary-foreground" />
-          </Button>
-        </If>
+        <ChatComposerActionButton
+          busy={props.busy}
+          canSend={props.canSend}
+          canContinue={props.canContinue}
+          sendsToQueue={props.sendsToQueue}
+          onSend={props.onSend}
+          onContinue={props.onContinue}
+          onStop={props.onStop}
+        />
       </View>
     </View>
   );
@@ -737,9 +775,7 @@ function ChatComposerToolbar(props: {
 
 function ChatMessageRow(props: {
   slug: string; msg: ChatMessage; classes: ReturnType<typeof chatMessageClasses>; busy: boolean;
-  isLatestAssistant: boolean;
   onAttachPrompt: (card: McpSearchCard) => void; onAttachFrame: (card: McpSearchCard) => void; onPreviewCard: (card: McpSearchCard) => void;
-  onContinue: () => void;
 }) {
   const isUser = () => props.msg.role === "user";
   const isSystem = () => props.msg.role === "system";
@@ -748,7 +784,9 @@ function ChatMessageRow(props: {
   const activity = computed(() => props.msg.activity ?? EMPTY_ACTIVITY);
   const changes = () => props.msg.changes ?? [];
   const isTurnRunning = () => props.msg.turnStatus === "running";
-  const showContinue = () => !props.busy && shouldOfferContinueForMessage(props.msg, props.isLatestAssistant);
+  const interruptedNotice = computed(() =>
+    isSystem() && !props.msg.compaction && !hasSteps() ? parseInterruptedSystemNotice(props.msg.content) : null,
+  );
   const hovered = signal(false);
   const pillsExpanded = signal(false);
   const userParsed = computed(() => (isUser() ? parseUserMessagePills(props.msg.content, props.slug) : { pills: [], text: props.msg.content }));
@@ -874,22 +912,9 @@ function ChatMessageRow(props: {
               </If>
             </View>
           </If>
-          <If when={!isTurnRunning() && (Boolean(props.msg.content.trim()) || showContinue())}>
+          <If when={!isTurnRunning() && Boolean(props.msg.content.trim())}>
             <View class="flex-row items-center gap-1.5">
-              <If when={Boolean(props.msg.content.trim())}>
-                <UiIconButton icon="Copy" size={11.5} accessibilityLabel="Copy reply" tooltip="Copy reply" onPress={() => copyText(props.msg.content)} class="size-5" />
-              </If>
-              <If when={showContinue()}>
-                <Button
-                  testID="chat-continue-turn"
-                  accessibilityLabel="Continue turn"
-                  onPress={props.onContinue}
-                  class="h-6 px-2 flex-row items-center gap-1 rounded-md border border-hairline bg-card hover:bg-muted"
-                >
-                  <UiIcon name="Play" size={10} tone="icon" />
-                  <Text class={`text-foreground ${chatCaption} font-[${token("weight-emphasis")}]`}>Continue</Text>
-                </Button>
-              </If>
+              <UiIconButton icon="Copy" size={11.5} accessibilityLabel="Copy reply" tooltip="Copy reply" onPress={() => copyText(props.msg.content)} class="size-5" />
             </View>
           </If>
           <If when={!isTurnRunning() && Boolean(props.msg.turnCheckpointId) && changes().length > 0}>
@@ -914,7 +939,11 @@ function ChatMessageRow(props: {
 
       <If when={props.msg.compaction}>{(compaction) => <ChatCompactionDivider compaction={compaction()} />}</If>
 
-      <If when={isSystem() && !props.msg.compaction}>
+      <If when={interruptedNotice()}>
+        {(notice) => <ChatTurnInterruptedDivider label={notice().label} detail={notice().detail} />}
+      </If>
+
+      <If when={isSystem() && !props.msg.compaction && !interruptedNotice()}>
         <View class="gap-1.5 rounded-lg corner-squircle" classList={{ "bg-field p-2.5": !hasSteps(), "px-1 py-1": hasSteps() }}>
           <If when={hasSteps()}><CollapsibleTraceCard steps={props.msg.steps ?? []} durationMs={props.msg.stepDurationMs} /></If>
           <If when={Boolean(props.msg.content.trim())}><TextView markdown={props.msg.content} selectable links="open" classes={props.classes.system} /></If>
@@ -1211,13 +1240,20 @@ export function ChatDrawer(props: {
     for (let i = list.length - 1; i >= 0; i--) if (list[i]?.role === "user") return list[i]?.id ?? null;
     return null;
   });
-  const lastAssistantMessageId = computed(() => {
+  const continuableAssistantId = computed(() => {
+    if (isBusy()) return null;
     const list = messages();
-    for (let i = list.length - 1; i >= 0; i--) if (list[i]?.role === "assistant") return list[i]?.id ?? null;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i];
+      if (!m) continue;
+      if (m.role === "assistant") return shouldOfferContinueForMessage(m, true) ? m.id : null;
+      if (m.role === "user") return null;
+    }
     return null;
   });
-  const handleContinueTurn = (assistantMsgId: string) => {
-    if (isBusy()) return;
+  const handleContinueTurn = () => {
+    const assistantMsgId = continuableAssistantId();
+    if (!assistantMsgId || isBusy()) return;
     const prompt = buildContinuePrompt(messages(), assistantMsgId);
     if (!submitAcpChatMessage(props.slug, { prompt, text: prompt, displayText: prompt })) return;
     historyOpen.set(false);
@@ -1249,7 +1285,7 @@ export function ChatDrawer(props: {
   return (
     <View testID="chat-drawer" class="flex-1 min-h-0 bg-sidebar border-r border-hairline">
       <ChatDrawerHeader
-        slug={props.slug} historyOpen={historyOpen()} busy={isBusy()}
+        slug={props.slug} historyOpen={historyOpen()}
         onToggleHistory={() => historyOpen.update((v) => !v)} onBack={() => historyOpen.set(false)} onNewChat={handleNewChat}
       />
 
@@ -1280,9 +1316,7 @@ export function ChatDrawer(props: {
                     {(msg) => (
                       <ChatMessageRow
                         slug={props.slug} msg={msg()} classes={messageClasses()} busy={isBusy()}
-                        isLatestAssistant={msg().id === lastAssistantMessageId()}
                         onAttachPrompt={handleAttachPrompt} onAttachFrame={handleAttachFrame} onPreviewCard={handlePreviewCard}
-                        onContinue={() => handleContinueTurn(msg().id)}
                       />
                     )}
                   </List>
@@ -1354,7 +1388,8 @@ export function ChatDrawer(props: {
                   </View>
 
                   <ChatComposerToolbar
-                    slug={props.slug} busy={isBusy()} canSend={canSend()} sendsToQueue={sendsToQueue()} attachingFile={attachingFiles()}
+                    slug={props.slug} busy={isBusy()} canSend={canSend()} canContinue={continuableAssistantId() !== null}
+                    sendsToQueue={sendsToQueue()} attachingFile={attachingFiles()}
                     squadPickerOpen={props.squadPickerOpen} modelPickerOpen={props.modelPickerOpen}
                     onAttachFiles={handleAttachFiles}
                     onToggleSquad={() => toggleSquadPicker(!props.squadPickerOpen)}
@@ -1365,6 +1400,7 @@ export function ChatDrawer(props: {
                       dismissAutocomplete();
                     }}
                     onSend={() => { const held = pollsNativeModifier ? isBusy() && nativeCommandKeyHeld() : queueModifier(); submitChat(held ? "queue" : undefined); }}
+                    onContinue={handleContinueTurn}
                     onStop={() => cancelActiveTurn(props.slug)}
                   />
                 </View>

@@ -6,7 +6,7 @@ import {
 import { Button, Input } from "nsh/base";
 import {
   activeFrameId, activePageId, activePreviewRaceCandidate, canPreviewGoBack, canPromoteRaceCandidate,
-  clearPreviewTransition, framePreviewUrl, goBackInPreview, handleWebViewBridgeMessage, harnessIconId,
+  clearPreviewTransition, customHarnessBadge, framePreviewUrl, goBackInPreview, handleWebViewBridgeMessage, harnessIconId,
   isDeviceChromeEnabled, localFrameHtml, modelsForHarness, pendingPreviewTransition, playRaceCandidate,
   previewFrameStates, projectBySlug, promoteRaceWinnerForProject, raceCandidatePreviewUrl, racesForProject,
   selectPreviewFrame, setCanvasTool, setPreviewFrameStates, setUiInputFocused, toggleDeviceChrome, type PreviewTransition,
@@ -14,7 +14,7 @@ import {
 import { frameThumbnailUrl, latestFrameThumbnailUrl, snapshotRevisionForPreview } from "../store/index";
 import { raceThumbnailUrl, type ViewportCamera } from "../store/snapshots";
 import type { DesignFrame } from "../types";
-import { formatShortcut, HarnessIcon, type IconName, UiButton, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
+import { formatShortcut, HarnessBadgeIcon, type IconName, UiButton, UiDivider, UiIcon, UiIconButton, UiPopover } from "../ui";
 import { chromeOffsets } from "../ui/device-catalog";
 import {
   assertNever, createGestureDisplayLink, createGestureIdleWatcher, createThrottledPublisher,
@@ -948,7 +948,13 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
               trigger={
                 <Button testID="live-preview-model" accessibilityLabel="Select preview screen" class="h-7 min-w-0 shrink flex-row items-center gap-2 border border-border bg-card px-2.5 hover:bg-field max-w-90 rounded-md corner-squircle">
                   <If when={(() => { const c = candidate(), r = race(); return c && !(r && isRaceBlinded(r)) ? c : null; })()}>
-                    {(item) => <HarnessIcon harness={harnessIconId(item().harness)} size={12.5} />}
+                    {(item) => (
+                      <HarnessBadgeIcon
+                        harness={harnessIconId(item().harness)}
+                        badge={customHarnessBadge(item().harness)}
+                        size={13}
+                      />
+                    )}
                   </If>
                   <Text class={`min-w-0 shrink text-foreground ${CTRL} line-clamp-1 font-[${token("weight-emphasis")}]`}>
                     {(() => {
@@ -990,7 +996,11 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
                             classList={{ "bg-selection-row": cand().candidateId === candidate()?.candidateId }}
                           >
                             <If when={!isBlinded()}>
-                              <HarnessIcon harness={harnessIconId(cand().harness)} size={13} />
+                              <HarnessBadgeIcon
+                                harness={harnessIconId(cand().harness)}
+                                badge={customHarnessBadge(cand().harness)}
+                                size={13}
+                              />
                             </If>
                             <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
                               <Text class={`min-w-0 shrink text-foreground ${CTRL} line-clamp-1`}>{displayLabel()}</Text>

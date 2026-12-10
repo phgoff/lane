@@ -8,6 +8,7 @@ import {
   activeReasoningEffort,
   agentHarnessLabel,
   agentModelKey,
+  customHarnessBadge,
   effortsForHarness,
   favoriteAgentModels,
   formatCustomHarnessBadge,
@@ -26,56 +27,16 @@ import {
   setAutoApprove,
   toggleFavoriteModel,
 } from "../store";
-import { formatShortcut, HarnessIcon, UiIcon, UiIconButton, UiPopover, toolTooltip } from "../ui";
+import { formatShortcut, HarnessBadgeIcon, UiIcon, UiIconButton, UiPopover, toolTooltip } from "../ui";
 import { StarIcon } from "../ui/Icons";
 import { formatCompactModelName } from "./model-label";
+
+export { HarnessBadgeIcon };
 
 const APPROVAL_OPTIONS = [
   { id: "ask", enabled: false, label: "Ask for approval" },
   { id: "auto", enabled: true, label: "Auto-approve" },
 ];
-
-export function HarnessBadgeIcon(props: {
-  harness: string;
-  badge?: string | null;
-  compact?: boolean;
-  badgeTestID?: string;
-}) {
-  return (
-    <View
-      class={
-        props.compact
-          ? "relative size-6 shrink-0 items-center justify-center"
-          : "relative size-8 shrink-0 items-center justify-center"
-      }
-    >
-      <HarnessIcon harness={props.harness} size={props.compact ? 15 : 18} />
-      <If when={props.badge}>
-        {(badge) => (
-          <View
-            testID={props.badgeTestID}
-            class={
-              props.compact
-                ? "absolute -bottom-0.5 -right-0.5 rounded-full bg-card px-0.5"
-                : "absolute bottom-0 right-0 rounded-full bg-card px-0.5"
-            }
-          >
-            <Text
-              class={`text-muted-foreground line-clamp-1 font-[${token("weight-emphasis")}]`}
-              style={
-                props.compact
-                  ? { fontSize: 8.5, lineHeight: 10 }
-                  : { fontSize: 9.5, lineHeight: 12 }
-              }
-            >
-              {badge()}
-            </Text>
-          </View>
-        )}
-      </If>
-    </View>
-  );
-}
 
 export function ChatModelPicker(props: {
   slug: string;
@@ -259,7 +220,11 @@ export function ChatModelPicker(props: {
                         onPress={() => chooseHarness(harness().id)}
                         class="h-8 min-w-0 flex-row items-center gap-2 rounded-md px-2 hover:bg-field"
                       >
-                        <HarnessIcon harness={harnessIconId(harness().id)} size={16} />
+                        <HarnessBadgeIcon
+                          harness={harnessIconId(harness().id)}
+                          badge={harness().custom ? formatCustomHarnessBadge(harness().label, harness().icon) : null}
+                          compact
+                        />
                         <Text class="min-w-0 flex-1 text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">{harness().label}</Text>
                         <If when={railFilter() === harness().id}>
                           <UiIcon name="Check" size={12} tone="accent" />
@@ -360,12 +325,12 @@ export function ChatModelPicker(props: {
                         }}
                         class="flex-1 min-w-0 h-full flex-row items-center gap-1.5 bg-transparent"
                       >
-                        <View class="w-5 shrink-0 items-center justify-center">
-                          <HarnessIcon
-                            harness={harnessIconId(model().harness)}
-                            size={17}
-                          />
-                        </View>
+                        <HarnessBadgeIcon
+                          harness={harnessIconId(model().harness)}
+                          badge={customHarnessBadge(model().harness)}
+                          compact
+                          badgeTestID={`chat-model-row-badge-${idx()}`}
+                        />
                         <Text
                           class={`shrink min-w-0 text-left text-(--type-control-size)/(--type-control-leading) line-clamp-1 font-[${token(isSelected() ? "weight-emphasis" : "weight-regular")}]`}
                           classList={{ "text-accent": isSelected(), "text-foreground": !isSelected() }}
@@ -413,7 +378,7 @@ export function ChatModelPicker(props: {
                         </Button>
                         <If when={idx() < 8}>
                           <View
-                            class="bg-field border border-hairline px-1 py-0.5 rounded-sm corner-squircle"
+                            class="bg-field px-1 py-0.5 rounded-sm corner-squircle"
                           >
                             <Text
                               class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums"

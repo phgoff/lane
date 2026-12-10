@@ -1,5 +1,5 @@
 // Authentic Hugeicons Free (@hugeicons/core-free-icons@4.4.0) 24x24 vector renderer
-import { Canvas, type CanvasRenderingContext2D, colorScheme, Path2D, token } from "nsh";
+import { Canvas, type CanvasRenderingContext2D, colorScheme, Path2D, Text, token, View } from "nsh";
 import { BRAND_MARKS, type BrandMaskedGradientSpec } from "./brand-icons-data";
 import {
   HUGEICONS_DATA,
@@ -253,5 +253,56 @@ export function HarnessIcon(props: {
         />
       )}
     </If>
+  );
+}
+
+export function HarnessBadgeIcon(props: {
+  harness: string;
+  badge?: string | null;
+  size?: number;
+  compact?: boolean;
+  badgeTestID?: string;
+}) {
+  const iconSize = () => props.size ?? (props.compact ? 15 : 18);
+  const boxSize = () => {
+    if (props.size === undefined) return props.compact ? 24 : 32;
+    const s = props.size;
+    if (!props.badge) return Math.ceil(s);
+    if (s <= 14) return Math.max(18, Math.ceil(s + 5));
+    if (s <= 16) return 24;
+    return Math.ceil(s + 10);
+  };
+  const badgeFont = () => {
+    const s = iconSize();
+    if (s <= 14) return { fontSize: 7, lineHeight: 8.5 };
+    if (s <= 16) return { fontSize: 8.5, lineHeight: 10 };
+    return { fontSize: 9.5, lineHeight: 12 };
+  };
+  const badgeClass = () => {
+    const s = iconSize();
+    if (s <= 14) return "absolute -bottom-0.5 -right-1 rounded-full bg-card px-0.5";
+    if (s <= 16) return "absolute -bottom-0.5 -right-0.5 rounded-full bg-card px-0.5";
+    return "absolute bottom-0 right-0 rounded-full bg-card px-0.5";
+  };
+
+  return (
+    <View
+      class="relative shrink-0 items-center justify-center"
+      style={{ width: boxSize(), height: boxSize() }}
+    >
+      <HarnessIcon harness={props.harness} size={iconSize()} />
+      <If when={props.badge}>
+        {(badge) => (
+          <View testID={props.badgeTestID} class={badgeClass()}>
+            <Text
+              class={`text-muted-foreground line-clamp-1 font-[${token("weight-emphasis")}]`}
+              style={badgeFont()}
+            >
+              {badge()}
+            </Text>
+          </View>
+        )}
+      </If>
+    </View>
   );
 }

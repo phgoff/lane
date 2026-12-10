@@ -435,6 +435,7 @@ function InspectorCommentsTab(props: { slug: string; agentWorking: boolean; comm
 
 export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
   const framesCollapsed = signal(false);
+  const refsCollapsed = signal(false);
   const bgTokensOpen = signal(false);
   const frameFonts = signal<Record<string, string>>({});
   const layerLimits = signal<Record<string, number>>({});
@@ -627,36 +628,58 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                 </If>
 
                 <View class="mt-1 h-6 flex-row items-center justify-between px-1.5">
-                  <View class="flex-row items-center gap-1.5">
+                  <Button
+                    accessibilityLabel={refsCollapsed() ? "Expand references" : "Collapse references"}
+                    onPress={() => refsCollapsed.update((v) => !v)}
+                    class="flex-1 min-w-0 flex-row items-center gap-1.5"
+                  >
                     <Text class={`text-muted-foreground ${CTRL}`}>References</Text>
                     <If when={props.canvas.allPageReferences().length > 0}>
-                      <Text class={`text-muted-foreground ${CAP} line-clamp-1 tabular-nums`}>{String(props.canvas.allPageReferences().length)}</Text>
+                      <Text class={`rounded bg-field px-1.5 text-muted-foreground ${CAP} line-clamp-1 tabular-nums`}>{String(props.canvas.allPageReferences().length)}</Text>
                     </If>
+                  </Button>
+                  <View class="flex-row items-center gap-0.5">
+                    <UiIconButton
+                      icon="Plus" size={12} accessibilityLabel="+ Add reference" disabled={props.agentWorking} tooltip="Add reference"
+                      onPress={() => {
+                        refsCollapsed.set(false);
+                        addCanvasReference(props.slug, activePageId());
+                      }}
+                      class="size-5"
+                    />
+                    <UiIconButton
+                      testID="inspector-refs-toggle"
+                      icon={refsCollapsed() ? "ChevronRight" : "ChevronDown"} size={11}
+                      accessibilityLabel={refsCollapsed() ? "Expand references list" : "Collapse references list"}
+                      tooltip={refsCollapsed() ? "Expand references" : "Collapse references"}
+                      onPress={() => refsCollapsed.update((v) => !v)} class="size-5"
+                    />
                   </View>
-                  <UiIconButton icon="Plus" size={12} accessibilityLabel="+ Add reference" disabled={props.agentWorking} tooltip="Add reference" onPress={() => addCanvasReference(props.slug, activePageId())} class="size-5" />
                 </View>
 
-                <Each of={props.canvas.allPageReferences()} key={(r) => r.id}>
-                  {(r) => {
-                    const menuKey = `ref:${r().id}`, sel = () => props.canvas.selectedRefId() === r().id;
-                    return (
-                      <View onContextMenu={(e) => props.actions.referenceContextMenu(r(), e.pagePosition)} class="h-6 flex-row items-center gap-1.5 px-1.5 rounded-[5px] corner-squircle" classList={{ "bg-selection-row": sel(), "hover:bg-field": !sel(), "opacity-50": Boolean(r().hidden) }}>
-                        <UiIcon name="Image" size={11} tone={sel() ? "accent" : "icon-muted"} />
-                        <Button testID={`inspector-ref-row-${r().id}`} accessibilityLabel={`Focus reference ${r().title}`} onPress={() => props.actions.focusReference(r())} class="flex-1 min-w-0 flex-row items-center">
-                          <Text class={`flex-1 ${BODY} line-clamp-1`} classList={{ "text-accent": sel(), "text-foreground": !sel() }}>{r().title}</Text>
-                        </Button>
-                        <If when={Boolean(r().locked)}><UiIcon name="Lock" size={10} tone="icon-muted" /></If>
-                        <TreeActionPopover
-                          open={props.popovers.openTreeMenuId() === menuKey}
-                          onOpenChange={(open) => props.popovers.setTreeMenuId(open ? menuKey : null)}
-                          testID={`ref-more-${r().id}`} accessibilityLabel={`Reference actions for ${r().title}`}
-                          popupClass="w-44 gap-0.5 border p-1"
-                          actions={() => buildReferenceActions(r(), props.actions)} onClose={() => props.popovers.setTreeMenuId(null)}
-                        />
-                      </View>
-                    );
-                  }}
-                </Each>
+                <If when={!refsCollapsed()}>
+                  <Each of={props.canvas.allPageReferences()} key={(r) => r.id}>
+                    {(r) => {
+                      const menuKey = `ref:${r().id}`, sel = () => props.canvas.selectedRefId() === r().id;
+                      return (
+                        <View onContextMenu={(e) => props.actions.referenceContextMenu(r(), e.pagePosition)} class="h-6 flex-row items-center gap-1.5 px-1.5 rounded-[5px] corner-squircle" classList={{ "bg-selection-row": sel(), "hover:bg-field": !sel(), "opacity-50": Boolean(r().hidden) }}>
+                          <UiIcon name="Image" size={11} tone={sel() ? "accent" : "icon-muted"} />
+                          <Button testID={`inspector-ref-row-${r().id}`} accessibilityLabel={`Focus reference ${r().title}`} onPress={() => props.actions.focusReference(r())} class="flex-1 min-w-0 flex-row items-center">
+                            <Text class={`flex-1 ${BODY} line-clamp-1`} classList={{ "text-accent": sel(), "text-foreground": !sel() }}>{r().title}</Text>
+                          </Button>
+                          <If when={Boolean(r().locked)}><UiIcon name="Lock" size={10} tone="icon-muted" /></If>
+                          <TreeActionPopover
+                            open={props.popovers.openTreeMenuId() === menuKey}
+                            onOpenChange={(open) => props.popovers.setTreeMenuId(open ? menuKey : null)}
+                            testID={`ref-more-${r().id}`} accessibilityLabel={`Reference actions for ${r().title}`}
+                            popupClass="w-44 gap-0.5 border p-1"
+                            actions={() => buildReferenceActions(r(), props.actions)} onClose={() => props.popovers.setTreeMenuId(null)}
+                          />
+                        </View>
+                      );
+                    }}
+                  </Each>
+                </If>
 
                 <ComponentLibrarySection
                   slug={props.slug}

@@ -15,8 +15,10 @@ test("General settings choose how follow-ups behave during a turn", async () => 
     },
   });
   await app.press("id:open-settings-btn");
+  await app.waitFor("Guide the active agent mid-turn when you send a follow-up.");
   await app.press("label:Follow-up messages");
-  await app.press("text:Queue · Wait for the current turn");
+  await app.press("text:Queue");
+  await app.waitFor("Wait for the current turn to finish before sending follow-ups.");
   await app.press("role:button[Save settings]");
   await app.press("Starter iOS App");
   await app.type("label:Ask the agent…", "Start an edit");

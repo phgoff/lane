@@ -30,13 +30,13 @@ Pass `-Nightly` for the Nightly channel (`& ([scriptblock]::Create((irm https://
 
 ### Direct downloads and Homebrew
 
-Prebuilt releases are published on [GitHub Releases](https://github.com/phgoff/lane/releases) with `SHA256SUMS.txt` and a generated Homebrew Cask (`lane.rb`).
+Download prebuilt releases from [GitHub Releases](https://github.com/phgoff/lane/releases) with `SHA256SUMS.txt` and a generated Homebrew Cask (`lane.rb`).
 
 - **macOS (Apple Silicon).** `Lane-<version>-macos-aarch64.dmg` or `Lane-<version>-macos-aarch64.tar.gz`. Unsigned browser downloads may need `xattr -cr /Applications/Lane.app` once before launch.
 - **Windows (x64).** `Lane-<version>-windows-x86_64-setup.exe` or portable `Lane-<version>-windows-x86_64.zip`.
 - **Linux (x64).** `Lane-<version>-linux-x86_64.tar.gz` or `Lane-<version>-linux-x86_64.deb`.
 
-Lane checks for Ed25519-signed in-app updates via `nsh/updater` with binary delta patches between Stable releases. Switch between **Stable** and **Nightly** channels under **Settings → Updates**.
+Lane checks for Ed25519-signed in-app updates via `nsh/updater` with binary delta patches between Stable releases. Switch between **Stable** and **Nightly** channels in **Settings, Updates**.
 
 ## Built-in ACP agents
 
@@ -48,13 +48,13 @@ Lane checks for Ed25519-signed in-app updates via `nsh/updater` with binary delt
 | Grok Build | `grok agent stdio` |
 | OpenCode | `opencode acp` |
 | Pi | `pi-acp` |
-| Custom ACP | Any ACP CLI configured in Settings → Agents |
+| Custom ACP | Any ACP CLI configured in Settings, Agents |
 
 ## Capabilities
 
-- **Native cross-platform canvas.** Renders live native webview artboards (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) with GPU-cached thumbnails, continuous edge auto-pan, device chrome, and light/dark switching.
-- **Figma roundtrip and multi-format export.** Imports frames and tokens from Figma URLs (Auto Layout to flexbox, gradients, strokes, shadows, vector SVG paths, and image fills) or zero-token pasted Figma SVG and JSON, plus local HTML, SVG, DTCG JSON, and CSS token files. Exports standalone offline HTML prototypes (with collapsible screen switcher and light/dark review bar), pure-vector Figma-pasteable SVG, React with Tailwind v4, SwiftUI views, PNG, and design tokens (CSS, Tailwind, W3C DTCG, SwiftUI, and Figma Variables JSON).
-- **Local repo sync and reusable components.** Links any Lane project to a local Git repository to pull brand tokens from CSS or JSON and export React, SwiftUI, or HTML files directly into the codebase. Saves selected canvas elements as reusable `_components/*.html` fragments and inserts them across frames.
+- **Native cross-platform canvas.** Renders live native webview artboards (`WKWebView` on macOS, `WebView2` on Windows, `WebKitGTK` on Linux) with GPU-cached thumbnails, continuous edge auto-pan, device chrome, and light and dark switching.
+- **Figma roundtrip and multi-format export.** Imports frames and tokens from Figma URLs or zero-token pasted Figma SVG and JSON, plus local HTML, SVG, DTCG JSON, and CSS token files. Exports standalone offline HTML prototypes with a screen switcher and theme bar, pure-vector Figma SVG, React with Tailwind v4, SwiftUI views, PNG, and design tokens in CSS, Tailwind, W3C DTCG, SwiftUI, and Figma Variables JSON.
+- **Local repo sync and reusable components.** Links any Lane project to a local Git repository to pull brand tokens from CSS or JSON and export React, SwiftUI, or HTML files into the codebase. Saves selected canvas elements as reusable `_components/*.html` fragments and inserts them across frames.
 - **Race Board and Blind Arena (`⌘R` / `Ctrl+R`).** Runs Antigravity, Claude Code, Codex, Grok Build, OpenCode, Pi, or custom ACP agents side by side on the same screen with live step progress, elapsed-time telemetry, Blind Arena masking, WCAG audit badges, and 16:9 Race Card PNG export.
 - **Multi-agent squad.** Runs multiple agents across frames in parallel with live DOM element picking, inline text editing, and canvas cursors.
 - **Native AI assets (`generate_asset`).** Built-in xAI Grok Imagine (`grok-imagine-image-2.0` text-to-image and image-to-image editing), fal.ai, and Gemini providers with automatic cutout and trim.
@@ -66,7 +66,7 @@ Lane checks for Ed25519-signed in-app updates via `nsh/updater` with binary delt
 
 Lane pairs a Rust core (`ext/core`) with a TSX UI running on Native Shell (`nsh >= 0.9.0`, QuickJS with native AppKit, Win32, and GTK4 widgets).
 
-- **`ext/core/`** contains project storage, SQLite chat state, ACP process management, loopback MCP server, Figma and code import/export, AI asset generation, snapshot rendering, and WCAG/layout audits.
+- **`ext/core/`** contains project storage, SQLite chat state, ACP process management, loopback MCP server, Figma and code import and export, AI asset generation, snapshot rendering, and WCAG and layout audits.
 - **`pages/`, `components/`, `store/`, `ui/`, `desktop/`** contain the reactive TSX interface, cross-platform shortcuts and menus, and OS adapters (`ui/platform.ts`).
 
 Each Lane project is a plain folder of readable files:
@@ -86,7 +86,7 @@ my-project/
 
 ## MCP
 
-Connect external MCP servers (`stdio` or `http`) in **Settings → MCP**. External coding agents can connect to Lane's built-in loopback MCP server (`list_projects`, `get_context`, `apply_changes`, `get_design_spec`, `get_design_tokens`, `get_design_screenshot`, `generate_asset`, and more).
+Connect external MCP servers (`stdio` or `http`) in **Settings, MCP**. External coding agents can connect to Lane's built-in loopback MCP server (`list_projects`, `get_context`, `apply_changes`, `get_design_spec`, `get_design_tokens`, `get_design_screenshot`, `generate_asset`, and more).
 
 Read [docs/PLUGINS.md](docs/PLUGINS.md) for MCP setup and the full tool list.
 

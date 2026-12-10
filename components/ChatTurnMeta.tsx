@@ -1,8 +1,10 @@
-import { signal, Text, View } from "nsh";
+import { signal, Text, token, View } from "nsh";
 import { Button } from "nsh/base";
-import { agentHarnessLabel, formatCompactTokens, harnessIconId, projectBySlug, selectPreviewFrame } from "../store";
+import {
+  agentHarnessLabel, customHarnessBadge, formatCompactTokens, harnessIconId, projectBySlug, selectPreviewFrame,
+} from "../store";
 import type { ChatCompaction, ChatHandoff, TurnChange } from "../types";
-import { basenamePath, HarnessIcon, UiButton, UiIcon } from "../ui";
+import { basenamePath, HarnessBadgeIcon, UiButton, UiIcon } from "../ui";
 import { formatCompactModelName } from "./model-label";
 
 const captionCls = "text-(--type-caption-size)/(--type-caption-leading)";
@@ -66,6 +68,8 @@ export function ChatHandoffDivider(props: { handoff: ChatHandoff; pending?: bool
     formatCompactModelName(props.handoff.from.label, { harnessLabel: agentHarnessLabel(props.handoff.from.harness) });
   const toLabel = () =>
     formatCompactModelName(props.handoff.to.label, { harnessLabel: agentHarnessLabel(props.handoff.to.harness) });
+  const fromBadge = () => customHarnessBadge(props.handoff.from.harness);
+  const toBadge = () => customHarnessBadge(props.handoff.to.harness);
   return (
     <View
       testID={props.pending ? "chat-handoff-pending" : "chat-handoff"}
@@ -75,10 +79,20 @@ export function ChatHandoffDivider(props: { handoff: ChatHandoff; pending?: bool
       <View class="h-px min-w-1.5 flex-1 bg-hairline" />
       <UiIcon name="ArrowLeftRight" size={12} tone="icon-muted" />
       <Text class={`shrink-0 text-muted-foreground ${captionCls} line-clamp-1`}>{label()}</Text>
-      <HarnessIcon harness={harnessIconId(props.handoff.from.harness)} size={12} />
+      <HarnessBadgeIcon
+        harness={harnessIconId(props.handoff.from.harness)}
+        badge={fromBadge()}
+        size={13}
+        badgeTestID="chat-handoff-from-badge"
+      />
       <Text class={`min-w-0 shrink text-foreground ${captionCls} line-clamp-1`}>{fromLabel()}</Text>
       <Text class={`shrink-0 text-muted-foreground ${captionCls}`}>to</Text>
-      <HarnessIcon harness={harnessIconId(props.handoff.to.harness)} size={12} />
+      <HarnessBadgeIcon
+        harness={harnessIconId(props.handoff.to.harness)}
+        badge={toBadge()}
+        size={13}
+        badgeTestID="chat-handoff-to-badge"
+      />
       <Text class={`min-w-0 shrink text-accent ${captionCls} line-clamp-1`}>{toLabel()}</Text>
       <View class="h-px min-w-1.5 flex-1 bg-hairline" />
     </View>
@@ -95,6 +109,53 @@ function formatCompactionLabel(compaction: ChatCompaction): string {
     return `Context compacted · ${formatCompactTokens(before)}`;
   }
   return "Context compacted";
+}
+
+export interface InterruptedSystemNotice {
+  label: string;
+  detail?: string;
+}
+
+const INTERRUPTED_ONLY_RE = /^(Turn cancelled|Run interrupted)\.?$/i;
+const INTERRUPTED_DETAIL_RE = /^(Turn cancelled|Run interrupted)\s*(?:·|:)\s*(.+)$/i;
+
+export function parseInterruptedSystemNotice(content: string): InterruptedSystemNotice | null {
+  const trimmed = content.trim();
+  if (!trimmed) return null;
+  const plain = INTERRUPTED_ONLY_RE.exec(trimmed);
+  if (plain?.[1]) return { label: plain[1] };
+  const detailed = INTERRUPTED_DETAIL_RE.exec(trimmed);
+  if (detailed?.[1] && detailed[2]) {
+    const detail = detailed[2].trim().replace(/\.$/, "");
+    return detail ? { label: detailed[1], detail } : { label: detailed[1] };
+  }
+  return null;
+}
+
+export function ChatTurnInterruptedDivider(props: { label: string; detail?: string }) {
+  const a11y = () => (props.detail ? `${props.label} · ${props.detail}` : props.label);
+  return (
+    <View
+      testID="chat-turn-interrupted"
+      accessibilityLabel={a11y()}
+      class="min-w-0 flex-row items-center gap-2 py-1.5"
+    >
+      <View class="h-px min-w-3 flex-1 bg-hairline" />
+      <View class="min-w-0 shrink flex-row items-center gap-1.5">
+        <UiIcon name="StopCircle" size={12.5} tone="icon-muted" />
+        <Text class={`shrink-0 text-muted-foreground ${captionCls} font-[${token("weight-emphasis")}] line-clamp-1`}>
+          {props.label}
+        </Text>
+        <If when={Boolean(props.detail)}>
+          <Text class={`shrink-0 text-muted-foreground/55 ${captionCls}`}>·</Text>
+          <Text class={`min-w-0 shrink text-muted-foreground/75 ${captionCls} line-clamp-1`}>
+            {props.detail ?? ""}
+          </Text>
+        </If>
+      </View>
+      <View class="h-px min-w-3 flex-1 bg-hairline" />
+    </View>
+  );
 }
 
 export function ChatCompactionDivider(props: { compaction: ChatCompaction }) {

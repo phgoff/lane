@@ -46,21 +46,27 @@ export function ComponentLibrarySection(props: {
               <View testID={`component-row-${item().id}`} class="h-7 flex-row items-center gap-1.5 px-1.5 rounded-[5px] corner-squircle hover:bg-field">
                 <UiIcon name="Component" size={11.5} tone="icon-muted" />
                 <Text class={`flex-1 min-w-0 text-foreground ${CTRL} line-clamp-1`}>{item().name}</Text>
-                <UiButton
-                  testID={`component-insert-${item().id}`} label="Insert" size="sm" variant="secondary"
-                  disabled={!props.activeFrameFile || Boolean(props.disabled)}
-                  onPress={() => { if (props.activeFrameFile) insertProjectComponent(props.slug, props.activeFrameFile, item().id); }}
-                  class="h-5 px-1.5"
-                />
-                <UiConfirmDelete
-                  testID={`component-delete-${item().id}`}
-                  confirmTestID={`component-confirm-delete-${item().id}`}
-                  accessibilityLabel={`Delete ${item().name}`}
-                  tooltip="Delete component"
-                  compact
-                  disabled={Boolean(props.disabled)}
-                  onConfirm={() => { deleteProjectComponent(props.slug, item().id); }}
-                />
+                <View class="shrink-0 flex-row items-center gap-0.5">
+                  <UiIconButton
+                    testID={`component-insert-${item().id}`}
+                    icon="Plus"
+                    size={11.5}
+                    accessibilityLabel={`Insert ${item().name}`}
+                    tooltip="Insert into frame"
+                    disabled={!props.activeFrameFile || Boolean(props.disabled)}
+                    onPress={() => { if (props.activeFrameFile) insertProjectComponent(props.slug, props.activeFrameFile, item().id); }}
+                    class="size-5"
+                  />
+                  <UiConfirmDelete
+                    testID={`component-delete-${item().id}`}
+                    confirmTestID={`component-confirm-delete-${item().id}`}
+                    accessibilityLabel={`Delete ${item().name}`}
+                    tooltip="Delete component"
+                    compact
+                    disabled={Boolean(props.disabled)}
+                    onConfirm={() => { deleteProjectComponent(props.slug, item().id); }}
+                  />
+                </View>
               </View>
             )}
           </Each>

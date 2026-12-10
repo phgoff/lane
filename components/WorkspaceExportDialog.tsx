@@ -104,11 +104,11 @@ function formatSubtitle(format: ExportFormat): string {
     case "html":
       return "Self-contained offline HTML with inlined CSS and assets.";
     case "figma-svg":
-      return "Editable vector SVG you can paste directly into Figma.";
+      return "Editable vector SVG ready to paste into Figma.";
     case "react-tailwind":
-      return "React component styled with Tailwind CSS.";
+      return "React component with Tailwind CSS.";
     case "swiftui":
-      return "Native SwiftUI View code generated from your frame.";
+      return "Native SwiftUI view code for selected frames.";
     case "tokens":
       return "Export project light and dark design tokens.";
     case "png":
@@ -149,7 +149,7 @@ function computeFooterHint(
         : `Batch export ${count} frames as Figma SVGs`;
     case "react-tailwind":
       return count === 1
-        ? "Single React + Tailwind component"
+        ? "Single React and Tailwind component"
         : `Batch export ${count} frames as .tsx`;
     case "swiftui":
       return count === 1
@@ -197,9 +197,9 @@ function copyButtonLabel(format: ExportFormat): string {
 function copySuccessMessage(format: ExportFormat): string {
   switch (format) {
     case "figma-svg":
-      return "Copied Figma SVG. Paste directly in Figma.";
+      return "Copied Figma SVG. Paste in Figma.";
     case "react-tailwind":
-      return "Copied React + Tailwind code";
+      return "Copied React and Tailwind code";
     case "swiftui":
       return "Copied SwiftUI code";
     case "tokens":
@@ -242,7 +242,7 @@ function formatCodePreviewMeta(code: string): string {
 function truncateCodePreview(code: string): string {
   if (code.length <= PREVIEW_CHAR_LIMIT) return code;
   const clipped = code.slice(0, PREVIEW_CHAR_LIMIT);
-  return `${clipped}\n... (preview truncated, full ${formatByteSize(code.length)} will be copied or saved)`;
+  return `${clipped}\n... Preview truncated. Copy and Save include all ${formatByteSize(code.length)}.`;
 }
 
 function visibleProjectFrames(slug: string): DesignFrame[] {

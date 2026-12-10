@@ -1,6 +1,6 @@
 import { expect, test } from "nsh/test";
 import { formatCompactEffortLabel, formatCompactModelName } from "../components/model-label";
-import { formatCandidateDisplay } from "../components/race-format";
+import { formatCandidateDisplay, formatCandidateSummary } from "../components/race-format";
 import type { RaceCandidate, RaceSession } from "../bridge/race";
 
 const makeRace = (overrides: Partial<RaceSession> = {}): RaceSession => ({
@@ -101,4 +101,15 @@ test("formatCandidateDisplay returns compact model, separate effort, and clean h
   expect(blinded.effort).toBe(null);
   expect(blinded.secondary).toBe("Hidden until reveal");
   expect(blinded.blinded).toBe(true);
+});
+
+test("formatCandidateSummary strips markdown links, inline code, and trailing audit counts", () => {
+  expect(
+    formatCandidateSummary(
+      "Built [landing-home.html](file:///tmp/demo/_races/race-3/cand-1/pages/landing-home.html) using `tokens.css` · 1E / 2W",
+    ),
+  ).toBe("Built landing-home.html using tokens.css");
+  expect(formatCandidateSummary("Custom ACP turn completed. Updated `pages/home.html`.")).toBe(
+    "Custom ACP turn completed. Updated pages/home.html.",
+  );
 });

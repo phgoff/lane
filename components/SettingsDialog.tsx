@@ -37,6 +37,7 @@ import {
   restartFrameServer,
   restartToApplyUpdate,
   setAutoCheckUpdates,
+  setAutoInstallUpdates,
   setSaveStatus,
   setSettingsTab,
   setUpdateChannel,
@@ -44,15 +45,25 @@ import {
   skipUpdateVersion,
   updateProgressPercent,
   updateState,
+  type AppUpdate,
   type UpdateChannel,
   type UpdateState,
 } from "../store";
 import { formatShortcut, HarnessIcon, toolTooltip, UiButton, UiConfirmDelete, UiIcon, UiIconButton, UiInput, UiSegmented, UiSelect } from "../ui";
 import { ThinkingOrb } from "../ui/ThinkingOrb";
 import { HARNESS_ICON_OPTIONS } from "../ui/Icons";
+import { UpdateReleaseNotesPopover } from "./UpdateReleaseNotesPopover";
 
 const AGENT_ROW_ICON_SIZE = 18;
 const SETTINGS_CARD = "rounded-xl corner-squircle border border-hairline bg-card px-3.5";
+const SETTINGS_SECTION_TITLE = () =>
+  `text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) font-[${token("weight-emphasis")}]`;
+const SETTINGS_ROW_TITLE = () =>
+  `text-foreground text-(--type-control-size)/(--type-control-leading) font-[${token("weight-emphasis")}]`;
+const SETTINGS_ROW_DESC =
+  "text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)";
+const SETTINGS_CONTROL_TEXT =
+  "text-foreground text-(--type-control-size)/(--type-control-leading)";
 
 const TABS = [
   { id: "general", label: "General", icon: "Sliders" },
@@ -90,6 +101,7 @@ const DEFAULT_SETTINGS: LaneSettings = {
   geminiApiKey: "",
   geminiModel: "",
   autoCheckUpdates: true,
+  autoInstallUpdates: false,
   updateChannel: "stable",
   skippedUpdateVersion: "",
   figmaToken: "",
@@ -229,10 +241,10 @@ function SettingsField(props: {
 }) {
   return (
     <View class={"gap-1.5 " + (props.class ?? "")}>
-      <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">{props.label}</Text>
+      <Text class={SETTINGS_ROW_TITLE()}>{props.label}</Text>
       {props.children}
       <If when={props.detail}>
-        <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">{props.detail}</Text>
+        <Text class={SETTINGS_ROW_DESC}>{props.detail}</Text>
       </If>
     </View>
   );
@@ -272,7 +284,7 @@ function SettingsSelect(props: SettingsSelectProps & { alignEnd?: boolean }) {
               "border-hairline bg-field": !props.alignEnd,
             }}
           >
-            <Text class="min-w-0 shrink text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1" classList={{ "text-right": !!props.alignEnd }}>
+            <Text class={`min-w-0 shrink ${SETTINGS_CONTROL_TEXT} line-clamp-1`} classList={{ "text-right": !!props.alignEnd }}>
               {props.items.find((item) => item.value === props.value)?.title ?? props.value}
             </Text>
             <View class="w-4 shrink-0 items-end">
@@ -299,9 +311,9 @@ function SettingsChoiceRow(props: SettingsSelectProps & { detail?: string; inlin
       }}
     >
       <View class="min-w-0 gap-0.5" classList={{ "flex-1": props.inline }}>
-        <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">{props.label}</Text>
+        <Text class={SETTINGS_ROW_TITLE()}>{props.label}</Text>
         <If when={props.detail}>
-          <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">{props.detail}</Text>
+          <Text class={SETTINGS_ROW_DESC}>{props.detail}</Text>
         </If>
       </View>
       <View
@@ -330,7 +342,7 @@ function SettingsInputRow(props: {
       }}
     >
       <Text
-        class="text-foreground text-(--type-body-size)/(--type-body-leading)"
+        class={SETTINGS_ROW_TITLE()}
         classList={{ "w-[96px] shrink-0": props.inline }}
       >
         {props.label}
@@ -394,7 +406,7 @@ function BuiltInAgentRow(props: {
         <HarnessIcon harness={props.harness.id} size={AGENT_ROW_ICON_SIZE} />
       </View>
       <Text
-        class="w-[132px] shrink-0 text-(--type-body-size)/(--type-body-leading) line-clamp-1"
+        class={`w-[132px] shrink-0 text-(--type-control-size)/(--type-control-leading) font-[${token("weight-emphasis")}] line-clamp-1`}
         classList={{ "text-foreground": !missing(), "text-muted-foreground": missing() }}
       >
         {props.harness.label}
@@ -448,7 +460,7 @@ function CustomAgentRow(props: {
       <View class="shrink-0">
         <HarnessIcon harness={props.harness.icon ?? props.harness.id} size={AGENT_ROW_ICON_SIZE} />
       </View>
-      <Text class="w-[132px] shrink-0 text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1">
+      <Text class={`w-[132px] shrink-0 ${SETTINGS_ROW_TITLE()} line-clamp-1`}>
         {props.harness.label}
       </Text>
       <Text class="flex-1 min-w-0 font-mono text-[11.5px]/[16px] text-muted-foreground line-clamp-1">
@@ -503,7 +515,7 @@ function McpServerRow(props: {
   return (
     <View classList={{ "border-t border-hairline": props.index > 0 }}>
       <View class="h-10 flex-row items-center gap-2.5">
-        <Text class="w-[132px] shrink-0 text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1">
+        <Text class={`w-[132px] shrink-0 ${SETTINGS_ROW_TITLE()} line-clamp-1`}>
           {props.server.name}
         </Text>
         <Text class="flex-1 min-w-0 font-mono text-[11.5px]/[16px] text-muted-foreground line-clamp-1">
@@ -548,7 +560,7 @@ function McpServerRow(props: {
       <If when={props.result}>
         {(res) => (
           <Text
-            class={`pb-2.5 -mt-0.5 ${res().ok ? "text-muted-foreground" : "text-destructive"} text-(--type-control-size)/(--type-control-leading)`}
+            class={`pb-2.5 -mt-0.5 ${res().ok ? "text-muted-foreground" : "text-destructive"} text-(--type-caption-size)/(--type-caption-leading)`}
           >
             {res().text}
           </Text>
@@ -558,8 +570,38 @@ function McpServerRow(props: {
   );
 }
 
-function AiProviderCard(props: {
-  title: string;
+function aiProviderBadge(active: boolean, needsKey: boolean): {
+  label: string;
+  pillClass: string;
+  textClass: string;
+} {
+  if (needsKey) {
+    return {
+      label: "Key needed",
+      pillClass: "bg-field",
+      textClass: "text-muted-foreground",
+    };
+  }
+  if (active) {
+    return {
+      label: "Active",
+      pillClass: "bg-accent/10",
+      textClass: "text-accent",
+    };
+  }
+  return {
+    label: "Ready",
+    pillClass: "bg-live/10",
+    textClass: "text-live",
+  };
+}
+
+function AiProviderRow(props: {
+  name: string;
+  expanded: boolean;
+  active: boolean;
+  addTestID: string;
+  addLabel: string;
   removeLabel: string;
   keyLabel: string;
   keyPlaceholder: string;
@@ -571,50 +613,109 @@ function AiProviderCard(props: {
   modelPlaceholder: string;
   modelValue: string;
   onModelChange: (value: string) => void;
+  onAdd: () => void;
+  onUse: () => void;
   onRemove: () => void;
 }) {
   const needsKey = () => !props.keyValue.trim();
+  const badge = () => aiProviderBadge(props.active, needsKey());
 
   return (
-    <View class={SETTINGS_CARD}>
-      <View class="h-10 flex-row items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2 min-w-0">
-          <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}] line-clamp-1`}>
-            {props.title}
-          </Text>
-          <If when={needsKey()}>
-            <View class="shrink-0 rounded-md bg-field px-1.5 py-0.5">
-              <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">Key needed</Text>
+    <View class="border-t border-hairline" classList={{ "pb-3": props.expanded }}>
+      <If
+        when={props.expanded}
+        else={
+          <View class="h-10 flex-row items-center gap-3">
+            <Text class={`w-[72px] shrink-0 ${SETTINGS_ROW_TITLE()} line-clamp-1`}>
+              {props.name}
+            </Text>
+            <Text class="flex-1 min-w-0 font-mono text-[11.5px]/[16px] text-muted-foreground line-clamp-1">
+              {props.modelPlaceholder}
+            </Text>
+            <UiButton
+              testID={props.addTestID}
+              label="Add"
+              icon="Plus"
+              size="sm"
+              variant="ghost"
+              class="-mr-2"
+              accessibilityLabel={props.addLabel}
+              onPress={props.onAdd}
+            />
+          </View>
+        }
+      >
+        <View class="gap-2 pt-2.5">
+          <View class="flex-row items-center justify-between gap-2">
+            <View class="flex-1 min-w-0 flex-row items-center gap-2">
+              <Text class={`${SETTINGS_ROW_TITLE()} line-clamp-1`}>
+                {props.name}
+              </Text>
+              <View class={`shrink-0 rounded-md px-1.5 py-0.5 ${badge().pillClass}`}>
+                <Text class={`${badge().textClass} text-(--type-caption-size)/(--type-caption-leading)`}>
+                  {badge().label}
+                </Text>
+              </View>
             </View>
-          </If>
+            <View class="shrink-0 flex-row items-center gap-1 -mr-1.5">
+              <If when={!props.active && !needsKey()}>
+                <UiButton
+                  label="Use"
+                  size="sm"
+                  variant="ghost"
+                  accessibilityLabel={`Use ${props.name}`}
+                  onPress={props.onUse}
+                />
+              </If>
+              <UiConfirmDelete
+                accessibilityLabel={props.removeLabel}
+                confirmLabel="Remove"
+                tooltip="Remove"
+                onConfirm={props.onRemove}
+              />
+            </View>
+          </View>
+          <View class="flex-row gap-3">
+            <View class="flex-1 min-w-0 gap-1">
+              <Text class={SETTINGS_SECTION_TITLE()}>API key</Text>
+              <SecretInput
+                accessibilityLabel={props.keyLabel}
+                placeholder={props.keyPlaceholder}
+                value={props.keyValue}
+                revealed={props.revealed}
+                onToggleReveal={props.onToggleReveal}
+                onChange={props.onKeyChange}
+              />
+            </View>
+            <View class="flex-1 min-w-0 gap-1">
+              <Text class={SETTINGS_SECTION_TITLE()}>Model</Text>
+              <UiInput
+                accessibilityLabel={props.modelLabel}
+                placeholder={props.modelPlaceholder}
+                value={props.modelValue}
+                onChange={props.onModelChange}
+              />
+            </View>
+          </View>
         </View>
-        <UiConfirmDelete
-          accessibilityLabel={props.removeLabel}
-          confirmLabel="Remove"
-          tooltip="Remove"
-          onConfirm={props.onRemove}
-        />
-      </View>
-      <View class="flex-row gap-3 border-t border-hairline py-3">
-        <SettingsField label="API key" class="flex-1 min-w-0">
-          <SecretInput
-            accessibilityLabel={props.keyLabel}
-            placeholder={props.keyPlaceholder}
-            value={props.keyValue}
-            revealed={props.revealed}
-            onToggleReveal={props.onToggleReveal}
-            onChange={props.onKeyChange}
-          />
-        </SettingsField>
-        <SettingsField label="Model" class="flex-1 min-w-0">
-          <UiInput
-            accessibilityLabel={props.modelLabel}
-            placeholder={props.modelPlaceholder}
-            value={props.modelValue}
-            onChange={props.onModelChange}
-          />
-        </SettingsField>
-      </View>
+      </If>
+    </View>
+  );
+}
+
+function ShortcutKeys(props: { keys: string }) {
+  const parts = () => props.keys.split(" / ").filter(Boolean);
+  return (
+    <View class="shrink-0 flex-row items-center gap-1">
+      <Each of={parts()} key={(part) => part}>
+        {(part) => (
+          <View class="min-w-5 h-5 items-center justify-center rounded-sm corner-squircle bg-field px-1.5">
+            <Text class="font-mono text-[11px]/[15px] text-muted-foreground tabular-nums">
+              {part()}
+            </Text>
+          </View>
+        )}
+      </Each>
     </View>
   );
 }
@@ -640,7 +741,7 @@ function SecretInput(props: {
         onChange={({ value }) => props.onChange(value)}
         placeholder={props.placeholder}
         accessibilityLabel={props.accessibilityLabel}
-        class="flex-1 min-w-0 bg-transparent text-foreground text-(--type-body-size)/(--type-body-leading)"
+        class={`flex-1 min-w-0 bg-transparent ${SETTINGS_CONTROL_TEXT}`}
       />
       <UiIconButton
         icon={props.revealed ? "EyeOff" : "Eye"}
@@ -651,27 +752,6 @@ function SecretInput(props: {
         onPress={props.onToggleReveal}
       />
     </View>
-  );
-}
-
-function AddProviderButton(props: {
-  provider: string;
-  testID: string;
-  onPress: () => void;
-}) {
-  return (
-    <Button
-      testID={props.testID}
-      accessibilityLabel={`Add ${props.provider}`}
-      onPress={props.onPress}
-      class="h-6 shrink-0 flex-row items-center gap-1.5 border border-border bg-card pl-1.5 pr-2 hover:bg-field active:scale-[0.96] rounded-md corner-squircle"
-    >
-      <UiIcon name="Plus" size={11} tone="icon" />
-      <View class="flex-row items-center gap-[3px]">
-        <Text class="text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1">Add</Text>
-        <Text class="text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1">{props.provider}</Text>
-      </View>
-    </Button>
   );
 }
 
@@ -706,18 +786,11 @@ function CommandFields(props: {
           placeholder="KEY=VALUE, one per line"
           value={props.value.envText}
           onChange={(event) => props.onChange({ envText: event.value })}
-          class="h-16 rounded-md border border-hairline bg-field px-2.5 py-1.5 text-foreground focus:border-ring text-(--type-body-size)/(--type-body-leading)"
+          class={`h-16 rounded-md border border-hairline bg-field px-2.5 py-1.5 focus:border-ring ${SETTINGS_CONTROL_TEXT}`}
         />
       </SettingsField>
     </>
   );
-}
-
-function formatOsBadge(os: string): string {
-  if (os === "macos") return "macOS";
-  if (os === "windows") return "Windows";
-  if (os === "linux") return "Linux";
-  return os;
 }
 
 function formatCheckedAt(timestamp: number): string {
@@ -736,64 +809,65 @@ function formatDownloadMeta(received: number, total: number | null): string {
   return formatUpdateBytes(received);
 }
 
-function UpdateReleaseNotes(props: { notes?: string | null }) {
-  const trimmed = () => props.notes?.trim() ?? "";
+function formatCurrentVersionLine(): string {
+  const v = currentAppVersionInfo();
+  return v.build !== null ? `v${v.version} (build ${v.build})` : `v${v.version}`;
+}
+
+function devBuildBadge(): string | null {
+  const v = currentAppVersionInfo();
+  if (v.isLocalNightly) return "Local Nightly";
+  if (v.isDev) return "Dev";
+  return null;
+}
+
+function ReleaseNotesPopoverTrigger(props: {
+  phase: "available" | "ready";
+  update: AppUpdate;
+  channel: UpdateChannel;
+  installOnQuitArmed?: boolean;
+}) {
+  const open = signal(false);
   return (
-    <If when={Boolean(trimmed())}>
-      <View class="rounded-lg border border-hairline bg-field px-3 py-2">
-        <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
-          {trimmed()}
-        </Text>
-      </View>
-    </If>
+    <UpdateReleaseNotesPopover
+      open={open()}
+      onOpenChange={(next) => open.set(next)}
+      phase={props.phase}
+      update={props.update}
+      channel={props.channel}
+      installOnQuitArmed={props.installOnQuitArmed}
+      placement="bottom"
+      align="start"
+      trigger={
+        <Button
+          testID="updates-release-notes-btn"
+          accessibilityLabel="Release notes"
+          class="-ml-1.5 h-7 flex-row items-center gap-1.5 rounded-md pl-1.5 pr-2 hover:bg-field active:scale-[0.96] transition-transform duration-150"
+        >
+          <UiIcon name="FileText" size={12} tone="icon-muted" />
+          <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
+            Release notes
+          </Text>
+        </Button>
+      }
+    />
   );
 }
 
-function AboutLaneCard(props: { channel: UpdateChannel }) {
-  const info = () => currentAppVersionInfo();
-  const versionLine = () => {
-    const v = info();
-    return v.build !== null ? `v${v.version} (build ${v.build})` : `v${v.version}`;
-  };
-  const buildBadge = () => {
-    const v = info();
-    if (v.isLocalNightly) return "Local Nightly";
-    if (v.isDev) return "Dev";
-    if (props.channel === "nightly") return "Nightly";
-    return null;
-  };
-
+function VersionTitleRow() {
+  const badge = () => devBuildBadge();
   return (
-    <View class="gap-2">
-      <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>
-        About Lane
+    <View class="flex-row items-center gap-2">
+      <Text class={`${SETTINGS_ROW_TITLE()} tabular-nums`}>
+        {`Lane ${formatCurrentVersionLine()}`}
       </Text>
-      <View testID="updates-about-card" class={SETTINGS_CARD}>
-        <View class="min-h-10 flex-row items-center justify-between gap-2 py-2.5">
-          <View class="min-w-0 flex-1 gap-0.5">
-            <View class="flex-row items-center gap-2">
-              <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) tabular-nums font-[${token("weight-emphasis")}]`}>
-                {`Lane ${versionLine()}`}
-              </Text>
-              <If when={Boolean(buildBadge())}>
-                <View class="shrink-0 rounded-md bg-field px-1.5 py-0.5">
-                  <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">
-                    {buildBadge() ?? ""}
-                  </Text>
-                </View>
-              </If>
-            </View>
-            <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) tabular-nums">
-              {`NSH runtime ${info().nshVersion}`}
-            </Text>
-          </View>
-          <View class="shrink-0 rounded-md border border-hairline bg-field px-2 py-0.5">
-            <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">
-              {formatOsBadge(info().os)}
-            </Text>
-          </View>
+      <If when={Boolean(badge())}>
+        <View class="shrink-0 rounded-md bg-field px-1.5 py-0.5">
+          <Text class={SETTINGS_ROW_DESC}>
+            {badge() ?? ""}
+          </Text>
         </View>
-      </View>
+      </If>
     </View>
   );
 }
@@ -827,16 +901,14 @@ function SoftwareUpdateStateBody(props: {
       <If when={props.state.kind === "idle"}>
         <View class="min-h-12 flex-row items-center justify-between gap-3 py-3">
           <View class="flex-1 min-w-0 gap-0.5">
-            <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">
-              {props.supported ? "Ready to check for updates" : "Updates unavailable"}
-            </Text>
-            <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
-              {props.supported ? "Signed updates are verified automatically before install." : unsupportedCopy()}
+            <VersionTitleRow />
+            <Text class={SETTINGS_ROW_DESC}>
+              {props.supported ? "Lane verifies signed updates before install." : unsupportedCopy()}
             </Text>
           </View>
           <UiButton
             testID="updates-check-btn"
-            label="Check for Updates"
+            label="Check for updates"
             icon="RefreshCw"
             size="sm"
             onPress={props.onCheck}
@@ -846,11 +918,14 @@ function SoftwareUpdateStateBody(props: {
 
       <If when={props.state.kind === "checking"}>
         <View class="min-h-12 flex-row items-center justify-between gap-3 py-3">
-          <View class="flex-1 min-w-0 flex-row items-center gap-2.5">
-            <ThinkingOrb active state="working" size={14} />
-            <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">
-              Checking for updates…
-            </Text>
+          <View class="flex-1 min-w-0 gap-0.5">
+            <VersionTitleRow />
+            <View class="flex-row items-center gap-1.5">
+              <ThinkingOrb active state="working" size={12} />
+              <Text class={SETTINGS_ROW_DESC}>
+                Checking for updates…
+              </Text>
+            </View>
           </View>
           <UiButton label="Checking…" size="sm" disabled onPress={props.onCheck} />
         </View>
@@ -864,17 +939,15 @@ function SoftwareUpdateStateBody(props: {
                 <UiIcon name="CheckCircle2" size={14} tone="live" />
               </View>
               <View class="flex-1 min-w-0 gap-0.5">
-                <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">
-                  Lane is up to date
-                </Text>
-                <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) tabular-nums">
-                  {`v${info().version} · ${formatCheckedAt(s().checkedAt)}`}
+                <VersionTitleRow />
+                <Text class={`${SETTINGS_ROW_DESC} tabular-nums`}>
+                  {`Up to date · ${formatCheckedAt(s().checkedAt)}`}
                 </Text>
               </View>
             </View>
             <UiButton
               testID="updates-check-btn"
-              label="Check for Updates"
+              label="Check for updates"
               icon="RefreshCw"
               size="sm"
               onPress={props.onCheck}
@@ -885,55 +958,57 @@ function SoftwareUpdateStateBody(props: {
 
       <If when={availableState()}>
         {(s) => (
-          <View class="gap-3 py-3">
-            <View class="flex-row items-center justify-between gap-2">
-              <View class="flex-row items-center gap-2.5 min-w-0">
-                <View class="size-7 shrink-0 items-center justify-center rounded-lg bg-accent/10">
-                  <UiIcon name="Download" size={14} tone="accent" />
-                </View>
-                <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) tabular-nums font-[${token("weight-emphasis")}]`}>
+          <View class="gap-2.5 py-3">
+            <View class="flex-row items-center gap-2.5">
+              <View class="size-7 shrink-0 items-center justify-center rounded-lg bg-accent/10">
+                <UiIcon name="Download" size={14} tone="accent" />
+              </View>
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Text class={`${SETTINGS_ROW_TITLE()} tabular-nums`}>
                   {`Lane v${s().update.version} is available`}
                 </Text>
+                <Text class={`${SETTINGS_ROW_DESC} tabular-nums`}>
+                  {`Current ${formatCurrentVersionLine()}`}
+                </Text>
               </View>
-              <If when={s().channel === "nightly"}>
-                <View class="shrink-0 rounded-md bg-field px-1.5 py-0.5">
-                  <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">
-                    Nightly
-                  </Text>
-                </View>
-              </If>
             </View>
-            <UpdateReleaseNotes notes={s().update.notes} />
-            <View class="flex-row items-center justify-end gap-2">
-              <UiButton
-                testID="updates-skip-btn"
-                label="Skip"
-                size="sm"
-                variant="ghost"
-                onPress={() => props.onSkipVersion(s().update.version)}
+            <View class="flex-row items-center justify-between gap-2">
+              <ReleaseNotesPopoverTrigger
+                phase="available"
+                update={s().update}
+                channel={s().channel}
               />
-              <If
-                when={s().update.canInstall}
-                else={
+              <View class="flex-row items-center gap-2">
+                <UiButton
+                  testID="updates-skip-btn"
+                  label="Skip"
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => props.onSkipVersion(s().update.version)}
+                />
+                <If
+                  when={s().update.canInstall}
+                  else={
+                    <UiButton
+                      testID="updates-download-manual-btn"
+                      label="Download manually"
+                      icon="Download"
+                      size="sm"
+                      variant="primary"
+                      onPress={() => void downloadAppUpdate()}
+                    />
+                  }
+                >
                   <UiButton
-                    testID="updates-download-manual-btn"
-                    label="Download manually"
+                    testID="updates-download-btn"
+                    label="Download and install"
                     icon="Download"
                     size="sm"
                     variant="primary"
                     onPress={() => void downloadAppUpdate()}
                   />
-                }
-              >
-                <UiButton
-                  testID="updates-download-btn"
-                  label="Download & Install"
-                  icon="Download"
-                  size="sm"
-                  variant="primary"
-                  onPress={() => void downloadAppUpdate()}
-                />
-              </If>
+                </If>
+              </View>
             </View>
           </View>
         )}
@@ -941,22 +1016,16 @@ function SoftwareUpdateStateBody(props: {
 
       <If when={downloadingState()}>
         {(s) => (
-          <View class="gap-2.5 py-3">
+          <View class="gap-2 py-3">
             <View class="flex-row items-center justify-between gap-2">
-              <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) tabular-nums font-[${token("weight-emphasis")}]`}>
-                {`Downloading Lane v${s().update.version}…`}
-              </Text>
-              <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading) tabular-nums">
-                {formatDownloadMeta(s().received, s().total)}
-              </Text>
-            </View>
-            <View class="h-1.5 w-full overflow-hidden rounded-full bg-slider-track">
-              <View
-                class="h-full rounded-full bg-accent"
-                style={{ width: downloadFillWidth(s().received, s().total) }}
-              />
-            </View>
-            <View class="flex-row justify-end">
+              <View class="flex-1 min-w-0 gap-0.5">
+                <Text class={`${SETTINGS_ROW_TITLE()} tabular-nums`}>
+                  {`Downloading Lane v${s().update.version}…`}
+                </Text>
+                <Text class={`${SETTINGS_ROW_DESC} tabular-nums`}>
+                  {formatDownloadMeta(s().received, s().total)}
+                </Text>
+              </View>
               <UiButton
                 testID="updates-cancel-download-btn"
                 label="Cancel"
@@ -965,47 +1034,60 @@ function SoftwareUpdateStateBody(props: {
                 onPress={cancelUpdateDownload}
               />
             </View>
+            <View class="h-1.5 w-full overflow-hidden rounded-full bg-slider-track">
+              <View
+                class="h-full rounded-full bg-accent"
+                style={{ width: downloadFillWidth(s().received, s().total) }}
+              />
+            </View>
           </View>
         )}
       </If>
 
       <If when={readyState()}>
         {(s) => (
-          <View class="gap-3 py-3">
+          <View class="gap-2.5 py-3">
             <View class="flex-row items-center gap-2.5">
               <View class="size-7 shrink-0 items-center justify-center rounded-lg bg-live/10">
                 <UiIcon name="CheckCircle2" size={14} tone="live" />
               </View>
               <View class="flex-1 min-w-0 gap-0.5">
-                <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) tabular-nums font-[${token("weight-emphasis")}]`}>
+                <Text class={`${SETTINGS_ROW_TITLE()} tabular-nums`}>
                   {`Lane v${s().update.version} is ready to install`}
                 </Text>
-                <If when={s().installOnQuitArmed}>
-                  <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
-                    Scheduled to install automatically when you quit Lane.
-                  </Text>
-                </If>
+                <Text class={`${SETTINGS_ROW_DESC} tabular-nums`}>
+                  {s().installOnQuitArmed
+                    ? "Installs when you quit Lane."
+                    : `Current ${formatCurrentVersionLine()}`}
+                </Text>
               </View>
             </View>
-            <UpdateReleaseNotes notes={s().update.notes} />
-            <View class="flex-row items-center justify-end gap-2">
-              <UiButton
-                testID="updates-install-on-quit-btn"
-                label={s().installOnQuitArmed ? "Install on Quit Armed" : "Install on Quit"}
-                accessibilityLabel="Install on Quit"
-                size="sm"
-                variant="secondary"
-                disabled={s().installOnQuitArmed}
-                onPress={() => void armInstallOnQuit()}
+            <View class="flex-row items-center justify-between gap-2">
+              <ReleaseNotesPopoverTrigger
+                phase="ready"
+                update={s().update}
+                channel={s().channel}
+                installOnQuitArmed={s().installOnQuitArmed}
               />
-              <UiButton
-                testID="updates-restart-btn"
-                label="Restart to Update"
-                icon="RefreshCw"
-                size="sm"
-                variant="primary"
-                onPress={() => void restartToApplyUpdate()}
-              />
+              <View class="flex-row items-center gap-2">
+                <UiButton
+                  testID="updates-install-on-quit-btn"
+                  label={s().installOnQuitArmed ? "Installing on quit" : "Install on quit"}
+                  accessibilityLabel="Install on quit"
+                  size="sm"
+                  variant="secondary"
+                  disabled={s().installOnQuitArmed}
+                  onPress={() => void armInstallOnQuit()}
+                />
+                <UiButton
+                  testID="updates-restart-btn"
+                  label="Restart to update"
+                  icon="RefreshCw"
+                  size="sm"
+                  variant="primary"
+                  onPress={() => void restartToApplyUpdate()}
+                />
+              </View>
             </View>
           </View>
         )}
@@ -1027,11 +1109,11 @@ function SoftwareUpdateStateBody(props: {
                 />
               </View>
               <View class="flex-1 min-w-0 gap-0.5">
-                <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>
+                <Text class={SETTINGS_ROW_TITLE()}>
                   {s().title ?? "Update check failed"}
                 </Text>
-                <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
-                  {s().message}
+                <Text class={SETTINGS_ROW_DESC}>
+                  {`${s().message} · ${formatCurrentVersionLine()}`}
                 </Text>
               </View>
             </View>
@@ -1051,8 +1133,10 @@ function SoftwareUpdateStateBody(props: {
 
 function UpdatesTab(props: {
   autoCheckUpdates: boolean;
+  autoInstallUpdates: boolean;
   channel: UpdateChannel;
   onAutoCheckChange: (enabled: boolean) => void;
+  onAutoInstallChange: (enabled: boolean) => void;
   onChannelChange: (channel: UpdateChannel) => void;
   onSkipVersion: (version: string) => void;
 }) {
@@ -1060,65 +1144,69 @@ function UpdatesTab(props: {
   const state = () => updateState();
 
   return (
-    <View testID="settings-updates-tab" class="gap-4">
-      <AboutLaneCard channel={props.channel} />
+    <View testID="settings-updates-tab" class="gap-3">
+      <View testID="updates-status-card" class={SETTINGS_CARD}>
+        <SoftwareUpdateStateBody
+          state={state()}
+          channel={props.channel}
+          supported={supported()}
+          onCheck={() => void checkForAppUpdates({ quiet: false, channel: props.channel })}
+          onSkipVersion={props.onSkipVersion}
+        />
 
-      <View class="gap-2">
-        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>
-          Software Update
-        </Text>
-        <View testID="updates-status-card" class={SETTINGS_CARD}>
-          <SoftwareUpdateStateBody
-            state={state()}
-            channel={props.channel}
-            supported={supported()}
-            onCheck={() => void checkForAppUpdates({ quiet: false, channel: props.channel })}
-            onSkipVersion={props.onSkipVersion}
+        <View class="min-h-10 flex-row items-center justify-between gap-3 border-t border-hairline py-2.5">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class={SETTINGS_ROW_TITLE()}>
+              Check for updates automatically
+            </Text>
+            <Text class={SETTINGS_ROW_DESC}>
+              Checks in the background when Lane starts.
+            </Text>
+          </View>
+          <SettingsToggle
+            testID="updates-auto-check-toggle"
+            label="Check for updates automatically"
+            value={props.autoCheckUpdates}
+            onChange={props.onAutoCheckChange}
           />
         </View>
-      </View>
 
-      <View class="gap-2">
-        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>
-          Preferences
-        </Text>
-        <View class={SETTINGS_CARD}>
-          <View class="min-h-10 flex-row items-center justify-between gap-2 py-2.5">
-            <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">
-                Check for updates automatically
-              </Text>
-              <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
-                Checks quietly in the background shortly after Lane launches.
-              </Text>
-            </View>
-            <SettingsToggle
-              testID="updates-auto-check-toggle"
-              label="Check for updates automatically"
-              value={props.autoCheckUpdates}
-              onChange={props.onAutoCheckChange}
-            />
+        <View class="min-h-10 flex-row items-center justify-between gap-3 border-t border-hairline py-2.5">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class={SETTINGS_ROW_TITLE()}>
+              Install updates automatically
+            </Text>
+            <Text class={SETTINGS_ROW_DESC}>
+              Downloads verified updates in the background and installs when you quit.
+            </Text>
           </View>
-          <View class="flex-row items-center justify-between gap-3 border-t border-hairline py-2.5">
-            <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">
-                Release channel
-              </Text>
-              <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
-                Nightly receives rolling prereleases with early improvements.
-              </Text>
-            </View>
-            <UiSegmented
-              testID="updates-channel-selector"
-              compact
-              value={props.channel}
-              options={[
-                { id: "stable", label: "Stable", testID: "updates-channel-stable" },
-                { id: "nightly", label: "Nightly", testID: "updates-channel-nightly" },
-              ]}
-              onChange={props.onChannelChange}
-            />
+          <SettingsToggle
+            testID="updates-auto-install-toggle"
+            label="Install updates automatically"
+            value={props.autoInstallUpdates}
+            onChange={props.onAutoInstallChange}
+          />
+        </View>
+
+        <View class="flex-row items-center justify-between gap-3 border-t border-hairline py-2.5">
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class={SETTINGS_ROW_TITLE()}>
+              Release channel
+            </Text>
+            <Text class={SETTINGS_ROW_DESC}>
+              Nightly gets prerelease builds from main.
+            </Text>
           </View>
+          <UiSegmented
+            testID="updates-channel-selector"
+            compact
+            value={props.channel}
+            options={[
+              { id: "stable", label: "Stable", testID: "updates-channel-stable" },
+              { id: "nightly", label: "Nightly", testID: "updates-channel-nightly" },
+            ]}
+            onChange={props.onChannelChange}
+          />
         </View>
       </View>
     </View>
@@ -1171,8 +1259,6 @@ export function SettingsDialog() {
     draft().aiAssetProvider === "gemini" ||
     Boolean(draft().geminiApiKey.trim()) ||
     Boolean(draft().geminiModel.trim());
-  const anyAiCardShown = () => showXaiCard() || showFalCard() || showGeminiCard();
-  const someAiCardHidden = () => !showXaiCard() || !showFalCard() || !showGeminiCard();
   const xaiKeyVal = () => draft().xaiApiKey ?? "";
   const xaiModelVal = () => draft().xaiModel ?? "";
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1255,11 +1341,20 @@ export function SettingsDialog() {
 
   const patchDraft = (patch: Partial<LaneSettings>) =>
     draft.update((settings) => ({ ...settings, ...patch }));
+  const hasActiveProviderKey = () => {
+    const active = draft().aiAssetProvider;
+    if (active === "xai") return Boolean((draft().xaiApiKey ?? "").trim());
+    if (active === "fal") return Boolean(draft().falApiKey.trim());
+    if (active === "gemini") return Boolean(draft().geminiApiKey.trim());
+    return false;
+  };
   const addAiProvider = (provider: "xai" | "fal" | "gemini") => {
     if (provider === "xai") addedXai.set(true);
     else if (provider === "fal") addedFal.set(true);
     else addedGemini.set(true);
-    patchDraft({ aiAssetProvider: provider });
+    if (!hasActiveProviderKey()) {
+      patchDraft({ aiAssetProvider: provider });
+    }
   };
   const removeAiProvider = (provider: "xai" | "fal" | "gemini") => {
     if (provider === "xai") {
@@ -1434,7 +1529,7 @@ export function SettingsDialog() {
     const result = serverResults()[id];
     return result && (
       <Text
-        class={`${result.ok ? "text-muted-foreground" : "text-destructive"} text-(--type-control-size)/(--type-control-leading)`}
+        class={`${result.ok ? "text-muted-foreground" : "text-destructive"} text-(--type-caption-size)/(--type-caption-leading)`}
       >
         {result.text}
       </Text>
@@ -1458,13 +1553,13 @@ export function SettingsDialog() {
     >
       <View testID="settings-dialog" class="w-full flex-col" style={{ height: height() }}>
         <View class="h-12 shrink-0 flex-row items-center justify-between border-b border-hairline px-4">
-          <Text class={`text-foreground text-(--type-heading-size)/(--type-heading-leading) font-[${token("weight-emphasis")}]`}>Settings</Text>
+          <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Settings</Text>
           <UiIconButton icon="X" size={13} accessibilityLabel="Close settings" onPress={closeSettingsDialog} />
         </View>
 
         <View class="flex-row" style={{ height: Math.max(0, height() - 97) }}>
           <View
-            class="shrink-0 gap-1 border-r border-hairline bg-sidebar p-2.5"
+            class="shrink-0 gap-0.5 border-r border-hairline bg-sidebar p-2.5"
             style={{ width: Math.min(180, Math.floor(width() * 0.36)) }}
           >
             <Each of={TABS} key={(section) => section.id}>
@@ -1476,12 +1571,12 @@ export function SettingsDialog() {
                   classList={{ "bg-selection-row": tab() === section().id, "hover:bg-field": tab() !== section().id }}
                   onPress={() => setSettingsTab(section().id)}
                 >
-                  <UiIcon name={section().icon} size={13} tone={tab() === section().id ? "foreground" : "icon"} />
+                  <UiIcon name={section().icon} size={13} tone={tab() === section().id ? "foreground" : "icon-muted"} />
                   <Text
-                    class="flex-1 text-(--type-body-size)/(--type-body-leading) line-clamp-1"
+                    class="flex-1 text-(--type-control-size)/(--type-control-leading) line-clamp-1"
                     classList={{
-                      [`text-foreground font-[${token("weight-regular")}]`]: tab() === section().id,
-                      [`text-muted-foreground font-[${token("weight-light")}]`]: tab() !== section().id,
+                      [`text-foreground font-[${token("weight-emphasis")}]`]: tab() === section().id,
+                      [`text-muted-foreground font-[${token("weight-regular")}]`]: tab() !== section().id,
                     }}
                   >
                     {section().label}
@@ -1495,7 +1590,7 @@ export function SettingsDialog() {
             <If when={Boolean(error())}>
               <View testID="settings-error" class="mx-5 mt-3 shrink-0 flex-row items-start gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2">
                 <UiIcon name="AlertTriangle" tone="destructive" size={13} />
-                <Text class="flex-1 text-destructive text-(--type-body-size)/(--type-body-leading) line-clamp-3">{error()}</Text>
+                <Text class="flex-1 text-destructive text-(--type-control-size)/(--type-control-leading) line-clamp-3">{error()}</Text>
               </View>
             </If>
             <Each of={[tab()]} key={(id) => id}>
@@ -1507,8 +1602,8 @@ export function SettingsDialog() {
                     </Text>
 
                     <If when={tab() === "general"}>
-                      <View class="gap-2">
-                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Defaults</Text>
+                      <View class="gap-1.5">
+                        <Text class={SETTINGS_SECTION_TITLE()}>Defaults</Text>
                         <View class={SETTINGS_CARD}>
                           <SettingsChoiceRow
                             inline={inlineChoices()}
@@ -1555,28 +1650,32 @@ export function SettingsDialog() {
                           />
                         </View>
                       </View>
-                      <View class="gap-2">
-                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Behavior</Text>
+                      <View class="gap-1.5">
+                        <Text class={SETTINGS_SECTION_TITLE()}>Behavior</Text>
                         <View class={SETTINGS_CARD}>
                           <SettingsChoiceRow
                             inline={inlineChoices()}
                             label="Follow-up messages"
-                            detail="Choose what happens when you send a message during a turn."
+                            detail={
+                              (draft().followUpMode ?? "steer") === "queue"
+                                ? "Wait for the current turn to finish before sending follow-ups."
+                                : "Guide the active agent mid-turn when you send a follow-up."
+                            }
                             value={draft().followUpMode ?? "steer"}
                             items={[
-                              { value: "steer", title: "Steer · Guide the active agent" },
-                              { value: "queue", title: "Queue · Wait for the current turn" },
+                              { value: "steer", title: "Steer" },
+                              { value: "queue", title: "Queue" },
                             ]}
                             onChange={(mode) => patchDraft({ followUpMode: mode === "queue" ? "queue" : "steer" })}
                           />
                           <View class="h-10 flex-row items-center justify-between gap-2 border-t border-hairline">
-                            <Text class="flex-1 text-foreground text-(--type-body-size)/(--type-body-leading)">Auto-approve file writes</Text>
+                            <Text class={`flex-1 ${SETTINGS_ROW_TITLE()}`}>Auto-approve file writes</Text>
                             <SettingsToggle label="Auto-approve file writes" value={draft().autoApprove} onChange={(autoApprove) => patchDraft({ autoApprove })} />
                           </View>
                           <View class="min-h-10 flex-row items-center justify-between gap-2 border-t border-hairline py-2.5">
                             <View class="flex-1 min-w-0 gap-0.5">
-                              <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">Auto-compact long threads</Text>
-                              <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">Summarize older turns before reaching the model context limit.</Text>
+                              <Text class={SETTINGS_ROW_TITLE()}>Auto-compact long threads</Text>
+                              <Text class={SETTINGS_ROW_DESC}>Summarize older turns before reaching the model context limit.</Text>
                             </View>
                             <SettingsToggle
                               testID="settings-auto-compact-toggle"
@@ -1587,14 +1686,14 @@ export function SettingsDialog() {
                           </View>
                         </View>
                       </View>
-                      <View class="gap-2">
-                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Integrations</Text>
+                      <View class="gap-1.5">
+                        <Text class={SETTINGS_SECTION_TITLE()}>Integrations</Text>
                         <View class={SETTINGS_CARD}>
                           <View class="gap-2 py-3">
                             <View class="flex-row items-center justify-between gap-2">
                               <View class="flex-1 min-w-0 gap-0.5">
-                                <Text class="text-foreground text-(--type-body-size)/(--type-body-leading)">Figma personal access token</Text>
-                                <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">Used when importing frames by Figma URL. Leave empty to use paste SVG or JSON offline.</Text>
+                                <Text class={SETTINGS_ROW_TITLE()}>Figma personal access token</Text>
+                                <Text class={SETTINGS_ROW_DESC}>Fetch frames by Figma URL. Leave blank to paste SVG or JSON offline.</Text>
                               </View>
                               <If when={Boolean((draft().figmaToken ?? "").trim())}>
                                 <UiButton
@@ -1620,9 +1719,9 @@ export function SettingsDialog() {
 
                     <If when={tab() === "agents"}>
                       <If when={!harnessEditor()}>
-                        <View class="gap-2">
+                        <View class="gap-1.5">
                           <View class="flex-row items-center justify-between gap-2">
-                            <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Built-in agents</Text>
+                            <Text class={SETTINGS_SECTION_TITLE()}>Built-in agents</Text>
                             <UiButton
                               label="Refresh"
                               icon="RefreshCw"
@@ -1650,9 +1749,9 @@ export function SettingsDialog() {
                         </View>
                       </If>
 
-                      <View class="gap-2">
+                      <View class="gap-1.5">
                         <View class="flex-row items-center justify-between gap-2">
-                          <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Custom agents</Text>
+                          <Text class={SETTINGS_SECTION_TITLE()}>Custom agents</Text>
                           <UiButton label="Add agent" icon="Plus" size="sm" disabled={Boolean(harnessEditor())} onPress={() => editHarness()} />
                         </View>
                         <If when={harnessEditor()}>
@@ -1707,7 +1806,7 @@ export function SettingsDialog() {
                               </View>
                               <CommandFields value={editor()} onChange={patchHarness} />
                               <View class="flex-row items-center justify-between gap-2">
-                                <Text class="flex-1 text-foreground text-(--type-body-size)/(--type-body-leading)">Pass enabled MCP servers</Text>
+                                <Text class={`flex-1 ${SETTINGS_ROW_TITLE()}`}>Pass enabled MCP servers</Text>
                                 <SettingsToggle label="Pass enabled MCP servers" value={editor().injectMcp} onChange={(injectMcp) => patchHarness({ injectMcp })} />
                               </View>
                               <View class="flex-row justify-end gap-2">
@@ -1719,7 +1818,7 @@ export function SettingsDialog() {
                         </If>
                         <If when={!harnessEditor() && draft().customHarnesses.length === 0}>
                           <View class={`py-2.5 ${SETTINGS_CARD}`}>
-                            <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">No custom agents added.</Text>
+                            <Text class={SETTINGS_ROW_DESC}>No custom agents added.</Text>
                           </View>
                         </If>
                         <If when={draft().customHarnesses.filter((item) => item.id !== harnessEditor()?.id).length > 0}>
@@ -1783,9 +1882,9 @@ export function SettingsDialog() {
                           );
 
                         return (
-                          <View class="gap-2">
+                          <View class="gap-1.5">
                             <View class="flex-row items-center justify-between gap-2">
-                              <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Built-in Lane MCP</Text>
+                              <Text class={SETTINGS_SECTION_TITLE()}>Built-in Lane MCP</Text>
                               <If when={!builtinMcpUrl()}>
                                 <View class="shrink-0 rounded-md bg-field px-1.5 py-0.5">
                                   <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">Offline</Text>
@@ -1861,9 +1960,9 @@ export function SettingsDialog() {
                           </View>
                         );
                       }}
-                      <View class="gap-2">
+                      <View class="gap-1.5">
                         <View class="flex-row items-center justify-between gap-2">
-                          <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>External servers</Text>
+                          <Text class={SETTINGS_SECTION_TITLE()}>External servers</Text>
                           <UiButton label="Add server" icon="Plus" size="sm" disabled={Boolean(serverEditor())} onPress={() => editServer()} />
                         </View>
                         <If when={serverEditor()}>
@@ -1887,7 +1986,7 @@ export function SettingsDialog() {
                                   <SettingsField label="Server URL">
                                     <UiInput accessibilityLabel="Server URL" value={editor().url} placeholder="https://example.com/mcp" onChange={(url) => patchServer({ url })} />
                                   </SettingsField>
-                                  <SettingsField label="Headers (optional)">
+                                  <SettingsField label="Optional headers">
                                     <Input
                                       accessibilityLabel="HTTP headers"
                                       multiline
@@ -1896,7 +1995,7 @@ export function SettingsDialog() {
                                       placeholder="Authorization: Bearer ..."
                                       value={editor().headersText}
                                       onChange={(event) => patchServer({ headersText: event.value })}
-                                      class="h-16 rounded-md border border-hairline bg-field px-2.5 py-1.5 text-foreground focus:border-ring text-(--type-body-size)/(--type-body-leading)"
+                                      class={`h-16 rounded-md border border-hairline bg-field px-2.5 py-1.5 focus:border-ring ${SETTINGS_CONTROL_TEXT}`}
                                     />
                                   </SettingsField>
                                 </View>
@@ -1916,7 +2015,7 @@ export function SettingsDialog() {
                         </If>
                         <If when={!serverEditor() && draft().mcpServers.length === 0}>
                           <View class={`py-2.5 ${SETTINGS_CARD}`}>
-                            <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">No external servers added.</Text>
+                            <Text class={SETTINGS_ROW_DESC}>No external servers added.</Text>
                           </View>
                         </If>
                         <If when={draft().mcpServers.filter((item) => item.id !== serverEditor()?.id).length > 0}>
@@ -1949,12 +2048,11 @@ export function SettingsDialog() {
 
                     <If when={tab() === "ai-assets"}>
                       <View class="gap-2">
-                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Generation</Text>
                         <View class={SETTINGS_CARD}>
                           <SettingsChoiceRow
                             inline={inlineChoices()}
                             label="Image generation"
-                            detail="Generate or edit canvas images directly, or stay in prompt-only mode."
+                            detail="Generate or edit canvas images in Lane."
                             value={draft().aiAssetProvider || "none"}
                             items={AI_ASSET_PROVIDERS}
                             onChange={(aiAssetProvider) => {
@@ -1964,41 +2062,12 @@ export function SettingsDialog() {
                               patchDraft({ aiAssetProvider });
                             }}
                           />
-                        </View>
-                      </View>
-
-                      <View class="gap-2">
-                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Providers</Text>
-                        <If when={!anyAiCardShown()}>
-                          <View class={SETTINGS_CARD}>
-                            <View class="py-2.5">
-                              <Text class="text-muted-foreground text-(--type-control-size)/(--type-control-leading)">
-                                No provider configured. API keys are stored locally on this Mac.
-                              </Text>
-                            </View>
-                            <View class="flex-row flex-wrap items-center gap-2 border-t border-hairline py-2.5">
-                              <AddProviderButton
-                                testID="ai-assets-add-xai"
-                                provider="xAI"
-                                onPress={() => addAiProvider("xai")}
-                              />
-                              <AddProviderButton
-                                testID="ai-assets-add-fal"
-                                provider="fal.ai"
-                                onPress={() => addAiProvider("fal")}
-                              />
-                              <AddProviderButton
-                                testID="ai-assets-add-gemini"
-                                provider="Gemini"
-                                onPress={() => addAiProvider("gemini")}
-                              />
-                            </View>
-                          </View>
-                        </If>
-
-                        <If when={showXaiCard()}>
-                          <AiProviderCard
-                            title="xAI Grok Imagine"
+                          <AiProviderRow
+                            name="xAI"
+                            expanded={showXaiCard()}
+                            active={draft().aiAssetProvider === "xai"}
+                            addTestID="ai-assets-add-xai"
+                            addLabel="Add xAI"
                             removeLabel="Remove xAI"
                             keyLabel="xAI API key"
                             keyPlaceholder="xai-..."
@@ -2010,13 +2079,16 @@ export function SettingsDialog() {
                             modelPlaceholder="grok-imagine-image-2.0"
                             modelValue={xaiModelVal()}
                             onModelChange={(xaiModel) => patchDraft({ xaiModel })}
+                            onAdd={() => addAiProvider("xai")}
+                            onUse={() => patchDraft({ aiAssetProvider: "xai" })}
                             onRemove={() => removeAiProvider("xai")}
                           />
-                        </If>
-
-                        <If when={showFalCard()}>
-                          <AiProviderCard
-                            title="fal.ai"
+                          <AiProviderRow
+                            name="fal.ai"
+                            expanded={showFalCard()}
+                            active={draft().aiAssetProvider === "fal"}
+                            addTestID="ai-assets-add-fal"
+                            addLabel="Add fal.ai"
                             removeLabel="Remove fal.ai"
                             keyLabel="fal.ai API key"
                             keyPlaceholder="fal_... or key_id:key_secret"
@@ -2028,13 +2100,16 @@ export function SettingsDialog() {
                             modelPlaceholder="fal-ai/nano-banana-2"
                             modelValue={draft().falModel}
                             onModelChange={(falModel) => patchDraft({ falModel })}
+                            onAdd={() => addAiProvider("fal")}
+                            onUse={() => patchDraft({ aiAssetProvider: "fal" })}
                             onRemove={() => removeAiProvider("fal")}
                           />
-                        </If>
-
-                        <If when={showGeminiCard()}>
-                          <AiProviderCard
-                            title="Gemini"
+                          <AiProviderRow
+                            name="Gemini"
+                            expanded={showGeminiCard()}
+                            active={draft().aiAssetProvider === "gemini"}
+                            addTestID="ai-assets-add-gemini"
+                            addLabel="Add Gemini"
                             removeLabel="Remove Gemini"
                             keyLabel="Gemini API key"
                             keyPlaceholder="AIza..."
@@ -2046,41 +2121,20 @@ export function SettingsDialog() {
                             modelPlaceholder="gemini-3.1-flash-image"
                             modelValue={draft().geminiModel}
                             onModelChange={(geminiModel) => patchDraft({ geminiModel })}
+                            onAdd={() => addAiProvider("gemini")}
+                            onUse={() => patchDraft({ aiAssetProvider: "gemini" })}
                             onRemove={() => removeAiProvider("gemini")}
                           />
-                        </If>
-
-                        <If when={anyAiCardShown() && someAiCardHidden()}>
-                          <View class="flex-row flex-wrap items-center gap-2 pt-0.5">
-                            <If when={!showXaiCard()}>
-                              <AddProviderButton
-                                testID="ai-assets-add-xai"
-                                provider="xAI"
-                                onPress={() => addAiProvider("xai")}
-                              />
-                            </If>
-                            <If when={!showFalCard()}>
-                              <AddProviderButton
-                                testID="ai-assets-add-fal"
-                                provider="fal.ai"
-                                onPress={() => addAiProvider("fal")}
-                              />
-                            </If>
-                            <If when={!showGeminiCard()}>
-                              <AddProviderButton
-                                testID="ai-assets-add-gemini"
-                                provider="Gemini"
-                                onPress={() => addAiProvider("gemini")}
-                              />
-                            </If>
-                          </View>
-                        </If>
+                        </View>
+                        <Text class={`px-1 ${SETTINGS_ROW_DESC}`}>
+                          API keys stay on this device.
+                        </Text>
                       </View>
                     </If>
 
                     <If when={tab() === "storage"}>
-                      <View class="gap-2">
-                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Directories</Text>
+                      <View class="gap-1.5">
+                        <Text class={SETTINGS_SECTION_TITLE()}>Directories</Text>
                         <View class={SETTINGS_CARD}>
                           <SettingsInputRow label="Projects root" inline={inlineChoices()}>
                             <UiInput accessibilityLabel="Projects root" value={draft().projectsRoot} placeholder={currentDesignRoot()} onChange={(projectsRoot) => patchDraft({ projectsRoot })} />
@@ -2093,11 +2147,11 @@ export function SettingsDialog() {
                           </SettingsInputRow>
                         </View>
                       </View>
-                      <View class="gap-2">
-                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Local frame server</Text>
+                      <View class="gap-1.5">
+                        <Text class={SETTINGS_SECTION_TITLE()}>Local frame server</Text>
                         <View class={SETTINGS_CARD}>
                           <View class="h-10 flex-row items-center gap-2">
-                            <Text class="w-[96px] shrink-0 text-foreground text-(--type-body-size)/(--type-body-leading)">Endpoint</Text>
+                            <Text class={`w-[96px] shrink-0 ${SETTINGS_ROW_TITLE()}`}>Endpoint</Text>
                             <Text class="flex-1 min-w-0 font-mono text-[11.5px]/[16px] text-muted-foreground line-clamp-1">
                               {currentFrameServerOrigin() ?? "Stopped"}
                             </Text>
@@ -2117,15 +2171,15 @@ export function SettingsDialog() {
                           </View>
                         </View>
                       </View>
-                      <View class="gap-2">
-                        <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>Config files</Text>
+                      <View class="gap-1.5">
+                        <Text class={SETTINGS_SECTION_TITLE()}>Config files</Text>
                         <View class={SETTINGS_CARD}>
                           <View class="h-10 flex-row items-center gap-2">
-                            <Text class="w-[96px] shrink-0 text-foreground text-(--type-body-size)/(--type-body-leading)">Settings</Text>
+                            <Text class={`w-[96px] shrink-0 ${SETTINGS_ROW_TITLE()}`}>Settings</Text>
                             <Text class="flex-1 min-w-0 font-mono text-[11.5px]/[16px] text-muted-foreground line-clamp-1">{formatAgentCommand(configFiles.settings)}</Text>
                           </View>
                           <View class="h-10 flex-row items-center gap-2 border-t border-hairline">
-                            <Text class="w-[96px] shrink-0 text-foreground text-(--type-body-size)/(--type-body-leading)">Secrets</Text>
+                            <Text class={`w-[96px] shrink-0 ${SETTINGS_ROW_TITLE()}`}>Secrets</Text>
                             <Text class="flex-1 min-w-0 font-mono text-[11.5px]/[16px] text-muted-foreground line-clamp-1">{formatAgentCommand(configFiles.secrets)}</Text>
                           </View>
                         </View>
@@ -2135,16 +2189,14 @@ export function SettingsDialog() {
                     <If when={tab() === "shortcuts"}>
                       <Each of={shortcutGroups} key={(group) => group.title}>
                         {(group) => (
-                          <View class="gap-2">
-                            <Text class={`text-foreground text-(--type-body-size)/(--type-body-leading) font-[${token("weight-emphasis")}]`}>{group().title}</Text>
+                          <View class="gap-1.5">
+                            <Text class={SETTINGS_SECTION_TITLE()}>{group().title}</Text>
                             <View class={SETTINGS_CARD}>
                               <Each of={group().rows} key={(row) => row.label}>
                                 {(row, index) => (
                                   <View class="h-9 flex-row items-center justify-between gap-3" classList={{ "border-t border-hairline": index() > 0 }}>
-                                    <Text class="flex-1 min-w-0 text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1">{row().label}</Text>
-                                    <View class="shrink-0 rounded bg-field border border-hairline px-1.5 py-0.5">
-                                      <Text class="font-mono text-[11px]/[15px] text-muted-foreground tabular-nums">{row().keys}</Text>
-                                    </View>
+                                    <Text class={`flex-1 min-w-0 ${SETTINGS_CONTROL_TEXT} line-clamp-1`}>{row().label}</Text>
+                                    <ShortcutKeys keys={row().keys} />
                                   </View>
                                 )}
                               </Each>
@@ -2157,10 +2209,21 @@ export function SettingsDialog() {
                     <If when={tab() === "updates"}>
                       <UpdatesTab
                         autoCheckUpdates={draft().autoCheckUpdates !== false}
+                        autoInstallUpdates={Boolean(draft().autoInstallUpdates)}
                         channel={normalizeUpdateChannel(draft().updateChannel)}
                         onAutoCheckChange={(enabled) => {
-                          patchDraft({ autoCheckUpdates: enabled });
+                          patchDraft({
+                            autoCheckUpdates: enabled,
+                            autoInstallUpdates: enabled ? draft().autoInstallUpdates : false,
+                          });
                           void setAutoCheckUpdates(enabled);
+                        }}
+                        onAutoInstallChange={(enabled) => {
+                          patchDraft({
+                            autoCheckUpdates: enabled ? true : draft().autoCheckUpdates,
+                            autoInstallUpdates: enabled,
+                          });
+                          void setAutoInstallUpdates(enabled);
                         }}
                         onChannelChange={(channel) => {
                           patchDraft({ updateChannel: channel });

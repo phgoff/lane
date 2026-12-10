@@ -4,7 +4,7 @@ import {
 } from "nsh";
 import { nativePrepareCanvasFileDrops } from "../bridge/core";
 import {
-  activeFrameId, canvasSelectionRevision, copiedFramePresentations, deletePickedElement, framePreviewUrl,
+  activeFrameId, canvasSelectionRevision, copiedFramePresentations, customHarnessBadge, deletePickedElement, framePreviewUrl,
   handleWebViewBridgeMessage, harnessIconId, hasSelectedLayer, isDeviceChromeEnabled, isDomInlineEditing,
   layersForFrame, localFrameHtml, modelsForHarness, raceCandidatePreviewUrl, setActiveCommentId,
   setActiveFrameId, setPendingCommentPin, squadPlayerForFrame, visibleCursorTargetsForFrame,
@@ -13,7 +13,7 @@ import type { AgentCanvasPhase } from "../store/agent";
 import { frameThumbnailUrl, latestFrameThumbnailUrl, scheduleFrameSnapshotCapture, snapshotRevisionForPreview } from "../store/index";
 import { raceThumbnailUrl, scheduleRaceSnapshotCapture } from "../store/snapshots";
 import type { CanvasReference, DesignFrame } from "../types";
-import { HarnessIcon, isWindowsOs, UiIcon } from "../ui";
+import { HarnessBadgeIcon, isWindowsOs, UiIcon } from "../ui";
 import { chromeOffsets } from "../ui/device-catalog";
 import { AgentCanvasCursor } from "./AgentCanvasCursor";
 import { CommentPinList, type NumberedComment } from "./CanvasCommentLayer";
@@ -97,7 +97,11 @@ function RaceStatusPillChip(props: {
         when={props.blinded}
         else={
           <View class="shrink-0">
-            <HarnessIcon harness={harnessIconId(props.harness)} size={props.wide ? 20 : 17} />
+            <HarnessBadgeIcon
+              harness={harnessIconId(props.harness)}
+              badge={customHarnessBadge(props.harness)}
+              size={props.wide ? 20 : 17}
+            />
           </View>
         }
       >

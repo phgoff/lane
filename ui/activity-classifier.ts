@@ -13,7 +13,7 @@ export interface ActivityClassification {
 
 const CATEGORY_META: Record<ActivityCategory, Omit<ActivityClassification, "category">> = {
   write: { icon: "Pencil", orbState: "shaping", canvasPhase: "writing" },
-  read: { icon: "FileText", orbState: "weaving", canvasPhase: "thinking" },
+  read: { icon: "Eye", orbState: "weaving", canvasPhase: "thinking" },
   execute: { icon: "Terminal", orbState: "solving", canvasPhase: "writing" },
   search: { icon: "Search", orbState: "searching", canvasPhase: "research" },
   fetch: { icon: "Globe", orbState: "connecting", canvasPhase: "research" },
@@ -35,7 +35,7 @@ const LABEL_CATEGORY_RULES: ReadonlyArray<[RegExp, ActivityCategory]> = [
   [/\b(?:read|view|open)/i, "read"],
   [/\b(?:bash|exec|run|command|test|cargo|npm)/i, "execute"],
   [/\b(?:search|grep|glob|find|list)/i, "search"],
-  [/\b(?:fetch|web|http|mcp)/i, "fetch"],
+  [/\b(?:fetch|web|http|mcp|connect)/i, "fetch"],
   [/\b(?:ask|wait|perm)/i, "question"],
 ];
 

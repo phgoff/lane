@@ -4,12 +4,12 @@ import { closeProjectTab, nav, openedProjectSlugs, openProjectsHome, openProject
 import {
   openSettingsDialog,
   projectBySlug,
-  restartToApplyUpdate,
   updateProgressPercent,
   updateState,
 } from "../store";
 import { isMacOs, toolTooltip, UiIcon, UiIconButton } from "../ui";
 import { ThinkingOrb } from "../ui/ThinkingOrb";
+import { UpdateReleaseNotesPopover } from "./UpdateReleaseNotesPopover";
 
 function formatDownloadingPillLabel(received: number, total: number | null): string {
   const pct = updateProgressPercent(received, total);
@@ -17,6 +17,8 @@ function formatDownloadingPillLabel(received: number, total: number | null): str
 }
 
 function TitleBarUpdatePill() {
+  const availableOpen = signal(false);
+  const readyOpen = signal(false);
   const availableState = () => {
     const s = updateState();
     return s.kind === "available" ? s : null;
@@ -34,20 +36,31 @@ function TitleBarUpdatePill() {
     <>
       <If when={availableState()}>
         {(s) => (
-          <Button
-            testID="titlebar-update-pill"
-            accessibilityLabel={`Update v${s().update.version}`}
-            tooltip={toolTooltip(`Update to v${s().update.version}`)}
-            onPress={() => openSettingsDialog("updates")}
-            class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-accent/25 bg-accent/12 px-2 hover:bg-accent/18 active:scale-[0.97] transition-transform duration-150"
-          >
-            <UiIcon name="Download" size={11} tone="accent" />
-            <Text
-              class={`text-accent text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums font-[${token("weight-emphasis")}]`}
-            >
-              {`Update v${s().update.version}`}
-            </Text>
-          </Button>
+          <UpdateReleaseNotesPopover
+            open={availableOpen()}
+            onOpenChange={(next) => availableOpen.set(next)}
+            phase="available"
+            update={s().update}
+            channel={s().channel}
+            showActions
+            placement="bottom"
+            align="end"
+            trigger={
+              <Button
+                testID="titlebar-update-pill"
+                accessibilityLabel={`Update v${s().update.version}`}
+                tooltip={toolTooltip(`Update to v${s().update.version}`)}
+                class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-accent/25 bg-accent/12 px-2 hover:bg-accent/18 active:scale-[0.96] transition-transform duration-150"
+              >
+                <UiIcon name="Download" size={11} tone="accent" />
+                <Text
+                  class={`text-accent text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 tabular-nums font-[${token("weight-emphasis")}]`}
+                >
+                  {`Update v${s().update.version}`}
+                </Text>
+              </Button>
+            }
+          />
         )}
       </If>
 
@@ -58,7 +71,7 @@ function TitleBarUpdatePill() {
             accessibilityLabel={formatDownloadingPillLabel(s().received, s().total)}
             tooltip={toolTooltip("View update progress")}
             onPress={() => openSettingsDialog("updates")}
-            class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-accent/25 bg-accent/12 px-2 hover:bg-accent/18 active:scale-[0.97] transition-transform duration-150"
+            class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full border border-accent/25 bg-accent/12 px-2 hover:bg-accent/18 active:scale-[0.96] transition-transform duration-150"
           >
             <ThinkingOrb active state="working" size={11} />
             <Text
@@ -72,20 +85,32 @@ function TitleBarUpdatePill() {
 
       <If when={readyState()}>
         {(s) => (
-          <Button
-            testID="titlebar-update-pill"
-            accessibilityLabel="Restart to update"
-            tooltip={toolTooltip(`Install v${s().update.version} and relaunch`)}
-            onPress={() => void restartToApplyUpdate()}
-            class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full bg-accent px-2.5 hover:opacity-90 active:scale-[0.97] transition-transform duration-150"
-          >
-            <UiIcon name="RefreshCw" size={11} tone="accent-foreground" />
-            <Text
-              class={`text-accent-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
-            >
-              Restart to update
-            </Text>
-          </Button>
+          <UpdateReleaseNotesPopover
+            open={readyOpen()}
+            onOpenChange={(next) => readyOpen.set(next)}
+            phase="ready"
+            update={s().update}
+            channel={s().channel}
+            installOnQuitArmed={s().installOnQuitArmed}
+            showActions
+            placement="bottom"
+            align="end"
+            trigger={
+              <Button
+                testID="titlebar-update-pill"
+                accessibilityLabel="Restart to update"
+                tooltip={toolTooltip(`Install v${s().update.version} and relaunch`)}
+                class="h-6 shrink-0 flex-row items-center gap-1.5 rounded-full bg-accent px-2.5 hover:opacity-90 active:scale-[0.96] transition-transform duration-150"
+              >
+                <UiIcon name="RefreshCw" size={11} tone="accent-foreground" />
+                <Text
+                  class={`text-accent-foreground text-(--type-caption-size)/(--type-caption-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}
+                >
+                  Restart to update
+                </Text>
+              </Button>
+            }
+          />
         )}
       </If>
     </>

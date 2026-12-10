@@ -7,7 +7,7 @@ import type { RaceSession } from "../bridge/race";
 import {
   currentPreviewRevision, framePreviewUrl, handleWebViewBridgeMessage, hasSelectedLayer,
   isDeviceChromeEnabled, isInlineEditing, isRaceArchived, pickedElements,
-  raceCandidatePreviewUrl, racesForProject,
+  raceCandidatePreviewUrl, racesForPage,
 } from "../store";
 import {
   frameSnapshotKeyFor, hasFrameThumbnail, hasSnapshotTilesReady, scheduleFrameSnapshotCapture,
@@ -289,9 +289,13 @@ export function computeCanvasRaceLayouts(
   }));
 }
 
-export function createCanvasRaceLayouts(slug: string, pageFrames: () => DesignFrame[]) {
+export function createCanvasRaceLayouts(
+  slug: string,
+  pageFrames: () => DesignFrame[],
+  pageId?: () => string,
+) {
   return computed<CanvasRaceLayout[]>(() => {
-    const races = racesForProject(slug).filter(
+    const races = racesForPage(slug, pageId?.()).filter(
       (s) => s.status !== "discarded" && !isRaceArchived(slug, s.raceId) && s.candidates.length > 0,
     );
     if (races.length === 0) return [];

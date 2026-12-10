@@ -4,12 +4,12 @@ import {
 } from "nsh";
 import { Button, Input } from "nsh/base";
 import {
-  archiveRaceForProject, exportRaceCardForProject, harnessIconId, hasSelectedLayer, isDeviceChromeEnabled,
+  archiveRaceForProject, customHarnessBadge, exportRaceCardForProject, harnessIconId, hasSelectedLayer, isDeviceChromeEnabled,
   modelsForHarness, openCompareModal, queueComposerInsert, removeCanvasReference, setActiveCommentId, setActiveFrameId,
   setRaceBlindModeForProject, setUiInputFocused, squadPlayerForFrame,
 } from "../store";
 import type { CanvasReference, DesignFrame } from "../types";
-import { HarnessIcon, UiIcon, UiIconButton } from "../ui";
+import { HarnessBadgeIcon, UiIcon, UiIconButton } from "../ui";
 import { chromeOffsets } from "../ui/device-catalog";
 import { FRAME_HEADER_HEIGHT } from "./canvas-frame-index";
 import { REFERENCE_CORNERS, type CanvasPointerController, type RectBox } from "./canvas-pointer";
@@ -724,7 +724,11 @@ export function CanvasOverlayHeaders(props: {
                               when={display().blinded}
                               else={
                                 <View class="shrink-0">
-                                  <HarnessIcon harness={harnessIconId(cand().harness)} size={12} />
+                                  <HarnessBadgeIcon
+                                    harness={harnessIconId(cand().harness)}
+                                    badge={customHarnessBadge(cand().harness)}
+                                    size={12.5}
+                                  />
                                 </View>
                               }
                             >

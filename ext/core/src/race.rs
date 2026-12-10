@@ -128,6 +128,8 @@ pub struct RaceSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_page_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_width: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_height: Option<i32>,
@@ -342,34 +344,78 @@ pub fn start_race_in_dir(
     start_race_slots_in_dir(proj_dir, slug, prompt, &slots)
 }
 
-fn parse_target_screen(prompt: &str, proj_dir: &Path) -> (Option<String>, Option<String>) {
+fn parse_target_screen(
+    prompt: &str,
+    proj_dir: &Path,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let manifest = crate::checkpoints::read_manifest_only(proj_dir).ok();
+    let mut explicit_page: Option<String> = None;
+    let mut frame_id: Option<String> = None;
+    let mut file: Option<String> = None;
+
     for line in prompt.lines() {
         let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Target page:") {
+            explicit_page = rest
+                .split_once('[')
+                .and_then(|(_, after)| after.split_once(']'))
+                .map(|(id, _)| id.trim())
+                .filter(|id| !id.is_empty())
+                .map(str::to_string);
+            continue;
+        }
         let Some(rest) = trimmed.strip_prefix("Target screen:") else {
             continue;
         };
-        let frame_id = rest
+        let parsed_id = rest
             .split_once('[')
             .and_then(|(_, after)| after.split_once(']'))
             .map(|(id, _)| id.trim())
             .filter(|id| !id.is_empty())
             .map(str::to_string);
-        let file = rest
+        let parsed_file = rest
             .split_once("] (")
             .and_then(|(_, after)| after.split_once(')'))
             .map(|(f, _)| f.trim())
             .filter(|f| !f.is_empty() && !f.contains(".."))
             .map(str::to_string);
-        if frame_id.is_some() || file.is_some() {
-            return (frame_id, file);
+        if parsed_id.is_some() || parsed_file.is_some() {
+            frame_id = parsed_id;
+            file = parsed_file;
         }
     }
-    if let Ok(manifest) = crate::checkpoints::read_manifest_only(proj_dir) {
-        if let Some(first) = manifest.frames.into_iter().find(|f| f.hidden != Some(true)) {
-            return (Some(first.id), Some(first.file));
-        }
+
+    if frame_id.is_some() || file.is_some() {
+        let matched_page = manifest.as_ref().and_then(|m| {
+            m.frames
+                .iter()
+                .find(|f| {
+                    frame_id.as_deref() == Some(f.id.as_str())
+                        || file.as_deref() == Some(f.file.as_str())
+                })
+                .map(|f| f.page.clone())
+        });
+        let page_id = explicit_page
+            .or(matched_page)
+            .or_else(|| manifest.as_ref().and_then(|m| m.pages.first().map(|p| p.id.clone())));
+        return (frame_id, file, page_id);
     }
-    (None, None)
+
+    if let Some(m) = manifest {
+        if let Some(first) = m.frames.iter().find(|f| f.hidden != Some(true)) {
+            return (
+                Some(first.id.clone()),
+                Some(first.file.clone()),
+                explicit_page.or_else(|| Some(first.page.clone())),
+            );
+        }
+        return (
+            None,
+            None,
+            explicit_page.or_else(|| m.pages.first().map(|p| p.id.clone())),
+        );
+    }
+    (None, None, explicit_page)
 }
 
 fn parse_target_viewport(prompt: &str) -> Option<(crate::schema::DesignDevice, String, i32, i32)> {
@@ -518,7 +564,7 @@ pub fn start_race_slots_in_dir(
         .map_err(|e| format!("Failed creating race workspace: {e}"))?;
     let baseline = capture_baseline(proj_dir)?;
 
-    let (target_frame_id, target_file) = parse_target_screen(trimmed, proj_dir);
+    let (target_frame_id, target_file, target_page_id) = parse_target_screen(trimmed, proj_dir);
     let target_viewport = parse_target_viewport(trimmed);
     let mut candidates = Vec::with_capacity(slots.len());
     for (idx, (slot, harness)) in slots.iter().zip(harnesses).enumerate() {
@@ -596,6 +642,7 @@ pub fn start_race_slots_in_dir(
         canvas_y: None,
         target_frame_id,
         target_file,
+        target_page_id,
         target_width: target_viewport.as_ref().map(|v| v.2),
         target_height: target_viewport.as_ref().map(|v| v.3),
         target_device: target_viewport.as_ref().map(|v| device_as_str(v.0).to_string()),
@@ -2427,6 +2474,7 @@ mod tests {
         .unwrap();
         assert_eq!(session.target_frame_id.as_deref(), Some("f1"));
         assert_eq!(session.target_file.as_deref(), Some("pages/home.html"));
+        assert_eq!(session.target_page_id.as_deref(), Some("p1"));
         assert_eq!(session.candidates[0].label, "Grok Build · grok-4 · high");
         assert_eq!(session.candidates[1].label, "Claude Code · sonnet-4");
         assert!(!session.blind_mode);

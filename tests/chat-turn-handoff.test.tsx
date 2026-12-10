@@ -1,4 +1,5 @@
 import { expect, open, test } from "nsh/test";
+import { parseInterruptedSystemNotice } from "../components/ChatTurnMeta";
 import {
   buildContinuePrompt,
   isCreateNewScreensPrompt,
@@ -151,6 +152,13 @@ test("each chat session remembers its own agent and switching back never trigger
 });
 
 test("Continue button recovers from upstream error replies and preserves leading @frame context", async () => {
+  expect(parseInterruptedSystemNotice("Turn cancelled.")).toEqual({ label: "Turn cancelled" });
+  expect(parseInterruptedSystemNotice("Turn cancelled")).toEqual({ label: "Turn cancelled" });
+  expect(parseInterruptedSystemNotice("Run interrupted · Run interrupted before provider start")).toEqual({
+    label: "Run interrupted",
+    detail: "Run interrupted before provider start",
+  });
+  expect(parseInterruptedSystemNotice("Error: connection reset")).toBeNull();
   expect(isErrorOnlyAssistantText("⚠ NOT_FOUND (code 404): Requested entity was not found.")).toBe(true);
   expect(isErrorOnlyAssistantText("Updated screen-1 successfully.")).toBe(false);
   expect(
@@ -285,10 +293,17 @@ test("Squad additive creation routes to Lead Architect and Squad roster shows cu
   expect(started[0]?.prompt).toContain("Phase 1 Lead Architect (Additive)");
   expect(started[0]?.prompt).toContain("DO NOT overwrite, delete, or replace these");
 
-  // Cancel and verify an in-place edit fans out to Squad workers AND shows the custom WO badge!
+  // Cancel and verify Turn cancelled divider, composer Play CTA, custom badges in model picker + handoff, and Squad roster!
   await app.press("role:button[Stop turn]");
+  await app.waitFor("id:chat-turn-interrupted >> text:Turn cancelled");
   await app.waitFor("id:chat-continue-turn");
+  await app.press("id:chat-model-trigger");
+  await app.press("role:button[Work]");
+  await app.waitFor("id:chat-model-row-badge-0 >> text:WO");
+  await app.press("id:chat-model-backdrop");
+  await app.waitFor("id:chat-handoff-to-badge >> text:WO");
   await app.type("label:Ask the agent…", "polish all screens");
+  expect(app.shows("id:chat-continue-turn")).toBe(false);
   await app.press("role:button[Send]");
   await app.waitFor("id:chat-squad-roster");
   expect(app.shows("id:squad-player-badge-0")).toBe(true);

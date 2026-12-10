@@ -3,6 +3,7 @@ import type { RaceSession } from "../bridge/race";
 import { computeCanvasRaceLayouts } from "../components/canvas-vector-stage";
 import { formatRaceStatusChipLabel } from "../components/CanvasArtboardSurface";
 import { clampLeadingMaxWidth } from "../components/CanvasOverlayHeaders";
+import { resolveRacePageId } from "../store/agent";
 import {
   createMultiDropPlacer,
   REFERENCE_DROP_GAP_X,
@@ -237,4 +238,64 @@ test("two races render on canvas without overlapping sections", async () => {
   if (r1 && r2) {
     expect(boxesOverlap(r1, r2)).toBe(false);
   }
+});
+
+test("races stay scoped to their page and Race Board aligns Play buttons across Active and Switch rows", async () => {
+  const frames = [
+    { id: "f-p1", file: "pages/p1.html", page: "page-1" },
+    { id: "f-p2", file: "pages/p2.html", page: "page-2" },
+  ];
+  expect(resolveRacePageId({ targetPageId: "page-2", targetFrameId: "f-p1", targetFile: null }, frames, "page-1")).toBe("page-2");
+  expect(resolveRacePageId({ targetPageId: null, targetFrameId: "f-p2", targetFile: null }, frames, "page-1")).toBe("page-2");
+  expect(resolveRacePageId({ targetPageId: null, targetFrameId: null, targetFile: "pages/p2.html" }, frames, "page-1")).toBe("page-2");
+  expect(resolveRacePageId({ targetPageId: null, targetFrameId: "deleted", targetFile: null }, frames, "page-1")).toBe("page-1");
+
+  const starter = cloneStarterProject();
+  starter.project.pages.push({ id: "page-2", title: "Page 2" });
+  const promotedRace = makeRace("race-p1", {
+    status: "promoted",
+    winnerCandidateId: "cand-1-opencode",
+    targetFrameId: "ios-home",
+    targetFile: "pages/ios-home.html",
+    targetPageId: "page-1",
+    prompt: "Refine home screen",
+  });
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    width: 5100,
+    height: 2600,
+    modules: {
+      "lane/core": {
+        ...CORE_MODULE_STUBS,
+        "DesignCore.listProjects": [starter],
+        "DesignCore.raceList": [promotedRace],
+      },
+    },
+  });
+
+  await app.press("Starter iOS App");
+  await app.waitFor("id:canvas-race-section-race-p1");
+
+  // Open Race Board on Page 1 and verify Active vs Switch Play buttons align horizontally.
+  await app.press("id:tool-race");
+  await app.waitFor("id:race-session-race-p1");
+  const playActive = app.layout("id:race-candidate-cand-1-opencode >> role:button[Play OpenCode live]");
+  const playSwitch = app.layout("id:race-candidate-cand-2-claude >> role:button[Play Claude Code live]");
+  expect(playActive).toBeTruthy();
+  expect(playSwitch).toBeTruthy();
+  if (playActive && playSwitch) {
+    expect(Math.abs(playActive.x - playSwitch.x)).toBeLessThanOrEqual(1);
+  }
+
+  // Switch to Page 2: Page 1 race disappears from both canvas and Race Board.
+  await app.press("id:page-menu-trigger");
+  await app.press("text:Page 2");
+  await app.waitFor("id:canvas-race-section-race-p1", { state: "gone" });
+  expect(app.shows("id:race-session-race-p1")).toBe(false);
+
+  // Switch back to Page 1: race returns.
+  await app.press("id:page-menu-trigger");
+  await app.press("text:Page 1");
+  await app.waitFor("id:canvas-race-section-race-p1");
+  expect(app.shows("id:race-session-race-p1")).toBe(true);
 });

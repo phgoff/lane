@@ -249,8 +249,8 @@ function WorkspaceTransferMenu(props: { onOpenImport: () => void; onOpenExportHt
       trigger={
         <Button
           testID="transfer-toolbar"
-          accessibilityLabel="Import and Export"
-          tooltip={open() ? undefined : toolTooltip("Import / Export")}
+          accessibilityLabel="Import and export"
+          tooltip={open() ? undefined : toolTooltip("Import and export")}
           class="h-7 shrink-0 flex-row items-center gap-0.5 px-1.5 rounded-md corner-squircle hover:bg-field active:scale-[0.97]"
           classList={{ "bg-selection-row": open() }}
         >
@@ -708,7 +708,7 @@ export function ProjectWorkspace(props: { slug: string }) {
     return new Set([cur && frames.some((f) => f.id === cur) ? cur : last.id]);
   });
 
-  const canvasRaceLayouts = createCanvasRaceLayouts(props.slug, pageFrames);
+  const canvasRaceLayouts = createCanvasRaceLayouts(props.slug, pageFrames, activePageId);
   const showGhostBuildingFrame = computed(() => isTurnBusy() && pageFrames().length === 0 && canvasRaceLayouts().length === 0);
   effect(() => { const id = activeCommentId(); if (foreground() && id && !showResolvedPins() && commentsForProject(props.slug).some((c) => c.id === id && c.resolved)) setActiveCommentId(null); });
 
