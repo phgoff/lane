@@ -3915,7 +3915,8 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
         }
     }
 
-    if (deferredAny && completedSeq < _frameSeq) {
+    if (deferredAny && completedSeq < _frameSeq &&
+        (!_detailPool || ![_detailPool allSlotsPinnedOnFrameSeq:_frameSeq])) {
         atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
     }
     if (deferredByMotion) {
@@ -3936,9 +3937,12 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
     NSNumber *retryAt = _negativeRetryUntil[cacheKey];
     if (retryAt && now < retryAt.doubleValue) return;
     uint64_t completedSeq = atomic_load_explicit(&_completedFrameSeq, memory_order_acquire);
+    uint64_t pinnedSeq = (_frameSeq > 0) ? (_frameSeq - 1) : 0;
     if (poolId != 0 && _detailPool && _detailPool.bankCount >= _detailPool.maxBanks &&
-        ![_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:_frameSeq]) {
-        if (completedSeq < _frameSeq) atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+        ![_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:pinnedSeq]) {
+        if (completedSeq < pinnedSeq && ![_detailPool allSlotsPinnedOnFrameSeq:pinnedSeq]) {
+            atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+        }
         return;
     }
 
@@ -4014,9 +4018,12 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
     NSNumber *retryAt = _negativeRetryUntil[cacheKey];
     if (retryAt && now < retryAt.doubleValue) return;
     uint64_t completedSeq = atomic_load_explicit(&_completedFrameSeq, memory_order_acquire);
+    uint64_t pinnedSeq = (_frameSeq > 0) ? (_frameSeq - 1) : 0;
     if (_detailPool && _detailPool.bankCount >= _detailPool.maxBanks &&
-        ![_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:_frameSeq]) {
-        if (completedSeq < _frameSeq) atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+        ![_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:pinnedSeq]) {
+        if (completedSeq < pinnedSeq && ![_detailPool allSlotsPinnedOnFrameSeq:pinnedSeq]) {
+            atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+        }
         return;
     }
 
@@ -4096,9 +4103,12 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
     NSNumber *retryAt = _negativeRetryUntil[jobKey];
     if (retryAt && now < retryAt.doubleValue) return;
     uint64_t completedSeq = atomic_load_explicit(&_completedFrameSeq, memory_order_acquire);
+    uint64_t pinnedSeq = (_frameSeq > 0) ? (_frameSeq - 1) : 0;
     if (_detailPool && _detailPool.bankCount >= _detailPool.maxBanks &&
-        ![_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:_frameSeq]) {
-        if (completedSeq < _frameSeq) atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+        ![_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:pinnedSeq]) {
+        if (completedSeq < pinnedSeq && ![_detailPool allSlotsPinnedOnFrameSeq:pinnedSeq]) {
+            atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+        }
         return;
     }
 
@@ -4324,8 +4334,33 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
 
     const BOOL inMotion = (now - _lastCameraChangeSec) < 0.12;
     uint64_t completedSeq = atomic_load_explicit(&_completedFrameSeq, memory_order_acquire);
+    // Check slot reusability against the *previous* frame's seq (`prevSeq`) so slots currently
+    // visible on screen are NEVER evicted and re-decoded in an infinite thrash loop at mid-zoom.
+    uint64_t prevSeq = (seq > 0) ? (seq - 1) : 0;
     BOOL detailCanDecode = (!_detailPool || _detailPool.bankCount < _detailPool.maxBanks ||
-                            [_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:seq]);
+                            [_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:prevSeq]);
+    BOOL detailCanRetryOnRetire = (!detailCanDecode && completedSeq < prevSeq &&
+                                   _detailPool && ![_detailPool allSlotsPinnedOnFrameSeq:prevSeq]);
+    // Avoid promoting 512px `hi:` detail tiles when > DETAIL_CAPACITY frames are simultaneously
+    // packed into the viewport (e.g. 8%-18% zoom on 4K frames): keeps all cards uniformly crisp
+    // on overview tiles, saves detail VRAM, and guarantees 0% idle CPU.
+    BOOL allowHiDetail = YES;
+    if (candidates.count > DETAIL_CAPACITY) {
+        NSUInteger visCount = 0;
+        for (SceneFrameItem *it in candidates) {
+            if (it->hiddenByDrag) continue;
+            double wx = it->useWorldCoords ? it->x : (it->x - originX);
+            double wy = it->useWorldCoords ? it->y : (it->y - originY);
+            double sx = wx * z + panX, sy = wy * z + panY;
+            double sw = it->w * z, sh = it->h * z;
+            if (sx + sw < -24.0 || sy + sh < -24.0 || sx > vpW + 24.0 || sy > vpH + 24.0) continue;
+            if (sw < 0.25 || sh < 0.25) continue;
+            if (++visCount > DETAIL_CAPACITY) {
+                allowHiDetail = NO;
+                break;
+            }
+        }
+    }
     NSUInteger newDetailDecodes = 0;
     const NSUInteger kMaxDetailDecodesPerFrame = inMotion ? 1 : 4;
     BOOL deferredDetailForSettle = NO;
@@ -4474,22 +4509,24 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
         //   Tier 2  (sf4, 2040px, 4-8 slices/strip):     960px < stripMaxScreenPx <= 1920px
         //   Tier 3  (st,  native 2x Retina 2880px):      stripMaxScreenPx > 1920px
         int32_t targetTier = -1;
-        if (item->tileCount > 1) {
-            if (stripMaxScreenPx > 1920.0) targetTier = 3;
-            else if (stripMaxScreenPx > 960.0) targetTier = 2;
-            else if (stripMaxScreenPx > 460.0) targetTier = 1;
-            else if (stripMaxScreenPx > 220.0) targetTier = 0;
-        } else {
-            if (screenMaxPx > 1920.0) targetTier = 3;
-            else if (screenMaxPx > 960.0) targetTier = 2;
-            else if (screenMaxPx > 460.0) targetTier = 1;
-            else if (item->tileCount == 1 && screenMaxPx > 220.0) targetTier = 0;
+        if (allowHiDetail) {
+            if (item->tileCount > 1) {
+                if (stripMaxScreenPx > 1920.0) targetTier = 3;
+                else if (stripMaxScreenPx > 960.0) targetTier = 2;
+                else if (stripMaxScreenPx > 460.0) targetTier = 1;
+                else if (stripMaxScreenPx > 220.0) targetTier = 0;
+            } else {
+                if (screenMaxPx > 1920.0) targetTier = 3;
+                else if (screenMaxPx > 960.0) targetTier = 2;
+                else if (screenMaxPx > 460.0) targetTier = 1;
+                else if (item->tileCount == 1 && screenMaxPx > 220.0) targetTier = 0;
+            }
         }
 
         // Tier 1 (whole-frame 511px overview decoded from -m1): active when targetTier < 0 (or un-tiled refs),
         // AND also painted as a zero-flash warm fallback if already resident while targetTier decodes.
         // Skip `_detailPool` lookup completely at overview zoom when `ovSlice >= 0` (eliminates 4,000 lookups/frame).
-        BOOL wantHiPrimary = (screenMaxPx > 104.0 && (item->tileCount <= 0 || targetTier < 0));
+        BOOL wantHiPrimary = (allowHiDetail && screenMaxPx > 104.0 && (item->tileCount <= 0 || targetTier < 0));
         NSString *hiKey = nil;
         MetalPoolSlot hiSlot = {0};
         int32_t hiSlice = -1;
@@ -4527,9 +4564,9 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
                 if (detailCanDecode && newDetailDecodes < kMaxDetailDecodesPerFrame) {
                     newDetailDecodes++;
                     [self requestOverviewDecodeForKey:hiKey poolId:1 snapshotKey:item->snapshotKey explicitPath:item->overviewPath now:now];
-                } else if (!detailCanDecode) {
+                } else if (detailCanRetryOnRetire) {
                     atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
-                } else {
+                } else if (detailCanDecode) {
                     deferredDetailForSettle = YES;
                 }
             }
@@ -4642,9 +4679,9 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
                         if (detailCanDecode && newDetailDecodes < kMaxDetailDecodesPerFrame) {
                             newDetailDecodes++;
                             [self requestStripFitDecodeForKey:sfKey snapshotKey:item->snapshotKey explicitPath:explicitStrip stripIdx:sIdx now:now];
-                        } else if (!detailCanDecode) {
+                        } else if (detailCanRetryOnRetire) {
                             atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
-                        } else {
+                        } else if (detailCanDecode) {
                             deferredDetailForSettle = YES;
                         }
                     }
@@ -4779,9 +4816,9 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
                                             visFracBounds:CGRectMake(vx0, vy0, vx1 - vx0, vy1 - vy0)
                                             missingCoords:nil
                                                       now:now];
-                    } else if (!detailCanDecode) {
+                    } else if (detailCanRetryOnRetire) {
                         atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
-                    } else {
+                    } else if (detailCanDecode) {
                         deferredDetailForSettle = YES;
                     }
                     continue;
@@ -4831,9 +4868,9 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
                                             visFracBounds:CGRectMake(vx0, vy0, vx1 - vx0, vy1 - vy0)
                                             missingCoords:missingCoords
                                                       now:now];
-                    } else if (!detailCanDecode) {
+                    } else if (detailCanRetryOnRetire) {
                         atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
-                    } else {
+                    } else if (detailCanDecode) {
                         deferredDetailForSettle = YES;
                     }
                 }
