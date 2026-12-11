@@ -1,4 +1,4 @@
-import { cleanup, colorScheme, effect, Image, keymap, signal, Text, View, WebView } from "nsh";
+import { cleanup, colorScheme, computed, effect, Image, keymap, signal, Text, View, WebView } from "nsh";
 import { Button } from "nsh/base";
 import {
   activeCompareRefId,
@@ -21,6 +21,8 @@ interface CompareChoice {
   frameFile: string | null;
 }
 
+const MAX_COMPARE_FRAME_CHOICES = 48;
+
 export function CompareReferenceModal(props: { slug: string }) {
   const failedImgUrl = signal<string | null>(null);
   const choiceMenuOpen = signal(false);
@@ -39,11 +41,13 @@ export function CompareReferenceModal(props: { slug: string }) {
   });
 
   const entry = () => projectBySlug(props.slug);
-  const frames = () => entry()?.project.frames ?? [];
-  const activeFrame = () =>
-    frames().find((f) => f.id === activeFrameId()) ?? frames()[0] ?? null;
+  const frames = computed(() => entry()?.project.frames ?? []);
+  const activeFrame = computed(() => {
+    const list = frames(), cur = activeFrameId();
+    return (cur ? list.find((f) => f.id === cur) : undefined) ?? list[0] ?? null;
+  });
 
-  const choices = (): CompareChoice[] => {
+  const choices = computed<CompareChoice[]>(() => {
     const list: CompareChoice[] = [];
     for (const refItem of referencesForProject(props.slug)) {
       list.push({
@@ -55,9 +59,21 @@ export function CompareReferenceModal(props: { slug: string }) {
         frameFile: null,
       });
     }
-    const curId = activeFrame()?.id;
-    for (const f of frames()) {
-      if (f.id === curId) continue;
+    const allFrames = frames();
+    const cur = activeFrame();
+    const curId = cur?.id;
+    const targetId = activeCompareRefId();
+    const targetFrameId = targetId?.startsWith("frame:") ? targetId.slice(6) : null;
+    const curIdx = cur ? Math.max(0, allFrames.indexOf(cur)) : 0;
+    const half = Math.floor(MAX_COMPARE_FRAME_CHOICES / 2);
+    const start = allFrames.length > MAX_COMPARE_FRAME_CHOICES
+      ? Math.max(0, Math.min(allFrames.length - MAX_COMPARE_FRAME_CHOICES, curIdx - half))
+      : 0;
+    const windowFrames = allFrames.slice(start, start + MAX_COMPARE_FRAME_CHOICES);
+    const seen = new Set<string>();
+    const appendFrameChoice = (f: (typeof allFrames)[number]) => {
+      if (f.id === curId || seen.has(f.id)) return;
+      seen.add(f.id);
       list.push({
         id: `frame:${f.id}`,
         label: f.title,
@@ -66,15 +82,21 @@ export function CompareReferenceModal(props: { slug: string }) {
         imageUrl: null,
         frameFile: f.file,
       });
+    };
+    if (targetFrameId) {
+      const targetFrame = allFrames.find((f) => f.id === targetFrameId);
+      if (targetFrame) appendFrameChoice(targetFrame);
     }
+    for (const f of windowFrames) appendFrameChoice(f);
     return list;
-  };
+  });
 
-  const selectedChoice = (): CompareChoice | null => {
+  const selectedChoice = computed<CompareChoice | null>(() => {
     const all = choices();
     const targetId = activeCompareRefId();
     return all.find((c) => c.id === targetId) ?? all[0] ?? null;
-  };
+  });
+  const selectItems = computed(() => choices().map((choice) => ({ value: choice.id, title: choice.label })));
 
   const activeLiveUrl = () => {
     const f = activeFrame();
@@ -175,7 +197,7 @@ export function CompareReferenceModal(props: { slug: string }) {
               onOpenChange={(event) => choiceMenuOpen.set(event.open)}
               accessibilityLabel="Compare to"
               disabled={choices().length === 0}
-              items={choices().map((choice) => ({ value: choice.id, title: choice.label }))}
+              items={selectItems()}
               value={selectedChoice()?.id ?? null}
               onChange={({ value }) => { if (value) setActiveCompareRefId(value); }}
               popupClass={`w-64 border p-1 shadow-md rounded-lg ${SQUIRCLE}`}

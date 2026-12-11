@@ -355,7 +355,6 @@ export function CanvasOverlayHeaders(props: {
 }) {
   const dragAnim = { dx: props.pointer.dragScreenDx, dy: props.pointer.dragScreenDy };
   const tooltip = createCanvasTooltipController(props.camera);
-  const marqueeBox = () => { const v = props.pointer.visual(); return v.kind === "marquee" ? v.rect : null; };
   const isRefDragged = (r: CanvasReference) => {
     const v = props.pointer.visual();
     return v.kind === "ref-drag" && (v.refId === r.id || (!r.locked && props.selectedRefIds().length > 1 && props.selectedRefIdSet().has(r.id)));
@@ -371,9 +370,11 @@ export function CanvasOverlayHeaders(props: {
     return isRefDragged(r) ? "grabbing" : "grab";
   };
 
+  const suppressOverlayPointer = () => props.camera.isGestureActive() || props.pointer.visual().kind === "marquee";
+
   return (
-    <View class="absolute inset-0" style={{ pointerEvents: "box-none", opacity: props.isRustReady() ? 1 : 0 }}>
-      <If when={marqueeBox()}>
+    <View class="absolute inset-0" style={{ pointerEvents: suppressOverlayPointer() ? "none" : "box-none", opacity: props.isRustReady() ? 1 : 0 }}>
+      <If when={props.pointer.marqueeRect()}>
         {(rect) => (
           <View
             testID="canvas-marquee-box"

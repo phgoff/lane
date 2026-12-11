@@ -1732,6 +1732,11 @@ end run
         snapshots::vector_stage_destroy(&stage_host_test_id);
     }
 
+    /// Updates the live GPU marquee rectangle and frame selection highlight on the active Metal canvas.
+    pub fn metal_canvas_set_marquee(active: bool, x: f64, y: f64, w: f64, h: f64) {
+        snapshots::set_metal_marquee(active, x, y, w, h);
+    }
+
     /// Caches a thumbnail for the requested frame revision, or returns an empty key when unavailable.
     pub fn snapshot_capture_frame(
         slug: String,

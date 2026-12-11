@@ -666,10 +666,16 @@ function buildHorizontalAlignGuide(
   matched: ReadonlyArray<Pick<FrameRect, "x" | "width">>,
 ): FrameMeasureGuide | null {
   if (matched.length < 2) return null;
-  const minX = Math.min(...matched.map((m) => m.x));
-  const maxX = Math.max(...matched.map((m) => m.x + m.width));
-  const dots: Array<{ x: number; y: number }> = [];
+  let minX = Infinity;
+  let maxX = -Infinity;
   for (const m of matched) {
+    if (m.x < minX) minX = m.x;
+    if (m.x + m.width > maxX) maxX = m.x + m.width;
+  }
+  const dots: Array<{ x: number; y: number }> = [];
+  const maxDotBoxes = Math.min(matched.length, 6);
+  for (let i = 0; i < maxDotBoxes; i += 1) {
+    const m = matched[i];
     dots.push({ x: Math.round(m.x), y: Math.round(yVal) });
     dots.push({ x: Math.round(m.x + m.width), y: Math.round(yVal) });
   }
@@ -690,10 +696,16 @@ function buildVerticalAlignGuide(
   matched: ReadonlyArray<Pick<FrameRect, "y" | "height">>,
 ): FrameMeasureGuide | null {
   if (matched.length < 2) return null;
-  const minY = Math.min(...matched.map((m) => m.y));
-  const maxY = Math.max(...matched.map((m) => m.y + m.height));
-  const dots: Array<{ x: number; y: number }> = [];
+  let minY = Infinity;
+  let maxY = -Infinity;
   for (const m of matched) {
+    if (m.y < minY) minY = m.y;
+    if (m.y + m.height > maxY) maxY = m.y + m.height;
+  }
+  const dots: Array<{ x: number; y: number }> = [];
+  const maxDotBoxes = Math.min(matched.length, 6);
+  for (let i = 0; i < maxDotBoxes; i += 1) {
+    const m = matched[i];
     dots.push({ x: Math.round(xVal), y: Math.round(m.y) });
     dots.push({ x: Math.round(xVal), y: Math.round(m.y + m.height) });
   }

@@ -34,8 +34,19 @@ const CLASS_NAME_RE = /^[a-zA-Z_-][a-zA-Z0-9_-]*$/;
 const IGNORED_DOT_EXT = new Set("html htm css js jsx ts tsx json md png jpg jpeg webp svg gif pdf txt toml yaml yml rs py sh".split(" "));
 const SEMANTIC_TOKENS = new Set("header nav navbar hero footer pricing bento cta testimonial testimonials sidebar modal toolbar faq showcase gallery stats chart features feature card button badge marquee dock".split(" "));
 
+const EMPTY_TARGETS: AgentElementTarget[] = [];
 const entriesByFrame = new Map<string, FrameTargetEntry>();
+const targetEpochByProject = new Map<string, Signal<number>>();
 const frameKey = (slug: string, frameId: string) => `${slug}\0${frameId}`;
+
+function getProjectTargetEpoch(slug: string): Signal<number> {
+  let sig = targetEpochByProject.get(slug);
+  if (!sig) {
+    sig = signal(0);
+    targetEpochByProject.set(slug, sig);
+  }
+  return sig;
+}
 
 function getFrameEntry(slug: string, frameId: string): FrameTargetEntry {
   const key = frameKey(slug, frameId);
@@ -43,6 +54,7 @@ function getFrameEntry(slug: string, frameId: string): FrameTargetEntry {
   if (!entry) {
     entry = { targets: signal<AgentElementTarget[]>([]), workUntil: 0 };
     entriesByFrame.set(key, entry);
+    getProjectTargetEpoch(slug).update((n) => n + 1);
   }
   return entry;
 }
@@ -245,7 +257,15 @@ export function diffChangedLayerTargets(
   return selectNonOverlappingTargets(candidates, { maxTargets, overlapLimit: 0.6, state: "updated", attribution });
 }
 
-export const liveAgentTargetsForFrame = (slug: string, frameId: string): AgentElementTarget[] => getFrameEntry(slug, frameId).targets();
+export const liveAgentTargetsForFrame = (slug: string, frameId: string): AgentElementTarget[] => {
+  const entry = entriesByFrame.get(frameKey(slug, frameId));
+  if (!entry) {
+    // Subscribe once per project instead of allocating 4,000 idle per-frame signals on open.
+    void getProjectTargetEpoch(slug)();
+    return EMPTY_TARGETS;
+  }
+  return entry.targets();
+};
 
 export function visibleCursorTargetsForFrame(
   slug: string,

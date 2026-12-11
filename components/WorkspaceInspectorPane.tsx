@@ -447,6 +447,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
       ? Boolean(mods.shift || isPrimaryModifier(mods))
       : Boolean(nativeShiftKeyHeld() || nativeCommandKeyHeld());
 
+  const selectedFrameIdSet = computed<ReadonlySet<string>>(() => new Set(selectedFrameIds()));
   const pickedSet = computed<ReadonlySet<string>>(() => new Set(pickedElements().map((i) => i.selector)));
   const selectedLayerSel = computed(() => pickedElements().at(-1)?.selector ?? null);
   const inspectedEl = computed<ReturnType<typeof currentPickedElement>>((prev) => (isResolvingLayerSelection() ? (prev ?? null) : currentPickedElement()));
@@ -539,7 +540,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                     {(frame) => {
                       const fid = frame().id;
                       cleanup(() => autoScroll.unregisterRow(fid));
-                      const isSel = () => selectedFrameIds().includes(fid) && !hasSelectedLayer(fid);
+                      const isSel = () => selectedFrameIdSet().has(fid) && !hasSelectedLayer(fid);
                       const allLayers = computed(() => layersForFrame(props.slug, fid));
                       const expanded = computed(() => isFrameTreeExpanded(props.slug, fid, defaultCollapsed()));
                       const visLayers = computed(() => (expanded() ? computeVisibleLayers(props.slug, fid, allLayers()) : EMPTY_LAYERS));

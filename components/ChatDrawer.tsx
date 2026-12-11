@@ -132,15 +132,19 @@ function collectPageMentions(slug: string): ChatMentionItem[] {
   ];
 }
 
-function collectSelectionContexts(slug: string): SelectionContextChip[] {
-  const frames = projectBySlug(slug)?.project.frames ?? [];
+function collectSelectionContexts(
+  slug: string,
+  titleById: ReadonlyMap<string, string>,
+): SelectionContextChip[] {
   const activeId = activeFrameId();
-  const titleOf = (fid: string | null) => (fid ? (frames.find((f) => f.id === fid)?.title ?? fid) : null);
   const keepVisible = (list: Array<SelectionContextChip | null>): SelectionContextChip[] =>
     list.filter((c): c is SelectionContextChip => Boolean(c && !isChatContextDismissed(c.targetKey)));
 
   const ids = selectedFrameIds();
-  if (ids.length > 1) return keepVisible(ids.map((fid) => resolveSelectionContext(fid, titleOf(fid), null)));
+  if (ids.length > 1) {
+    return keepVisible(ids.map((fid) => resolveSelectionContext(fid, titleById.get(fid) ?? fid, null)));
+  }
+  const titleOf = (fid: string | null) => (fid ? (titleById.get(fid) ?? fid) : null);
   const picked = pickedElements();
   if (picked.length > 1 && activeId) return keepVisible(picked.map((el) => resolveSelectionContext(activeId, titleOf(activeId), el)));
   return keepVisible([resolveSelectionContext(activeId, titleOf(activeId), currentPickedElement())]);
@@ -288,7 +292,8 @@ function dismissSingleContext(c: SelectionContextChip): void {
 }
 
 function summarizeContextGroup(contexts: readonly SelectionContextChip[]): { kind: "element" | "frame"; countLabel: string; pillLabel: string } {
-  const allElements = contexts.every((c) => c.kind === "element");
+  // Fast O(1) short-circuit for large homogeneous frame selections during marquee drag.
+  const allElements = contexts.length > 0 && contexts[0].kind === "element" && contexts.every((c) => c.kind === "element");
   const kind = allElements ? "element" : "frame";
   const countLabel = `${contexts.length} ${allElements ? "elements" : "frames"}`;
   const frameTitle = allElements ? contexts[0]?.frameTitle : undefined;
@@ -353,18 +358,48 @@ function ChatContextStrip(props: {
                 </Button>
               }
             >
-              <View testID="chat-context-group-popover" class="gap-1">
-                <View class="flex-row items-center justify-between gap-2 px-1.5 py-0.5 border-b border-hairline">
-                  <Text class={`text-muted-foreground ${chatCaption} font-[${token("weight-emphasis")}] tabular-nums`}>{summary().pillLabel}</Text>
-                  <Button testID="chat-context-clear-all" accessibilityLabel="Clear all selected context" onPress={clearAllContexts} class="px-1.5 py-0.5 rounded hover:bg-muted">
-                    <Text class={`text-muted-foreground ${chatCaption}`}>Clear all</Text>
-                  </Button>
-                </View>
-                <Scroll scrollbar={SUBTLE_SCROLLBAR_THEME} class="max-h-56">
-                  <View class="gap-0.5">
-                    <Each of={props.contexts} key={(c) => c.targetKey}>
+              <If when={groupOpen()}>
+                <View testID="chat-context-group-popover" class="gap-1">
+                  <View class="flex-row items-center justify-between gap-2 px-1.5 py-0.5 border-b border-hairline">
+                    <Text class={`text-muted-foreground ${chatCaption} font-[${token("weight-emphasis")}] tabular-nums`}>{summary().pillLabel}</Text>
+                    <Button testID="chat-context-clear-all" accessibilityLabel="Clear all selected context" onPress={clearAllContexts} class="px-1.5 py-0.5 rounded hover:bg-muted">
+                      <Text class={`text-muted-foreground ${chatCaption}`}>Clear all</Text>
+                    </Button>
+                  </View>
+                  <If
+                    when={props.contexts.length > 24}
+                    else={
+                      <Scroll scrollbar={SUBTLE_SCROLLBAR_THEME} class="max-h-56">
+                        <View class="gap-0.5">
+                          <Each of={props.contexts} key={(c) => c.targetKey}>
+                            {(ctx) => (
+                              <View class="min-h-6 flex-row items-center gap-1.5 px-1.5 py-0.5 rounded-md hover:bg-field">
+                                <UiIcon name={ctx().kind === "element" ? "Sliders" : "Layers"} size={11} tone="icon-muted" />
+                                <Text class={`flex-1 min-w-0 text-foreground ${chatCaption} line-clamp-1`}>{ctx().shortLabel}</Text>
+                                <Button
+                                  accessibilityLabel={`Remove ${ctx().shortLabel}`}
+                                  onPress={() => dismissSingleContext(ctx())}
+                                  class={`size-4 shrink-0 items-center justify-center hover:bg-muted rounded-sm ${SQUIRCLE}`}
+                                >
+                                  <UiIcon name="X" size={10} tone="muted-foreground" />
+                                </Button>
+                              </View>
+                            )}
+                          </Each>
+                        </View>
+                      </Scroll>
+                    }
+                  >
+                    <List
+                      each={props.contexts}
+                      keyExtractor={(c) => c.targetKey}
+                      estimatedItemSize={26}
+                      scrollbar={SUBTLE_SCROLLBAR_THEME}
+                      class="h-56"
+                      contentClass="gap-0.5"
+                    >
                       {(ctx) => (
-                        <View class="min-h-6 flex-row items-center gap-1.5 px-1.5 py-0.5 rounded-md hover:bg-field">
+                        <View class="h-6 flex-row items-center gap-1.5 px-1.5 py-0.5 rounded-md hover:bg-field">
                           <UiIcon name={ctx().kind === "element" ? "Sliders" : "Layers"} size={11} tone="icon-muted" />
                           <Text class={`flex-1 min-w-0 text-foreground ${chatCaption} line-clamp-1`}>{ctx().shortLabel}</Text>
                           <Button
@@ -376,10 +411,10 @@ function ChatContextStrip(props: {
                           </Button>
                         </View>
                       )}
-                    </Each>
-                  </View>
-                </Scroll>
-              </View>
+                    </List>
+                  </If>
+                </View>
+              </If>
             </UiPopover>
             <Button
               accessibilityLabel="Remove context chip"
@@ -1175,7 +1210,12 @@ export function ChatDrawer(props: {
     const sig = selectionSig();
     if (sig !== lastSelSig) { lastSelSig = sig; clearDismissedChatContext(); }
   });
-  const selectionContexts = computed(() => collectSelectionContexts(props.slug));
+  const frameTitleById = computed<ReadonlyMap<string, string>>(() => {
+    const map = new Map<string, string>();
+    for (const f of projectBySlug(props.slug)?.project.frames ?? []) map.set(f.id, f.title);
+    return map;
+  });
+  const selectionContexts = computed(() => collectSelectionContexts(props.slug, frameTitleById()));
   const submitChat = (mode?: "queue") => {
     const raw = chatDraft().trim();
     const files = attachedFiles();

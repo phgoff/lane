@@ -1,5 +1,5 @@
 import {
-  Animated, AnimatedValue, batch, cleanup, colorScheme, computed, effect, keymap, reduceMotion,
+  Animated, AnimatedValue, batch, cleanup, colorScheme, computed, effect, keymap, List, reduceMotion,
   Scroll, setColorScheme, signal, Text, token, untracked, View, WebView,
   type CompositeAnimation, type PinchEvent, type Point, type Signal, type ViewRef, type WebViewRef, type WheelEvent,
 } from "nsh";
@@ -35,6 +35,7 @@ const MAX_ZOOM = 16.0;
 const ZOOM_STOPS = [0.1, 0.15, 0.25, 0.33, 0.5, 0.67, 0.75, 0.85, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0, 8.0, 16.0];
 const ZOOM_PRESETS = [0.5, 0.75, 1.0, 1.25, 1.5];
 const MAX_LIVE_FRAMES = 3;
+const EAGER_SCREEN_PICKER_LIMIT = 24;
 const EASE_STD: [number, number, number, number] = [0.32, 0.72, 0, 1];
 const EASE_FADE: [number, number, number, number] = [0.25, 0.1, 0.25, 1];
 const CTRL = "text-(--type-control-size)/(--type-control-leading)";
@@ -780,6 +781,140 @@ function PreviewZoomControls(props: {
   );
 }
 
+type PreviewRaceSession = ReturnType<typeof racesForProject>[number];
+type PreviewRaceCandidate = PreviewRaceSession["candidates"][number];
+
+function PreviewModelCandidateRows(props: {
+  race: () => PreviewRaceSession | undefined;
+  candidate: () => PreviewRaceCandidate | undefined;
+  onSelect: () => void;
+}) {
+  return (
+    <If when={(props.race()?.candidates.length ?? 0) > 0}>
+      <View class="gap-0.5">
+        <Text class={`px-2 pt-1 pb-0.5 text-muted-foreground ${CAP}`}>Model</Text>
+        <Each of={props.race()?.candidates ?? []} key={(c) => c.candidateId}>
+          {(cand, idx) => {
+            const isBlinded = () => { const cur = props.race(); return Boolean(cur && isRaceBlinded(cur)); };
+            const displayLabel = () => {
+              const cur = props.race();
+              return cur && isRaceBlinded(cur)
+                ? formatCandidateDisplay(cur, cand(), idx()).primary
+                : resolveCandidateLabel(cand());
+            };
+            const a11yLabel = () => {
+              const cur = props.race();
+              return cur && isRaceBlinded(cur)
+                ? formatCandidateDisplay(cur, cand(), idx()).accessibilityLabel
+                : cand().label;
+            };
+            return (
+              <Button
+                accessibilityLabel={`Switch preview to ${a11yLabel()}`}
+                onPress={() => {
+                  const cur = props.race();
+                  if (cur) playRaceCandidate({ raceId: cur.raceId, candidateId: cand().candidateId, label: a11yLabel() });
+                  props.onSelect();
+                }}
+                class="h-8 flex-row items-center gap-2 rounded-md px-2 hover:bg-field"
+                classList={{ "bg-selection-row": cand().candidateId === props.candidate()?.candidateId }}
+              >
+                <If when={!isBlinded()}>
+                  <HarnessBadgeIcon
+                    harness={harnessIconId(cand().harness)}
+                    badge={customHarnessBadge(cand().harness)}
+                    size={13}
+                  />
+                </If>
+                <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
+                  <Text class={`min-w-0 shrink text-foreground ${CTRL} line-clamp-1`}>{displayLabel()}</Text>
+                  <If when={!isBlinded() && Boolean(formatCompactEffortLabel(cand().effort))}>
+                    <Text class={`shrink-0 text-muted-foreground/65 ${CAP} line-clamp-1`}>
+                      {formatCompactEffortLabel(cand().effort) ?? ""}
+                    </Text>
+                  </If>
+                </View>
+                <If when={cand().candidateId === props.candidate()?.candidateId}><UiIcon name="Check" size={12} tone="icon" /></If>
+              </Button>
+            );
+          }}
+        </Each>
+      </View>
+      <UiDivider />
+    </If>
+  );
+}
+
+function PreviewScreenOptionRow(props: {
+  frame: () => DesignFrame;
+  isSelected: () => boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <Button
+      accessibilityLabel={`Preview ${props.frame().title}`}
+      onPress={() => { selectPreviewFrame(props.frame()); props.onSelect(); }}
+      class="h-8 flex-row items-center gap-2 rounded-md px-2 hover:bg-field"
+      classList={{ "bg-selection-row": props.isSelected() }}
+    >
+      <Text class={`flex-1 text-foreground ${CTRL} line-clamp-1`}>{props.frame().title}</Text>
+      <If when={props.isSelected()}><UiIcon name="Check" size={12} tone="icon" /></If>
+    </Button>
+  );
+}
+
+function PreviewScreenPickerMenu(props: {
+  frames: () => DesignFrame[];
+  currentFrame: () => DesignFrame | null;
+  race: () => PreviewRaceSession | undefined;
+  candidate: () => PreviewRaceCandidate | undefined;
+  onClose: () => void;
+}) {
+  const hasRaceModels = () => (props.race()?.candidates.length ?? 0) > 0;
+  return (
+    <If
+      when={props.frames().length > EAGER_SCREEN_PICKER_LIMIT}
+      else={
+        <Scroll class="max-h-96" contentClass="gap-1">
+          <PreviewModelCandidateRows race={props.race} candidate={props.candidate} onSelect={props.onClose} />
+          <View class="gap-0.5">
+            <If when={hasRaceModels()}><Text class={`px-2 pt-0.5 pb-0.5 text-muted-foreground ${CAP}`}>Screen</Text></If>
+            <Each of={props.frames()} key={(f) => f.id}>
+              {(f) => (
+                <PreviewScreenOptionRow
+                  frame={f}
+                  isSelected={() => props.currentFrame()?.id === f().id}
+                  onSelect={props.onClose}
+                />
+              )}
+            </Each>
+          </View>
+        </Scroll>
+      }
+    >
+      <View class="gap-1">
+        <PreviewModelCandidateRows race={props.race} candidate={props.candidate} onSelect={props.onClose} />
+        <If when={hasRaceModels()}><Text class={`px-2 pt-0.5 pb-0.5 text-muted-foreground ${CAP}`}>Screen</Text></If>
+        <List
+          class="h-80"
+          each={props.frames()}
+          keyExtractor={(f) => f.id}
+          estimatedItemSize={34}
+          contentClass="gap-0.5"
+        >
+          {(f) => (
+            <PreviewScreenOptionRow
+              frame={f}
+              isSelected={() => props.currentFrame()?.id === f().id}
+              onSelect={props.onClose}
+            />
+          )}
+        </List>
+      </View>
+    </If>
+  );
+}
+
 export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sampleWebViewAvailable: boolean }) {
   const openPopover = signal<PreviewPopover>("none");
   const viewportOverride = signal<PreviewViewportOverride | null>(null);
@@ -795,9 +930,44 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
   const isVisible = () => props.visible !== false;
   const entry = () => projectBySlug(props.slug);
   const isRust = () => entry()?.source === "rust";
-  const frames = () => (entry()?.project.frames ?? []).filter((f) => f.page === activePageId() && !f.hidden);
-  const currentFrame = () => frames().find((f) => f.id === activeFrameId()) ?? frames()[0] ?? null;
-  const baseStageFrame = () => frames().find((f) => f.id === displayedFrame()) ?? currentFrame() ?? frames()[0] ?? null;
+  const frames = computed<DesignFrame[]>((prev) => {
+    const pid = activePageId();
+    const all = entry()?.project.frames ?? [];
+    const next = all.filter((f) => f.page === pid && !f.hidden);
+    if (prev && prev.length === next.length && prev.every((f, i) => f === next[i])) return prev;
+    return next;
+  });
+  const framesById = computed(() => new Map(frames().map((f) => [f.id, f])));
+  const currentFrame = computed(() => {
+    const id = activeFrameId();
+    return (id ? framesById().get(id) : undefined) ?? frames()[0] ?? null;
+  });
+  const baseStageFrame = computed(() => {
+    const id = displayedFrame();
+    return (id ? framesById().get(id) : undefined) ?? currentFrame() ?? frames()[0] ?? null;
+  });
+  const mountedFrames = computed<DesignFrame[]>((prev) => {
+    if (!isVisible()) return prev && prev.length === 0 ? prev : [];
+    const byId = framesById();
+    const ids = new Set<string>();
+    const cur = currentFrame();
+    if (cur) ids.add(cur.id);
+    const disp = displayedFrame();
+    if (disp) ids.add(disp);
+    const tr = transitions.active();
+    if (tr) {
+      ids.add(tr.fromId);
+      ids.add(tr.toId);
+    }
+    for (const id of visitedFrameIds()) ids.add(id);
+    const next: DesignFrame[] = [];
+    for (const id of ids) {
+      const f = byId.get(id);
+      if (f) next.push(f);
+    }
+    if (prev && prev.length === next.length && prev.every((f, i) => f === next[i])) return prev;
+    return next;
+  });
   const activeStageFrame = computed(() => resolvePreviewStageFrame(baseStageFrame(), viewportOverride()));
   const race = () => racesForProject(props.slug).find((r) => r.raceId === activePreviewRaceCandidate()?.raceId);
   const candidate = () => race()?.candidates.find((c) => c.candidateId === activePreviewRaceCandidate()?.candidateId);
@@ -832,8 +1002,8 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
 
   effect(() => {
     if (!isVisible()) return;
-    const cur = currentFrame(), list = frames(), activeIds = new Set(list.map((f) => f.id));
-    const prev = untracked(visitedFrameIds), kept = prev.filter((id) => activeIds.has(id));
+    const cur = currentFrame(), list = frames(), byId = framesById();
+    const prev = untracked(visitedFrameIds), kept = prev.filter((id) => byId.has(id));
     const nextVisited = cur ? [cur.id, ...kept.filter((id) => id !== cur.id)].slice(0, MAX_LIVE_FRAMES) : kept.slice(0, MAX_LIVE_FRAMES);
     if (cur) previewRefs.get(cur.id)?.injectJavaScript("window.__laneEmitPreviewStates && window.__laneEmitPreviewStates();");
     if (nextVisited.length !== prev.length || nextVisited.some((id, i) => prev[i] !== id)) visitedFrameIds.set(nextVisited);
@@ -860,8 +1030,8 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
     const nextId = displayedFrame(), prevId = lastDisplayedId;
     if (!nextId || prevId === nextId) return;
     lastDisplayedId = nextId;
-    const pending = untracked(pendingPreviewTransition), list = untracked(frames);
-    const dst = list.find((f) => f.id === nextId), src = prevId ? list.find((f) => f.id === prevId) : undefined;
+    const pending = untracked(pendingPreviewTransition), byId = untracked(framesById);
+    const dst = byId.get(nextId), src = prevId ? byId.get(prevId) : undefined;
     const st = untracked(stageSize);
     if (pending?.toId === nextId) clearPreviewTransition();
     if (!untracked(isVisible) || !prevId || !src || !dst || st.width <= 0 || st.height <= 0 || reduceMotion()) { transitions.stop(); return; }
@@ -969,72 +1139,15 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
                 </Button>
               }
             >
-              <Scroll class="max-h-96" contentClass="gap-1">
-                <If when={(race()?.candidates.length ?? 0) > 0}>
-                  <View class="gap-0.5">
-                    <Text class={`px-2 pt-1 pb-0.5 text-muted-foreground ${CAP}`}>Model</Text>
-                    <Each of={race()?.candidates ?? []} key={(c) => c.candidateId}>
-                      {(cand, idx) => {
-                        const isBlinded = () => { const cur = race(); return Boolean(cur && isRaceBlinded(cur)); };
-                        const displayLabel = () => {
-                          const cur = race();
-                          return cur && isRaceBlinded(cur)
-                            ? formatCandidateDisplay(cur, cand(), idx()).primary
-                            : resolveCandidateLabel(cand());
-                        };
-                        const a11yLabel = () => {
-                          const cur = race();
-                          return cur && isRaceBlinded(cur)
-                            ? formatCandidateDisplay(cur, cand(), idx()).accessibilityLabel
-                            : cand().label;
-                        };
-                        return (
-                          <Button
-                            accessibilityLabel={`Switch preview to ${a11yLabel()}`}
-                            onPress={() => { const cur = race(); if (cur) playRaceCandidate({ raceId: cur.raceId, candidateId: cand().candidateId, label: a11yLabel() }); openPopover.set("none"); }}
-                            class="h-8 flex-row items-center gap-2 rounded-md px-2 hover:bg-field"
-                            classList={{ "bg-selection-row": cand().candidateId === candidate()?.candidateId }}
-                          >
-                            <If when={!isBlinded()}>
-                              <HarnessBadgeIcon
-                                harness={harnessIconId(cand().harness)}
-                                badge={customHarnessBadge(cand().harness)}
-                                size={13}
-                              />
-                            </If>
-                            <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
-                              <Text class={`min-w-0 shrink text-foreground ${CTRL} line-clamp-1`}>{displayLabel()}</Text>
-                              <If when={!isBlinded() && Boolean(formatCompactEffortLabel(cand().effort))}>
-                                <Text class={`shrink-0 text-muted-foreground/65 ${CAP} line-clamp-1`}>
-                                  {formatCompactEffortLabel(cand().effort) ?? ""}
-                                </Text>
-                              </If>
-                            </View>
-                            <If when={cand().candidateId === candidate()?.candidateId}><UiIcon name="Check" size={12} tone="icon" /></If>
-                          </Button>
-                        );
-                      }}
-                    </Each>
-                  </View>
-                  <UiDivider />
-                </If>
-                <View class="gap-0.5">
-                  <If when={(race()?.candidates.length ?? 0) > 0}><Text class={`px-2 pt-0.5 pb-0.5 text-muted-foreground ${CAP}`}>Screen</Text></If>
-                  <Each of={frames()} key={(f) => f.id}>
-                    {(f) => (
-                      <Button
-                        accessibilityLabel={`Preview ${f().title}`}
-                        onPress={() => { selectPreviewFrame(f()); openPopover.set("none"); }}
-                        class="h-8 flex-row items-center gap-2 rounded-md px-2 hover:bg-field"
-                        classList={{ "bg-selection-row": currentFrame()?.id === f().id }}
-                      >
-                        <Text class={`flex-1 text-foreground ${CTRL} line-clamp-1`}>{f().title}</Text>
-                        <If when={currentFrame()?.id === f().id}><UiIcon name="Check" size={12} tone="icon" /></If>
-                      </Button>
-                    )}
-                  </Each>
-                </View>
-              </Scroll>
+              <If when={openPopover() === "screen"}>
+                <PreviewScreenPickerMenu
+                  frames={frames}
+                  currentFrame={currentFrame}
+                  race={race}
+                  candidate={candidate}
+                  onClose={() => openPopover.set("none")}
+                />
+              </If>
             </UiPopover>
             <If when={activeStates().length > 1}>
               <UiDivider vertical />
@@ -1154,7 +1267,7 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
                 >
                   <DeviceChromeShell frame={activeStageFrame() ?? EMPTY_FRAME} chromeOn={chromeOn()} isSelected={false} boxShadow={shadow()} testIDPrefix="live-preview-">
                     <View testID="live-preview-viewport" class="overflow-hidden bg-card relative" style={{ width: activeStageFrame()?.width ?? 0, height: activeStageFrame()?.height ?? 0, backgroundColor: activeStageFrame()?.background ?? undefined }}>
-                      <Each of={frames()} key={(f) => f.id}>
+                      <Each of={mountedFrames()} key={(f) => f.id}>
                         {(frame) => (
                           <PreviewFrameLayer
                             slug={props.slug} frame={frame()} viewportOverride={viewportOverride} frames={frames} isRust={isRust} isVisible={isVisible}

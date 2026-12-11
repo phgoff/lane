@@ -721,7 +721,7 @@ export function ProjectWorkspace(props: { slug: string }) {
     return computeCanvasBounds(pageFrames(), visiblePageReferences(), canvasPagePinnedComments().map((i) => i.comment), extra);
   });
 
-  const camera = createWorkspaceCamera(() => `${props.slug}:${activePageId()}`, pageBounds, foreground);
+  const camera = createWorkspaceCamera(() => `${props.slug}:${activePageId()}`, pageBounds, foreground, useMetalCanvas);
   effect(() => { void isLeftSidebarOpen(); void effectiveLeftWidth(); void isRightInspectorOpen(); void rightInspectorWidth(); if (foreground()) requestAnimationFrame(() => camera.refreshViewportOrigin()); });
   let wasShowingGhost = false;
   effect(() => { const s = showGhostBuildingFrame(); if (s && !wasShowingGhost && foreground()) requestAnimationFrame(() => camera.fitCanvasToFrames()); wasShowingGhost = s; });
@@ -798,7 +798,7 @@ export function ProjectWorkspace(props: { slug: string }) {
   let guideFramesRef: () => DesignFrame[] = pageFrames;
   const pointer: CanvasPointerController = createCanvasPointer({
     slug: props.slug, camera, webViewRefs, mirrorVectorStage: (fid, js) => stageSlot.current?.mirrorJs(fid, js),
-    isTurnBusy, currentTool: currentCanvasTool, isSpaceHeld, isChromeOn: isDeviceChromeEnabled,
+    isTurnBusy, useMetalCanvas, currentTool: currentCanvasTool, isSpaceHeld, isChromeOn: isDeviceChromeEnabled,
     activeFrameId, selectedFrameIds, selectedFrameIdSet, selectedRefIds, selectedRefIdSet,
     setSelectedRefIds: (ids) => selectedRefIds.set(ids), toggleRefInSelection,
     framesById, pageFrames, renderablePageFrames: () => guideFramesRef(), visiblePageReferences, visibleRefById,
@@ -819,8 +819,10 @@ export function ProjectWorkspace(props: { slug: string }) {
   let idxFrames: readonly DesignFrame[] | undefined, idxChrome: boolean | undefined;
   const collectActiveFrameIds = (): Set<string> => {
     const retained = new Set<string>(stage.liveFrameIds()), sel = selectedFrameIds(), vis = pointer.visual();
-    if (sel.length <= 12) for (const id of sel) retained.add(id);
-    for (const id of [activeFrameId(), renamingFrameId(), vis.kind === "frame-drag" ? vis.frameId : null, pendingCommentPin()?.frameId]) {
+    const metal = useMetalCanvas();
+    if (!metal && sel.length <= 12) for (const id of sel) retained.add(id);
+    const singleActiveId = metal && sel.length > 1 ? null : activeFrameId();
+    for (const id of [singleActiveId, renamingFrameId(), vis.kind === "frame-drag" ? vis.frameId : null, pendingCommentPin()?.frameId]) {
       if (id) retained.add(id);
     }
     for (const id of pointer.draggedFrameIdSet()) retained.add(id);
@@ -1310,7 +1312,7 @@ export function ProjectWorkspace(props: { slug: string }) {
 
               <View
                 testID="canvas-world" class="absolute left-0 top-0 origin-top-left"
-                style={{ width: camera.worldSize().width, height: camera.worldSize().height, pointerEvents: "box-none", transform: [{ translateX: camera.panXAnim }, { translateY: camera.panYAnim }, { scale: camera.zoomAnim }] }}
+                style={{ width: camera.worldSize().width, height: camera.worldSize().height, pointerEvents: camera.isGestureActive() || pointer.visual().kind === "marquee" ? "none" : "box-none", transform: [{ translateX: camera.panXAnim }, { translateY: camera.panYAnim }, { scale: camera.zoomAnim }] }}
               >
                 <Each of={isRustReady() ? renderablePageFrames() : []} key={(f) => f.id}>
                   {(frame) => (
