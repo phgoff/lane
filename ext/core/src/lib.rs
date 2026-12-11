@@ -11,6 +11,8 @@ mod builtin_mcp;
 mod canvas_host;
 mod canvas_scene;
 mod checkpoints;
+mod claude_cli;
+mod codex_app_server;
 mod comments;
 mod components_lib;
 mod db;

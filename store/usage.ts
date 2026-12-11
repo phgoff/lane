@@ -285,7 +285,7 @@ export function inferModelContextSize(modelId?: string | null): number | undefin
   const raw = (modelId ?? "").trim().toLowerCase();
   if (!raw) return undefined;
   const bare = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
-  if (bare.startsWith("claude-")) {
+  if (bare.startsWith("claude-") || /^(?:fable|opus|sonnet|haiku)(?:\[|$)/.test(bare)) {
     return ONE_MILLION_MARKER_RE.test(bare) ? 1_000_000 : 200_000;
   }
   if (bare.startsWith("gemini-2.5") || bare.startsWith("gemini-3") || bare.startsWith("gemini-4")) {

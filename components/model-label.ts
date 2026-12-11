@@ -23,6 +23,7 @@ const EFFORT_LABELS: Record<string, string> = {
   high: "High",
   xhigh: "Max",
   max: "Max",
+  ultra: "Ultra",
 };
 
 function escapeRegExp(value: string): string {
@@ -81,7 +82,7 @@ function stripVendorAndFamilyPrefixes(text: string): string {
   return text
     .replace(KNOWN_VENDOR_WORD_RE, "")
     .trim()
-    .replace(/^Claude\s+(?=(?:Opus|Sonnet|Haiku|\d))/i, "")
+    .replace(/^Claude\s+(?=(?:Fable|Opus|Sonnet|Haiku|\d))/i, "")
     .trim()
     .replace(/^Gemini\s+(?=\d)/i, "")
     .trim()

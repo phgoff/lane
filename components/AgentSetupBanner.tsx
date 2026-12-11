@@ -5,8 +5,7 @@ import { agentHarnesses, openSettingsDialog, refreshAgentHarnesses } from "../st
 import { HarnessIcon, isWindowsOs, toolTooltip, UiButton, UiIcon, UiIconButton, SQUIRCLE } from "../ui";
 
 const FALLBACK_INSTALL_COMMANDS: Readonly<Record<string, string>> = {
-  claude: "npm i -g @zed-industries/claude-agent-acp",
-  codex: "npm i -g @zed-industries/codex-acp",
+  codex: "npm i -g @openai/codex",
   opencode: "npm i -g opencode-ai",
   antigravity: "https://antigravity.google",
   pi: "npm i -g pi-acp",
@@ -15,6 +14,9 @@ const FALLBACK_INSTALL_COMMANDS: Readonly<Record<string, string>> = {
 function installCommandFor(harness: AcpHarnessInfo): string {
   const hint = harness.installHint?.trim();
   if (hint) return hint;
+  if (harness.id === "claude") {
+    return isWindowsOs() ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash";
+  }
   if (harness.id === "grok") {
     return isWindowsOs() ? "https://grok.com/product/build" : "curl -fsSL https://grok.com/product/build/install.sh | bash";
   }

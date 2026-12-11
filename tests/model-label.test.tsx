@@ -34,6 +34,7 @@ const makeCandidate = (overrides: Partial<RaceCandidate> = {}): RaceCandidate =>
 
 test("formatCompactModelName strips vendor/provider prefixes and default noise", () => {
   expect(formatCompactModelName("Claude Opus 5.5")).toBe("Opus 5.5");
+  expect(formatCompactModelName("Claude Fable 5.2")).toBe("Fable 5.2");
   expect(formatCompactModelName("Claude Sonnet 5.5")).toBe("Sonnet 5.5");
   expect(formatCompactModelName("Gemini 4 Neon")).toBe("4 Neon");
   expect(formatCompactModelName("Gemini 4 Carbon")).toBe("4 Carbon");
@@ -64,6 +65,7 @@ test("formatCompactEffortLabel normalizes efforts and hides default", () => {
   expect(formatCompactEffortLabel("medium")).toBe("Medium");
   expect(formatCompactEffortLabel("high")).toBe("High");
   expect(formatCompactEffortLabel("xhigh")).toBe("Max");
+  expect(formatCompactEffortLabel("ultra")).toBe("Ultra");
   expect(
     formatCompactEffortLabel("xhigh", [{ id: "xhigh", label: "Extra" }]),
   ).toBe("Extra");

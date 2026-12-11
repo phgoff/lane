@@ -43,8 +43,8 @@ Lane checks for Ed25519-signed in-app updates via `nsh/updater` with binary delt
 | Agent | Command |
 | --- | --- |
 | Antigravity | `agy acp` |
-| Claude Code | `claude-agent-acp` |
-| Codex | `codex-acp` |
+| Claude Code | `claude` |
+| Codex | `codex` |
 | Grok Build | `grok agent stdio` |
 | OpenCode | `opencode acp` |
 | Pi | `pi-acp` |

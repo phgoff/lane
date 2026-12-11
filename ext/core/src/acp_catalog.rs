@@ -22,8 +22,8 @@ use std::time::Duration;
 
 const STANDARD_HARNESSES: [(&str, &str, &str, &[&str], bool); 6] = [
     ("antigravity", "Antigravity", "agy", &["acp"], false),
-    ("claude", "Claude Code", "claude-agent-acp", &[], true),
-    ("codex", "Codex", "codex-acp", &[], true),
+    ("claude", "Claude Code", "claude", &[], true),
+    ("codex", "Codex", "codex", &[], true),
     ("grok", "Grok Build", "grok", &["agent", "stdio"], true),
     ("opencode", "OpenCode", "opencode", &["acp"], true),
     ("pi", "Pi", "pi-acp", &[], true),
@@ -38,14 +38,18 @@ struct WrapperSpec {
 fn wrapper_spec(id: &str) -> Option<WrapperSpec> {
     match id {
         "claude" => Some(WrapperSpec {
-            alt_commands: &["claude-code-acp"],
-            base_cli: Some("claude"),
-            install_hint: Some("npm i -g @zed-industries/claude-agent-acp"),
+            alt_commands: &["claude-agent-acp", "claude-code-acp"],
+            base_cli: None,
+            install_hint: if cfg!(windows) {
+                Some("irm https://claude.ai/install.ps1 | iex")
+            } else {
+                Some("curl -fsSL https://claude.ai/install.sh | bash")
+            },
         }),
         "codex" => Some(WrapperSpec {
-            alt_commands: &[],
-            base_cli: Some("codex"),
-            install_hint: Some("npm i -g @zed-industries/codex-acp"),
+            alt_commands: &["codex-acp"],
+            base_cli: None,
+            install_hint: Some("npm i -g @openai/codex"),
         }),
         "pi" => Some(WrapperSpec {
             alt_commands: &[],
@@ -494,23 +498,50 @@ pub(crate) fn strip_prefix_ignoring_case<'a>(value: &'a str, prefix: &str) -> Op
         .then(|| &value[prefix.len()..])
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HarnessProtocol {
+    Acp,
+    CodexAppServer,
+    ClaudeStreamJson,
+}
+
+fn command_stem(cmd: &str) -> &str {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return "";
+    }
+    let file = Path::new(trimmed)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(trimmed);
+    for suffix in [".exe", ".EXE", ".cmd", ".CMD", ".bat", ".BAT", ".ps1", ".PS1"] {
+        if let Some(stem) = file.strip_suffix(suffix) {
+            return stem;
+        }
+    }
+    file
+}
+
+pub(crate) fn protocol_for_harness(harness: &CustomAcpHarness) -> HarnessProtocol {
+    let stem = command_stem(&harness.command);
+    if stem.eq_ignore_ascii_case("codex") {
+        if harness.args.first().is_some_and(|arg| arg == "acp") {
+            return HarnessProtocol::Acp;
+        }
+        return HarnessProtocol::CodexAppServer;
+    }
+    if stem.eq_ignore_ascii_case("claude") {
+        return HarnessProtocol::ClaudeStreamJson;
+    }
+    HarnessProtocol::Acp
+}
+
 pub(crate) fn is_codex_harness(harness: &CustomAcpHarness) -> bool {
     if harness.id == "codex" {
         return true;
     }
-    let cmd = harness.command.trim();
-    if cmd.is_empty() {
-        return false;
-    }
-    let file = Path::new(cmd)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(cmd);
-    let stem = file
-        .strip_suffix(".exe")
-        .or_else(|| file.strip_suffix(".EXE"))
-        .unwrap_or(file);
-    stem.eq_ignore_ascii_case("codex-acp")
+    let stem = command_stem(&harness.command);
+    stem.eq_ignore_ascii_case("codex") || stem.eq_ignore_ascii_case("codex-acp")
 }
 
 pub(crate) fn gateway_model_id(value: &str) -> &str {
@@ -554,7 +585,7 @@ pub(crate) fn gateway_model_order(model: &str) -> (usize, String) {
     (rank.unwrap_or(PREFERRED.len()), model)
 }
 
-fn gateway_model_name(model: &str) -> String {
+pub(crate) fn gateway_model_name(model: &str) -> String {
     let model = model.to_ascii_lowercase();
     let mut parts: Vec<&str> = model.split('-').filter(|part| !part.is_empty()).collect();
     let qualifier = match parts.last().copied() {
@@ -695,7 +726,8 @@ fn spawn_probe_acp_process(
             .map(Path::to_path_buf)
             .unwrap_or_else(std::env::temp_dir)
     };
-    let mut child = spawn_harness_process_with_options(
+    let protocol = protocol_for_harness(harness);
+    let mut spawned = spawn_harness_process_with_options(
         harness,
         &effective_dir,
         Stdio::null(),
@@ -704,8 +736,9 @@ fn spawn_probe_acp_process(
             ..SpawnHarnessOptions::default()
         },
     )?;
-    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        crate::acp_process::terminate_child(child);
+    let (Some(mut stdin), Some(stdout)) = (spawned.child.stdin.take(), spawned.child.stdout.take())
+    else {
+        crate::acp_process::terminate_child(spawned.child);
         return Err("Missing probe stdio".to_string());
     };
 
@@ -714,14 +747,25 @@ fn spawn_probe_acp_process(
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
-        let res = parse_probe_stream(&mut reader, &mut stdin, &mcp_servers, &cwd_str);
+        let res = match protocol {
+            HarnessProtocol::CodexAppServer => {
+                crate::codex_app_server::probe_codex_stream(&mut reader, &mut stdin)
+            }
+            HarnessProtocol::ClaudeStreamJson => {
+                crate::claude_cli::probe_claude_stream(&mut reader, &mut stdin)
+            }
+            HarnessProtocol::Acp => {
+                parse_probe_stream(&mut reader, &mut stdin, &mcp_servers, &cwd_str)
+            }
+        };
         let _ = tx.send(res);
     });
 
     let res = rx
         .recv_timeout(Duration::from_secs(10))
         .unwrap_or_else(|_| Err("ACP probe timed out".to_string()));
-    crate::acp_process::terminate_child(child);
+    crate::acp_process::terminate_child(spawned.child);
+    drop(spawned.mcp_config_file);
     res
 }
 
@@ -1376,25 +1420,36 @@ echo "{\"id\":2,\"result\":{\"sessionId\":\"s\",\"models\":{\"currentModelId\":\
             fs::create_dir_all(&proj_dir).unwrap();
             fs::create_dir_all(&log_dir).unwrap();
 
-            // Shared POSIX sh shim speaking real ACP JSON-RPC (initialize -> session/new),
-            // recording argv and spawning a grandchild to verify process-group teardown.
+            // Shared POSIX sh shim speaking each harness's native protocol:
+            // - claude: Claude Code stream-json control_request initialize
+            // - codex: Codex CLI app-server initialize + model/list
+            // - agy/grok/opencode/pi-acp: ACP JSON-RPC initialize + session/new
             let shim = r#"#!/bin/sh
 name="$(basename "$0")"
 printf '%s\n' "$@" > "$CONTRACT_LOG_DIR/$name.args"
 sleep 30 >/dev/null 2>&1 &
 printf '%s\n' "$!" > "$CONTRACT_LOG_DIR/$name.grandchild"
 while IFS= read -r line; do
-  case "$line" in
-    *'"method":"initialize"'*)
+  case "$name:$line" in
+    claude:*"\"subtype\":\"initialize\""*)
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"lane-init-1","response":{"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","supportedEffortLevels":["low","medium","high"]},{"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable","supportedEffortLevels":["low","medium","high"]}]}}}\n'
+      ;;
+    codex:*"\"method\":\"initialize\""*)
+      printf '{"id":1,"result":{"userAgent":"codex-stub/1.0"}}\n'
+      ;;
+    codex:*"\"method\":\"model/list\""*)
+      printf '{"id":2,"result":{"data":[{"id":"gpt-6.2-sol","model":"gpt-6.2-sol","displayName":"GPT-6.2-Sol","hidden":false,"isDefault":true,"defaultReasoningEffort":"low","supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"medium"},{"reasoningEffort":"high"}]},{"id":"gpt-6.2-astra","model":"gpt-6.2-astra","displayName":"GPT-6.2-Astra","hidden":false,"isDefault":false}],"nextCursor":null}}\n'
+      ;;
+    *:*"\"method\":\"initialize\""*)
       printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"name":"%s","version":"1.0"}}}\n' "$name"
       ;;
-    *'"method":"session/new"'*)
+    *:*"\"method\":\"session/new\""*)
       printf '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-%s","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"%s-primary","options":[{"value":"%s-primary","name":"Primary"},{"value":"%s-fast","name":"Fast"}]},{"id":"reasoning_effort","name":"Reasoning Effort","category":"thought_level","type":"select","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}\n' "$name" "$name" "$name" "$name"
       ;;
   esac
 done
 "#;
-            for bin in ["agy", "claude-agent-acp", "codex-acp", "grok", "opencode", "pi-acp"] {
+            for bin in ["agy", "claude", "codex", "grok", "opencode", "pi-acp"] {
                 let p = bin_dir.join(bin);
                 fs::write(&p, shim).unwrap();
                 fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1425,8 +1480,36 @@ done
         let listed = list_harnesses();
         let expected_specs: [(&str, &str, &[&str]); 6] = [
             ("antigravity", "agy", &["acp"]),
-            ("claude", "claude-agent-acp", &[]),
-            ("codex", "codex-acp", &["-c", "features.plugins=false", "-c", "mcp_servers={}"]),
+            (
+                "claude",
+                "claude",
+                &[
+                    "--print",
+                    "--verbose",
+                    "--output-format",
+                    "stream-json",
+                    "--input-format",
+                    "stream-json",
+                    "--permission-prompt-tool",
+                    "stdio",
+                    "--no-session-persistence",
+                    "--strict-mcp-config",
+                    "--mcp-config",
+                    r#"{"mcpServers":{}}"#,
+                ],
+            ),
+            (
+                "codex",
+                "codex",
+                &[
+                    "app-server",
+                    "--stdio",
+                    "-c",
+                    "features.plugins=false",
+                    "-c",
+                    "mcp_servers={}",
+                ],
+            ),
             ("grok", "grok", &["agent", "stdio"]),
             ("opencode", "opencode", &["acp"]),
             ("pi", "pi-acp", &[]),
@@ -1474,6 +1557,58 @@ done
                 unsafe { let _ = kill(grandchild_pid, 9); }
             }
             assert!(exited, "probe for {id} leaked grandchild pid {grandchild_pid}");
+        }
+    }
+
+    #[test]
+    fn protocol_detection_routes_native_codex_and_claude_clis_while_keeping_acp_wrappers() {
+        let mk = |cmd: &str, args: &[&str]| CustomAcpHarness {
+            id: "custom".into(),
+            label: "Custom".into(),
+            command: cmd.into(),
+            args: args.iter().map(|s| (*s).into()).collect(),
+            ..CustomAcpHarness::default()
+        };
+        assert_eq!(protocol_for_harness(&mk("codex", &[])), HarnessProtocol::CodexAppServer);
+        assert_eq!(protocol_for_harness(&mk("/usr/local/bin/codex", &[])), HarnessProtocol::CodexAppServer);
+        assert_eq!(protocol_for_harness(&mk("codex.cmd", &[])), HarnessProtocol::CodexAppServer);
+        assert_eq!(protocol_for_harness(&mk("codex-acp", &[])), HarnessProtocol::Acp);
+        assert_eq!(protocol_for_harness(&mk("claude", &[])), HarnessProtocol::ClaudeStreamJson);
+        assert_eq!(protocol_for_harness(&mk("/usr/local/bin/claude.exe", &[])), HarnessProtocol::ClaudeStreamJson);
+        assert_eq!(protocol_for_harness(&mk("claude-agent-acp", &[])), HarnessProtocol::Acp);
+        assert_eq!(protocol_for_harness(&mk("claude-code-acp", &[])), HarnessProtocol::Acp);
+        assert_eq!(protocol_for_harness(&mk("opencode", &["acp"])), HarnessProtocol::Acp);
+        assert!(is_codex_harness(&mk("/usr/local/bin/codex", &[])));
+        assert!(is_codex_harness(&mk("codex-acp", &[])));
+    }
+
+    #[test]
+    #[ignore = "live local CLI catalog probe smoke test against codex and claude"]
+    fn live_native_codex_and_claude_cli_catalog_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = LaneSettings::default();
+        for id in ["codex", "claude"] {
+            let harness = resolve_harness(id, &settings).expect("resolve standard harness");
+            let selects = spawn_probe_acp_process(&harness, dir.path())
+                .unwrap_or_else(|e| panic!("live probe failed for {id} ({}): {e}", harness.command));
+            let catalog = build_catalog_from_selects(&harness, selects)
+                .unwrap_or_else(|| panic!("empty live catalog for {id}"));
+            println!(
+                "[LIVE PROBE] {id} ({}) -> {} models, {} efforts, current={}",
+                harness.command,
+                catalog.models.len(),
+                catalog.efforts.len(),
+                catalog.current_model
+            );
+            for m in &catalog.models {
+                println!("  model: {} => {}", m.value, m.name);
+            }
+            for e in &catalog.efforts {
+                println!("  effort: {} => {}", e.value, e.name);
+            }
+            assert!(catalog.live);
+            assert!(!catalog.models.is_empty());
+            assert!(!catalog.efforts.is_empty());
         }
     }
 }

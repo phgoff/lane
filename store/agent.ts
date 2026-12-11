@@ -315,10 +315,12 @@ export function loadChatHistory(slug: string): void {
     }
     const sessions: ChatSession[] = history.sessions.map((session) => ({
       ...session,
-      messages: session.messages.map((message) =>
-        message.turnStatus === "running"
-          ? finishAssistantMessage(message, "failed", message.stepDurationMs ?? 0)
-          : message,
+      messages: filterRedundantSystemErrors(
+        session.messages.map((message) =>
+          message.turnStatus === "running"
+            ? finishAssistantMessage(message, "failed", message.stepDurationMs ?? 0)
+            : message,
+        ),
       ),
     }));
     const activeSession = sessions.find((s) => s.id === history.activeSessionId) ?? sessions[0] ?? null;
@@ -1821,6 +1823,56 @@ function finishActivityStep(step: AgentActivityStep): AgentActivityStep {
 }
 
 const UPSTREAM_ERROR_NOTICE_RE = /^(?:⚠|⚠️|Error:)\s/u;
+const SYSTEM_ERROR_CARD_RE = /^Error:\s*([\s\S]+)$/i;
+const LEADING_ERROR_PREFIX_RE = /^(?:(?:⚠|⚠️)\s*|(?:acp\s+turn\s+error|api\s+error|error)\s*:\s*)+/iu;
+
+function normalizeErrorForMatch(text: string): string {
+  return text
+    .replace(ANSI_ESCAPE_RE, "")
+    .trim()
+    .replace(LEADING_ERROR_PREFIX_RE, "")
+    .replace(/\s+/g, " ")
+    .replace(/[.!?]+$/, "")
+    .trim()
+    .toLowerCase();
+}
+
+export function assistantAlreadyShowsError(assistantContent: string, errorText: string): boolean {
+  const normError = normalizeErrorForMatch(errorText);
+  if (!normError) return false;
+  const normAssistant = normalizeErrorForMatch(assistantContent);
+  if (!normAssistant) return false;
+  if (normAssistant === normError) return true;
+
+  for (const line of assistantContent.split(/\r?\n/)) {
+    const normLine = normalizeErrorForMatch(line);
+    if (!normLine) continue;
+    if (normLine === normError) return true;
+    if (normError.length >= 16 && normLine.endsWith(normError)) return true;
+    if (normLine.length >= 16 && normError.endsWith(`: ${normLine}`)) return true;
+  }
+
+  if (normError.length >= 16 && normAssistant.endsWith(normError)) return true;
+  if (normAssistant.length >= 16 && normError.endsWith(`: ${normAssistant}`)) return true;
+  return false;
+}
+
+export function filterRedundantSystemErrors(messages: readonly ChatMessage[]): ChatMessage[] {
+  const result: ChatMessage[] = [];
+  for (const msg of messages) {
+    if (msg.role === "system" && !msg.compaction && !(msg.steps && msg.steps.length > 0)) {
+      const errorMatch = SYSTEM_ERROR_CARD_RE.exec(msg.content.trim());
+      if (errorMatch?.[1]) {
+        const prev = result[result.length - 1];
+        if (prev && (prev.role === "assistant" || prev.role === "system") && assistantAlreadyShowsError(prev.content, errorMatch[1])) {
+          continue;
+        }
+      }
+    }
+    result.push(msg);
+  }
+  return result;
+}
 
 export function isErrorOnlyAssistantText(text: string): boolean {
   const trimmed = text.trim();
@@ -2781,7 +2833,15 @@ function handleTurnErrorEvent(turn: RunningTurn, ev: AcpTurnEvent): void {
   const cleanError = ev.message.replace(ANSI_ESCAPE_RE, "").trim();
   if (!cleanError) return;
   upsertActivityStep(turn, { id: `err-${ev.seq}`, label: "Error", meta: cleanError.slice(0, 64), detail: cleanError, status: "error" });
-  appendChatMessage(turn.slug, "system", `Error: ${cleanError}`, undefined, turn.chatId);
+  const session = chatSessionsByProject()[turn.slug]?.find((s) => s.id === turn.chatId);
+  const assistantMsg = session?.messages.find((m) => m.id === turn.assistantMsgId);
+  const lastMsg = session?.messages[session.messages.length - 1];
+  const alreadyShown =
+    (assistantMsg !== undefined && assistantAlreadyShowsError(assistantMsg.content, cleanError)) ||
+    (lastMsg?.role === "system" && assistantAlreadyShowsError(lastMsg.content, cleanError));
+  if (!alreadyShown) {
+    appendChatMessage(turn.slug, "system", `Error: ${cleanError}`, undefined, turn.chatId);
+  }
 }
 
 function processTurnEvent(turn: RunningTurn, ev: AcpTurnEvent): boolean {

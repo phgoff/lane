@@ -6,10 +6,14 @@ use crate::acp::{
     SETTINGS_GENERATION,
 };
 use crate::acp_catalog::{
-    configured_model_for, harness_path, is_codex_harness, resolve_harness,
-    strip_prefix_ignoring_case,
+    configured_model_for, harness_path, is_codex_harness, protocol_for_harness, resolve_harness,
+    strip_prefix_ignoring_case, HarnessProtocol,
 };
 use crate::acp_wire::{Id, Prompt, Request as WireRequest};
+use crate::claude_cli::{
+    claude_runtime_args, run_claude_protocol_with_session, ClaudeSession,
+};
+use crate::codex_app_server::{run_codex_protocol_with_session, CodexSession};
 use crate::paths::{
     augmented_path_env, resolve_binary_in_paths, CustomAcpHarness, LaneSettings,
 };
@@ -178,7 +182,13 @@ impl Write for AcpStdin {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SteeringProtocol { None, OpenCodeRpc, PromptSupersede }
+pub(crate) enum SteeringProtocol {
+    None,
+    OpenCodeRpc,
+    PromptSupersede,
+    CodexTurnSteer,
+    ClaudeStreamUser,
+}
 
 impl SteeringProtocol {
     pub(crate) fn for_agent(name: &str) -> Self {
@@ -192,6 +202,7 @@ impl SteeringProtocol {
 #[derive(Clone)]
 pub(crate) struct SteeringChannel {
     session_id: String,
+    expected_turn_id: Option<String>,
     stdin: AcpStdin,
     protocol: SteeringProtocol,
     in_flight_prompts: Arc<Mutex<VecDeque<u32>>>,
@@ -199,8 +210,21 @@ pub(crate) struct SteeringChannel {
 
 impl SteeringChannel {
     pub(crate) fn new(session_id: String, stdin: AcpStdin, protocol: SteeringProtocol, in_flight_prompts: Arc<Mutex<VecDeque<u32>>>) -> Self {
-        Self { session_id, stdin, protocol, in_flight_prompts }
+        Self { session_id, expected_turn_id: None, stdin, protocol, in_flight_prompts }
     }
+
+    pub(crate) fn with_expected_turn(mut self, turn_id: String) -> Self {
+        self.expected_turn_id = Some(turn_id);
+        self
+    }
+}
+
+fn write_steer_json_line(stdin: &mut AcpStdin, payload: &Value) -> bool {
+    let Ok(mut bytes) = serde_json::to_vec(payload) else {
+        return false;
+    };
+    bytes.push(b'\n');
+    stdin.write_all(&bytes).and_then(|_| stdin.flush()).is_ok()
 }
 
 pub fn steer_turn(turns: &Mutex<HashMap<String, TurnRuntime>>, turn_id: &str, message_id: u32, prompt: String) -> bool {
@@ -209,25 +233,56 @@ pub fn steer_turn(turns: &Mutex<HashMap<String, TurnRuntime>>, turn_id: &str, me
             .filter(|t| t.visible_status() == AcpTurnStatus::Running && !t.cancelled.load(Ordering::Acquire))
             .and_then(|t| t.steering.clone())
     }) else { return false };
-    let wire_req = match ch.protocol {
-        SteeringProtocol::OpenCodeRpc => WireRequest::Steer(Prompt::new(&ch.session_id, &prompt)),
-        SteeringProtocol::PromptSupersede => WireRequest::Prompt(Prompt::new(&ch.session_id, &prompt)),
-        SteeringProtocol::None => return false,
-    };
-    let supersede = ch.protocol == SteeringProtocol::PromptSupersede;
-    if supersede {
-        if let Ok(mut pending) = ch.in_flight_prompts.lock() { pending.push_back(message_id); }
-    }
-    if wire_req.send(&mut ch.stdin, format!("steer-{message_id}")).is_err() {
-        if supersede {
-            if let Ok(mut pending) = ch.in_flight_prompts.lock() { pending.retain(|id| *id != message_id); }
+    match ch.protocol {
+        SteeringProtocol::OpenCodeRpc => {
+            WireRequest::Steer(Prompt::new(&ch.session_id, &prompt))
+                .send(&mut ch.stdin, format!("steer-{message_id}"))
+                .is_ok()
         }
-        return false;
+        SteeringProtocol::PromptSupersede => {
+            if let Ok(mut pending) = ch.in_flight_prompts.lock() { pending.push_back(message_id); }
+            if WireRequest::Prompt(Prompt::new(&ch.session_id, &prompt))
+                .send(&mut ch.stdin, format!("steer-{message_id}"))
+                .is_err()
+            {
+                if let Ok(mut pending) = ch.in_flight_prompts.lock() { pending.retain(|id| *id != message_id); }
+                return false;
+            }
+            with_turn(turns, turn_id, |rt| rt.emit(turn_id, TurnEvent::SteerOutcome { message_id, injected: true }));
+            true
+        }
+        SteeringProtocol::CodexTurnSteer => {
+            let Some(expected_turn_id) = ch.expected_turn_id.as_deref() else {
+                return false;
+            };
+            let frame = json!({
+                "jsonrpc": "2.0",
+                "id": format!("steer-{message_id}"),
+                "method": "turn/steer",
+                "params": {
+                    "threadId": ch.session_id,
+                    "expectedTurnId": expected_turn_id,
+                    "input": [{ "type": "text", "text": prompt }]
+                }
+            });
+            write_steer_json_line(&mut ch.stdin, &frame)
+        }
+        SteeringProtocol::ClaudeStreamUser => {
+            let frame = json!({
+                "type": "user",
+                "message": { "role": "user", "content": prompt },
+                "parent_tool_use_id": null,
+                "priority": "now",
+                "session_id": ch.session_id
+            });
+            if !write_steer_json_line(&mut ch.stdin, &frame) {
+                return false;
+            }
+            with_turn(turns, turn_id, |rt| rt.emit(turn_id, TurnEvent::SteerOutcome { message_id, injected: true }));
+            true
+        }
+        SteeringProtocol::None => false,
     }
-    if supersede {
-        with_turn(turns, turn_id, |rt| rt.emit(turn_id, TurnEvent::SteerOutcome { message_id, injected: true }));
-    }
-    true
 }
 
 pub struct TurnRuntime {
@@ -272,13 +327,20 @@ impl TurnRuntime {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct WarmSessionKey { slug: String, chat_id: String, harness: String, settings_gen: u64 }
 
+enum WarmProtocolSession {
+    Acp(AcpSession),
+    Codex(CodexSession),
+    Claude(ClaudeSession),
+}
+
 struct WarmAcpSession {
     child: Child,
     stdin: AcpStdin,
     stdout_reader: BufReader<ChildStdout>,
-    session: AcpSession,
+    session: WarmProtocolSession,
     last_used: Instant,
     prompt_state: TurnPromptState,
+    mcp_config_file: Option<tempfile::NamedTempFile>,
 }
 
 type WarmSessionPool = HashMap<WarmSessionKey, WarmAcpSession>;
@@ -679,6 +741,57 @@ pub(crate) struct SpawnHarnessOptions<'a> {
     pub(crate) settings_default_effort: Option<&'a str>,
     pub(crate) selected_model: Option<&'a str>,
     pub(crate) probe_only: bool,
+    pub(crate) mcp_servers: Option<&'a Value>,
+}
+
+pub(crate) struct SpawnedHarness {
+    pub(crate) child: Child,
+    pub(crate) mcp_config_file: Option<tempfile::NamedTempFile>,
+}
+
+fn codex_app_server_args(harness: &CustomAcpHarness, options: &SpawnHarnessOptions<'_>) -> Vec<String> {
+    let mut args = harness.args.clone();
+    if !args.iter().any(|a| a == "app-server") {
+        args.push("app-server".into());
+    }
+    if !args
+        .iter()
+        .any(|a| a == "--stdio" || a == "--listen" || a.starts_with("--listen="))
+    {
+        args.push("--stdio".into());
+    }
+    if !args_override_codex_key(&args, "features.plugins") {
+        args.push("-c".into());
+        args.push("features.plugins=false".into());
+    }
+    if options.probe_only && !args_override_codex_key(&args, "mcp_servers") {
+        args.push("-c".into());
+        args.push("mcp_servers={}".into());
+    }
+    args
+}
+
+fn write_claude_mcp_config_file(
+    mcp_servers: &Value,
+) -> Result<Option<tempfile::NamedTempFile>, String> {
+    let Some(cfg) = crate::claude_cli::build_claude_mcp_config(mcp_servers) else {
+        return Ok(None);
+    };
+    let mut file = tempfile::Builder::new()
+        .prefix("lane-claude-mcp-")
+        .suffix(".json")
+        .tempfile()
+        .map_err(|e| format!("Create Claude MCP config file: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(file.path(), fs::Permissions::from_mode(0o600));
+    }
+    let body = serde_json::to_vec(&cfg).map_err(|e| format!("Encode Claude MCP config: {e}"))?;
+    file.write_all(&body)
+        .and_then(|_| file.flush())
+        .map_err(|e| format!("Write Claude MCP config: {e}"))?;
+    Ok(Some(file))
 }
 
 fn apply_codex_runtime_config(cmd: &mut Command, harness: &CustomAcpHarness, options: &SpawnHarnessOptions<'_>) {
@@ -825,19 +938,38 @@ fn apply_antigravity_profile_isolation(cmd: &mut Command, harness: &CustomAcpHar
 #[cfg(all(test, unix))]
 pub(crate) fn spawn_harness_process(harness: &CustomAcpHarness, work_dir: &Path, stderr: Stdio, effort: Option<&str>) -> Result<Child, String> {
     spawn_harness_process_with_options(harness, work_dir, stderr, &SpawnHarnessOptions { effort, ..SpawnHarnessOptions::default() })
+        .map(|s| s.child)
 }
 
-pub(crate) fn spawn_harness_process_with_options(harness: &CustomAcpHarness, work_dir: &Path, stderr: Stdio, options: &SpawnHarnessOptions<'_>) -> Result<Child, String> {
+pub(crate) fn spawn_harness_process_with_options(harness: &CustomAcpHarness, work_dir: &Path, stderr: Stdio, options: &SpawnHarnessOptions<'_>) -> Result<SpawnedHarness, String> {
     if is_shutting_down() {
         return Err("Lane is shutting down".into());
     }
     let path = harness_path(harness);
     let program = resolve_binary_in_paths(&harness.command, path)
         .ok_or_else(|| format!("ACP command is missing or not executable: {}", harness.command))?;
-    let spawn_args = if is_grok_harness(harness) {
-        grok_runtime_args(harness, options)
-    } else {
-        harness.args.clone()
+    let protocol = protocol_for_harness(harness);
+    let mut mcp_config_file: Option<tempfile::NamedTempFile> = None;
+    let spawn_args = match protocol {
+        HarnessProtocol::CodexAppServer => codex_app_server_args(harness, options),
+        HarnessProtocol::ClaudeStreamJson => {
+            if !options.probe_only {
+                if let Some(servers) = options.mcp_servers {
+                    mcp_config_file = write_claude_mcp_config_file(servers)?;
+                }
+            }
+            let mcp_path = mcp_config_file
+                .as_ref()
+                .map(|f| f.path().to_string_lossy().into_owned());
+            claude_runtime_args(harness, options, mcp_path.as_deref())
+        }
+        HarnessProtocol::Acp => {
+            if is_grok_harness(harness) {
+                grok_runtime_args(harness, options)
+            } else {
+                harness.args.clone()
+            }
+        }
     };
     let mut cmd = crate::paths::configure_command_for_program(&program, &spawn_args);
     #[cfg(unix)]
@@ -845,7 +977,9 @@ pub(crate) fn spawn_harness_process_with_options(harness: &CustomAcpHarness, wor
     cmd.envs(&harness.env).env("PATH", augmented_path_env(path))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr);
     if work_dir.is_dir() { cmd.current_dir(work_dir); }
-    if is_codex_harness(harness) { apply_codex_runtime_config(&mut cmd, harness, options); }
+    if protocol == HarnessProtocol::Acp && is_codex_harness(harness) {
+        apply_codex_runtime_config(&mut cmd, harness, options);
+    }
     if is_antigravity_harness(harness) { apply_antigravity_profile_isolation(&mut cmd, harness); }
     let child = cmd.spawn().map_err(|err| format!("Could not start {}: {err}", harness.label))?;
     register_child_pgid(child.id());
@@ -853,7 +987,7 @@ pub(crate) fn spawn_harness_process_with_options(harness: &CustomAcpHarness, wor
         terminate_child(child);
         return Err("Lane is shutting down".into());
     }
-    Ok(child)
+    Ok(SpawnedHarness { child, mcp_config_file })
 }
 
 pub(crate) fn mcp_servers_for(harness: &CustomAcpHarness, settings: &LaneSettings) -> Value {
@@ -1006,24 +1140,26 @@ struct TurnExecution {
     profile: Option<CustomAcpHarness>,
 }
 
+struct SessionAttempt<'a> {
+    child: Child,
+    stdin: AcpStdin,
+    stdout_reader: BufReader<ChildStdout>,
+    existing_session: Option<WarmProtocolSession>,
+    prev_prompt_state: Option<&'a TurnPromptState>,
+    transcript: Option<&'a str>,
+    mcp_config_file: Option<tempfile::NamedTempFile>,
+}
+
 impl TurnExecution {
-    fn execute_session_attempt(
-        &self,
-        child: Child,
-        mut stdin: AcpStdin,
-        mut stdout_reader: BufReader<ChildStdout>,
-        existing_session: Option<AcpSession>,
-        prev_prompt_state: Option<&TurnPromptState>,
-        transcript: Option<&str>,
-    ) -> AcpTurnStatus {
-        install_child(&self.child_slot, &self.cancelled, child);
+    fn execute_session_attempt(&self, mut attempt: SessionAttempt<'_>) -> AcpTurnStatus {
+        install_child(&self.child_slot, &self.cancelled, attempt.child);
         let (enriched_prompt, pre_turn_state) = build_turn_prompt(&TurnPromptInput {
             work_dir: &self.cfg.project_dir,
             slug: &self.cfg.slug,
             user_prompt: &self.cfg.prompt,
-            previous: prev_prompt_state,
+            previous: attempt.prev_prompt_state,
             has_mcp: self.has_mcp,
-            transcript,
+            transcript: attempt.transcript,
             handoff_summary: self.cfg.handoff_summary.as_deref(),
             render_command: self.render_cmd.as_deref(),
         });
@@ -1038,23 +1174,73 @@ impl TurnExecution {
             prompt: &enriched_prompt,
             selection: &self.cfg.selection,
             interactive: self.reuse_session,
-            steering_stdin: Some(stdin.clone()),
+            steering_stdin: Some(attempt.stdin.clone()),
             auto_approve: self.cfg.auto_approve,
             cancelled: &self.cancelled,
         };
-        let (status, next_sess) = run_acp_protocol_with_session(&mut stdout_reader, &mut stdin, &proto_ctx, existing_session);
+        let protocol = self
+            .profile
+            .as_ref()
+            .map_or(HarnessProtocol::Acp, protocol_for_harness);
+        let (status, next_sess) = match protocol {
+            HarnessProtocol::CodexAppServer => {
+                let existing = match attempt.existing_session {
+                    Some(WarmProtocolSession::Codex(s)) => Some(s),
+                    _ => None,
+                };
+                let (st, sess) = run_codex_protocol_with_session(
+                    &mut attempt.stdout_reader,
+                    &mut attempt.stdin,
+                    &proto_ctx,
+                    existing,
+                );
+                (st, sess.map(WarmProtocolSession::Codex))
+            }
+            HarnessProtocol::ClaudeStreamJson => {
+                let existing = match attempt.existing_session {
+                    Some(WarmProtocolSession::Claude(s)) => Some(s),
+                    _ => None,
+                };
+                let (st, sess) = run_claude_protocol_with_session(
+                    &mut attempt.stdout_reader,
+                    &mut attempt.stdin,
+                    &proto_ctx,
+                    existing,
+                );
+                (st, sess.map(WarmProtocolSession::Claude))
+            }
+            HarnessProtocol::Acp => {
+                let existing = match attempt.existing_session {
+                    Some(WarmProtocolSession::Acp(s)) => Some(s),
+                    _ => None,
+                };
+                let (st, sess) = run_acp_protocol_with_session(
+                    &mut attempt.stdout_reader,
+                    &mut attempt.stdin,
+                    &proto_ctx,
+                    existing,
+                );
+                (st, sess.map(WarmProtocolSession::Acp))
+            }
+        };
         if let Some(child) = take_child(&self.child_slot) {
             if self.reuse_session && status == AcpTurnStatus::Completed {
                 if let Some(session) = next_sess {
                     park_warm_session(self.pool_key.clone(), WarmAcpSession {
-                        child, stdin, stdout_reader, session, last_used: Instant::now(),
+                        child,
+                        stdin: attempt.stdin,
+                        stdout_reader: attempt.stdout_reader,
+                        session,
+                        last_used: Instant::now(),
                         prompt_state: snapshot_prompt_state(&self.cfg.project_dir, pre_turn_state.outline_revision),
+                        mcp_config_file: attempt.mcp_config_file,
                     });
                     return status;
                 }
             }
             terminate_child(child);
         }
+        drop(attempt.mcp_config_file);
         status
     }
 }
@@ -1121,39 +1307,64 @@ where
             turns, cfg: config, reuse_session, cancelled, child_slot, profile,
         };
 
+        let requested_effort = if is_placeholder_request(&exec.cfg.prompt)
+            && exec.cfg.selection.effort.as_deref().is_some_and(|e| e.eq_ignore_ascii_case("medium"))
+        { Some("low") } else { exec.cfg.selection.effort.as_deref() };
+
         let mut final_status = AcpTurnStatus::Failed;
         let warm_opt = reuse_session.then(warm_sessions).and_then(|p| p.lock().ok()).and_then(|mut pool| {
             prune_warm_sessions(&mut pool);
             pool.remove(&exec.pool_key)
         });
         if let Some(mut warm) = warm_opt {
-            if !exec.cfg.restart_session && matches!(warm.child.try_wait(), Ok(None)) {
+            let effort_compatible = match &warm.session {
+                WarmProtocolSession::Claude(cs) => cs.matches_effort(requested_effort),
+                _ => true,
+            };
+            if !exec.cfg.restart_session && effort_compatible && matches!(warm.child.try_wait(), Ok(None)) {
                 with_turn(&exec.turns, &exec.cfg.turn_id, |rt| rt.emit(&exec.cfg.turn_id, TurnEvent::Phase("Reusing warm agent session")));
-                final_status = exec.execute_session_attempt(warm.child, warm.stdin, warm.stdout_reader, Some(warm.session), Some(&warm.prompt_state), None);
+                final_status = exec.execute_session_attempt(SessionAttempt {
+                    child: warm.child,
+                    stdin: warm.stdin,
+                    stdout_reader: warm.stdout_reader,
+                    existing_session: Some(warm.session),
+                    prev_prompt_state: Some(&warm.prompt_state),
+                    transcript: None,
+                    mcp_config_file: warm.mcp_config_file,
+                });
             } else {
                 terminate_child(warm.child);
+                drop(warm.mcp_config_file);
             }
         }
 
         if final_status == AcpTurnStatus::Failed && !exec.cancelled.load(Ordering::SeqCst) && !is_shutting_down() {
             if let Some(profile) = exec.profile.as_ref() {
                 with_turn(&exec.turns, &exec.cfg.turn_id, |rt| rt.emit(&exec.cfg.turn_id, TurnEvent::Phase("Connecting agent")));
-                let requested_effort = if is_placeholder_request(&exec.cfg.prompt)
-                    && exec.cfg.selection.effort.as_deref().is_some_and(|e| e.eq_ignore_ascii_case("medium"))
-                { Some("low") } else { exec.cfg.selection.effort.as_deref() };
                 let default_eff = (!exec.cfg.settings.default_reasoning_effort.trim().eq_ignore_ascii_case("default"))
                     .then_some(exec.cfg.settings.default_reasoning_effort.as_str());
                 let spawn_opts = SpawnHarnessOptions {
-                    effort: requested_effort, settings_default_effort: default_eff, selected_model: exec.cfg.selection.model.as_deref(), probe_only: false,
+                    effort: requested_effort, settings_default_effort: default_eff,
+                    selected_model: exec.cfg.selection.model.as_deref(), probe_only: false,
+                    mcp_servers: Some(&exec.mcp_servers),
                 };
                 match spawn_harness_process_with_options(profile, &exec.cfg.project_dir, Stdio::piped(), &spawn_opts) {
-                    Ok(mut child) => {
-                        let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+                    Ok(mut spawned) => {
+                        let (stdin, stdout, stderr) = (spawned.child.stdin.take(), spawned.child.stdout.take(), spawned.child.stderr.take());
                         let stderr_tail = stderr.map(|p| spawn_stderr_drainer(p, Arc::clone(&exec.turns), exec.cfg.turn_id.clone(), profile));
                         if let (Some(stdin), Some(stdout)) = (stdin, stdout) {
-                            final_status = exec.execute_session_attempt(child, AcpStdin::new(stdin), BufReader::new(stdout), None, None, exec.cfg.transcript.as_deref());
+                            final_status = exec.execute_session_attempt(SessionAttempt {
+                                child: spawned.child,
+                                stdin: AcpStdin::new(stdin),
+                                stdout_reader: BufReader::new(stdout),
+                                existing_session: None,
+                                prev_prompt_state: None,
+                                transcript: exec.cfg.transcript.as_deref(),
+                                mcp_config_file: spawned.mcp_config_file,
+                            });
                         } else {
-                            terminate_child(child);
+                            terminate_child(spawned.child);
+                            drop(spawned.mcp_config_file);
                         }
                         if final_status == AcpTurnStatus::Failed && !exec.cancelled.load(Ordering::Acquire) {
                             if let Some(tail) = stderr_tail { surface_fatal_stderr(&exec.turns, &exec.cfg.turn_id, &tail); }
@@ -1646,7 +1857,7 @@ for line in sys.stdin:
         let mut cmd = Command::new("codex-acp");
         apply_codex_runtime_config(
             &mut cmd, &harness,
-            &SpawnHarnessOptions { effort: Some("max"), settings_default_effort: Some("low"), selected_model: Some("gpt-5.4"), probe_only: false },
+            &SpawnHarnessOptions { effort: Some("max"), settings_default_effort: Some("low"), selected_model: Some("gpt-5.4"), probe_only: false, mcp_servers: None },
         );
         let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         assert!(args.contains(&"features.plugins=false".to_string()), "{args:?}");
@@ -1959,6 +2170,7 @@ for line in sys.stdin:
             settings_default_effort: None,
             selected_model: Some("grok/grok-4"),
             probe_only: false,
+            mcp_servers: None,
         };
         assert_eq!(
             grok_runtime_args(&harness, &opts),

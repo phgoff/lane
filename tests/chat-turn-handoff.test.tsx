@@ -1,7 +1,9 @@
 import { expect, open, test } from "nsh/test";
 import { parseInterruptedSystemNotice } from "../components/ChatTurnMeta";
 import {
+  assistantAlreadyShowsError,
   buildContinuePrompt,
+  filterRedundantSystemErrors,
   isCreateNewScreensPrompt,
   isErrorOnlyAssistantText,
   shouldOfferContinueForMessage,
@@ -308,4 +310,68 @@ test("Squad additive creation routes to Lead Architect and Squad roster shows cu
   await app.waitFor("id:chat-squad-roster");
   expect(app.shows("id:squad-player-badge-0")).toBe(true);
   expect(app.shows("id:squad-player-badge-0 >> text:WO")).toBe(true);
+});
+
+test("suppresses redundant system Error card when assistant already displayed the error", async () => {
+  const authError = "Failed to authenticate: OAuth session expired and could not be refreshed";
+  expect(assistantAlreadyShowsError(authError, authError)).toBe(true);
+  expect(assistantAlreadyShowsError(`⚠ ${authError}.`, authError)).toBe(true);
+  expect(assistantAlreadyShowsError(authError, `ACP prompt failed: ${authError}`)).toBe(true);
+  expect(assistantAlreadyShowsError("", authError)).toBe(false);
+  expect(assistantAlreadyShowsError("Updated screen-1 cleanly.", "Connection reset")).toBe(false);
+
+  const filtered = filterRedundantSystemErrors([
+    { id: "u1", role: "user", content: "Fix login", createdAt: "1" },
+    { id: "a1", role: "assistant", content: authError, createdAt: "2", turnStatus: "failed" },
+    { id: "s1", role: "system", content: `Error: ${authError}`, createdAt: "3" },
+    { id: "a2", role: "assistant", content: "", createdAt: "4", turnStatus: "failed" },
+    { id: "s2", role: "system", content: "Error: Connection reset", createdAt: "5" },
+    { id: "s3", role: "system", content: "Error: Connection reset", createdAt: "6" },
+    { id: "s4", role: "system", content: "Turn cancelled", createdAt: "7" },
+  ]);
+  expect(filtered.map((m) => m.id)).toEqual(["u1", "a1", "a2", "s2", "s4"]);
+
+  let turnIndex = 0;
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    modules: {
+      "lane/core": {
+        ...CORE_MODULE_STUBS,
+        "DesignCore.acpStartTurn": (slug: string, harness: string) => {
+          turnIndex += 1;
+          return { turnId: `turn-${turnIndex}`, slug, harness, status: "running" };
+        },
+        "DesignCore.acpNextBatch": () => {
+          if (turnIndex === 1) {
+            return {
+              status: "failed",
+              events: [
+                { seq: 1, turnId: "turn-1", kind: "text", message: authError, toolName: null, permissionId: null, tsMs: 100 },
+                { seq: 2, turnId: "turn-1", kind: "error", message: authError, toolName: null, permissionId: null, tsMs: 120 },
+              ],
+            };
+          }
+          return {
+            status: "failed",
+            events: [
+              { seq: 1, turnId: "turn-2", kind: "error", message: "Connection reset by peer", toolName: null, permissionId: null, tsMs: 200 },
+            ],
+          };
+        },
+      },
+    },
+  });
+
+  await app.press("Starter iOS App");
+  await app.type("label:Ask the agent…", "Create a login screen");
+  await app.press("role:button[Send]");
+  await app.waitFor(authError);
+  await app.waitFor("id:chat-continue-turn");
+  expect(app.texts().some((t) => t.startsWith("Error: Failed to authenticate"))).toBe(false);
+
+  // Pure error turn without prior assistant text still displays the Error card.
+  await app.press("role:button[New chat]");
+  await app.type("label:Ask the agent…", "Retry login screen");
+  await app.press("role:button[Send]");
+  await app.waitFor("Error: Connection reset by peer");
 });

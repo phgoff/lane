@@ -14,7 +14,7 @@ import {
   canvasSelectionRevision, cardThumbnailUrl, chatForProject, clearDismissedChatContext, compactChatSession,
   compactionBlockedReason, configuredSquadSlots, consumeComposerInsert, continueInNewChatSession, createNewChatSession,
   currentFollowUpMode, currentPickedElement, customHarnessBadge, dismissChatContextTarget, dismissChatContextTargets,
-  effortsForHarness, filterSkills, formatCompactTokens, formatTurnCost, harnessIconId, isAgentBusy, isAutoCompactEnabled,
+  effortsForHarness, filterRedundantSystemErrors, filterSkills, formatCompactTokens, formatTurnCost, harnessIconId, isAgentBusy, isAutoCompactEnabled,
   isChatContextDismissed, isSessionCompacting, isSquadModeEnabled, loadSkillsForProject, openReferencePreview,
   parseComposerSkillTrigger, pendingChatHandoff, pendingComposerInsert, pendingPermissionsForProject,
   pendingQuestionForProject, pickedElements, prepareChatSubmissionWithSkills, prependSelectionContexts,
@@ -1243,7 +1243,8 @@ export function ChatDrawer(props: {
   };
 
   const messages = computed(() => chatForProject(props.slug));
-  const hasMessages = computed(() => messages().length > 0);
+  const visibleMessages = computed(() => filterRedundantSystemErrors(messages()));
+  const hasMessages = computed(() => visibleMessages().length > 0);
   const sessionId = computed(() => activeChatSessionId(props.slug));
   const lastUserMessageId = computed(() => {
     const list = messages();
@@ -1317,7 +1318,7 @@ export function ChatDrawer(props: {
                   }
                 >
                   <List
-                    ref={(node) => { chatList = node; }} testID="chat-message-list" each={messages()} keyExtractor={(m) => m.id}
+                    ref={(node) => { chatList = node; }} testID="chat-message-list" each={visibleMessages()} keyExtractor={(m) => m.id}
                     estimatedItemSize={CHAT_ESTIMATED_ITEM_SIZE} initialScrollAtEnd maintainVisibleContentPosition={CHAT_SCROLL_ANCHOR}
                     onScroll={({ contentSize, offset, size }) => { scrolledUp.set(contentSize.height - size.height - offset.y > CHAT_BOTTOM_THRESHOLD); }}
                     scrollbar={SUBTLE_SCROLLBAR_THEME} contentClass="px-3 pt-3 pb-1" class="flex-1 min-h-0 px-0"
