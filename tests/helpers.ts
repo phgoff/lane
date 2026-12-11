@@ -323,8 +323,8 @@ export const CORE_MODULE_STUBS = {
   "DesignCore.mcpTestServer": [{ name: "reference_search", description: "Search design references" }],
   "DesignCore.acpListHarnesses": [
     { id: "opencode", label: "OpenCode", command: "opencode acp", available: true, custom: false, resolvedPath: "/opt/homebrew/bin/opencode" },
-    { id: "claude", label: "Claude Code", command: "claude-agent-acp", available: true, custom: false, resolvedPath: "/usr/local/bin/claude-agent-acp" },
-    { id: "codex", label: "Codex", command: "codex-acp", available: false, custom: false, resolvedPath: null },
+    { id: "claude", label: "Claude Code", command: "claude", available: true, custom: false, resolvedPath: "/usr/local/bin/claude" },
+    { id: "codex", label: "Codex", command: "codex", available: false, custom: false, resolvedPath: null },
     { id: "pi", label: "Pi", command: "pi-acp", available: false, custom: false, resolvedPath: null },
     { id: "antigravity", label: "Antigravity", command: "agy acp", available: false, custom: false, resolvedPath: null },
   ],

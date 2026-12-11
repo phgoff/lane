@@ -868,11 +868,11 @@ pub(crate) fn run_acp_protocol_with_session<R: BufRead, W: Write>(
     }
 }
 
-fn first_num(obj: &Map<String, Value>, keys: &[&str], positive: bool) -> Option<f64> {
+pub(crate) fn first_num(obj: &Map<String, Value>, keys: &[&str], positive: bool) -> Option<f64> {
     keys.iter().find_map(|k| obj.get(*k).and_then(Value::as_f64).filter(|n| n.is_finite() && if positive { *n > 0.0 } else { *n >= 0.0 }))
 }
 
-fn extract_cost(obj: &Map<String, Value>) -> Option<Value> {
+pub(crate) fn extract_cost(obj: &Map<String, Value>) -> Option<Value> {
     if let Some(cost) = obj.get("cost").and_then(Value::as_object) {
         let amt = first_num(cost, &["amount"], false)?;
         let cur = cost.get("currency").and_then(Value::as_str).map(str::trim).filter(|c| !c.is_empty())?;
@@ -881,7 +881,7 @@ fn extract_cost(obj: &Map<String, Value>) -> Option<Value> {
     first_num(obj, &["total_cost_usd", "cost_usd", "costUsd"], false).map(|usd| json!({ "amount": usd, "currency": "USD" }))
 }
 
-fn parse_token_record_json(rec: Option<&Value>) -> Option<Map<String, Value>> {
+pub(crate) fn parse_token_record_json(rec: Option<&Value>) -> Option<Map<String, Value>> {
     const FIELDS: &[(&str, &[&str], bool)] = &[
         ("inputTokens", &["inputTokens", "input_tokens", "promptTokens", "prompt_tokens"], false),
         ("outputTokens", &["outputTokens", "output_tokens", "completionTokens", "completion_tokens"], false),
@@ -934,13 +934,37 @@ fn extract_usage_from_prompt_result(result: Option<&Value>) -> Option<Value> {
     (!merged.is_empty()).then_some(Value::Object(merged))
 }
 
-fn relativize_tool_path(raw: &str, cwd: &str) -> String {
+pub(crate) fn relativize_tool_path(raw: &str, cwd: &str) -> String {
     let t = raw.trim();
     if t.is_empty() { return String::new(); }
     let prefix = if cwd.ends_with('/') { cwd.to_string() } else { format!("{cwd}/") };
     if let Some(rest) = t.strip_prefix(&prefix) { rest.to_string() }
     else if t == cwd { ".".to_string() }
     else { t.to_string() }
+}
+
+/// Relativizes `raw` against `cwd`, handling symlinked prefixes (e.g. macOS `/var` -> `/private/var`)
+/// so workspace-local paths pass permission validation while outside paths remain absolute.
+pub(crate) fn relativize_for_permission(raw: &str, cwd: &str) -> String {
+    let direct = relativize_tool_path(raw, cwd);
+    if !Path::new(&direct).is_absolute() && !direct.starts_with('/') && !direct.starts_with('\\') {
+        return direct;
+    }
+    if let Ok(canon_cwd) = fs::canonicalize(cwd) {
+        let raw_path = Path::new(raw.trim());
+        let canon_target = fs::canonicalize(raw_path).ok().or_else(|| {
+            let parent = raw_path.parent()?;
+            let name = raw_path.file_name()?;
+            Some(fs::canonicalize(parent).ok()?.join(name))
+        });
+        if let Some(target) = canon_target {
+            if let Ok(rel) = target.strip_prefix(&canon_cwd) {
+                let s = rel.to_string_lossy().replace('\\', "/");
+                return if s.is_empty() { ".".to_string() } else { s };
+            }
+        }
+    }
+    direct
 }
 
 fn extract_tool_paths(update: &wire::ToolUpdate) -> Vec<String> {
@@ -1063,7 +1087,7 @@ fn extract_tool_output_detail(update: &wire::ToolUpdate) -> Option<String> {
 }
 
 #[derive(Default)]
-struct TurnUpdateState {
+pub(crate) struct TurnUpdateState {
     tool_names: HashMap<String, String>,
     tool_inputs: HashMap<String, String>,
     emitted_cards: HashMap<String, bool>,
@@ -1166,7 +1190,7 @@ fn handle_compaction_summary_chunk(
     }
 }
 
-fn handle_tool_update(
+pub(crate) fn handle_tool_update(
     rt: &mut TurnRuntime,
     turn_id: &str,
     cwd: &str,

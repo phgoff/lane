@@ -2,8 +2,8 @@ import { expect, open, test } from "nsh/test";
 import { CORE_MODULE_STUBS, DESKTOP_OPTS } from "./helpers";
 
 const UNAVAILABLE_HARNESSES = [
-  { id: "claude", label: "Claude Code", command: "claude-agent-acp", available: false, custom: false, resolvedPath: null },
-  { id: "codex", label: "Codex", command: "codex-acp", available: false, custom: false, resolvedPath: null },
+  { id: "claude", label: "Claude Code", command: "claude", available: false, custom: false, resolvedPath: null },
+  { id: "codex", label: "Codex", command: "codex", available: false, custom: false, resolvedPath: null },
   { id: "opencode", label: "OpenCode", command: "opencode acp", available: false, custom: false, resolvedPath: null },
   { id: "antigravity", label: "Antigravity", command: "agy acp", available: false, custom: false, resolvedPath: null },
 ];
