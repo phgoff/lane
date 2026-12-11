@@ -2085,7 +2085,7 @@ fn handle_frame_request(ctx: &ServerCtx, request: Request) {
     }
 }
 
-const FRAME_WORKERS: usize = 12;
+const FRAME_WORKERS: usize = 16;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

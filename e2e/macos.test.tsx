@@ -428,7 +428,7 @@ test("answers an agent question and steers a running turn without interrupting i
   const app = await open("../App.tsx", MAC_OPTS);
   await app.press("E2E Delivery Studio");
   await app.press("id:chat-model-trigger");
-  await app.press("id:chat-harness-tabs >> role:button[Fixture Agent]");
+  await selectChatHarness(app, "Fixture Agent");
   await app.waitFor(FIXTURE_MODEL);
   await app.press(FIXTURE_MODEL);
   await app.type("label:Ask the agent…", "Ask fixture question");
@@ -453,6 +453,7 @@ test("answers an agent question and steers a running turn without interrupting i
   await app.press("id:frame-more-ios-home");
   await app.press("role:button[Focus frame]");
   await app.press("id:zoom-menu-trigger");
+  await app.waitFor("id:zoom-menu-popover");
   await app.press("role:button[Zoom to 50%]");
   await app.press("id:canvas-backdrop", { position: { x: 15, y: 15 } });
   await app.waitFor("id:frame-agent-lock-ios-home");
@@ -543,59 +544,80 @@ test("duplicate and paste show the checkout snapshot while their own WebViews lo
   await app.waitFor('text:h1 · "Your cart"');
   await app.press("id:ref-more-disk-ref-1");
   await app.press("role:button[Hide]");
-  await app.press("id:frame-header-ios-home");
-  await app.wait(3000);
-  await app.press("id:frame-more-ios-home");
-  await app.press("role:button[Duplicate]");
-  await app.waitFor("id:frame-thumbnail-ios-home-copy", { timeout: 1000 });
-  await app.waitFor("id:frame-header-ios-home-copy");
-  await app.screenshot(".e2e-shots/31-duplicate-first-pixels-light.png");
-  expect(app.shows("id:frame-thumbnail-ios-home-copy")).toBe(true);
-  await app.waitFor("id:frame-thumbnail-ios-home-copy", { state: "gone" });
-  await app.keyboard.press("mod+z");
-  await app.waitFor("id:frame-header-ios-home-copy", { state: "gone" });
-  await app.setColorScheme("dark");
-  await app.wait(3000);
-  await app.press("id:frame-header-ios-home");
-  await app.keyboard.press("mod+c");
-  await app.keyboard.press("mod+v");
-  await app.waitFor("id:frame-thumbnail-ios-home-copy", { timeout: 1000 });
-  await app.waitFor("id:frame-header-ios-home-copy");
-  await app.screenshot(".e2e-shots/32-paste-first-pixels-dark.png");
-  expect(app.shows("id:frame-thumbnail-ios-home-copy")).toBe(true);
-  await app.waitFor("id:frame-thumbnail-ios-home-copy", { state: "gone" });
-  // Pasting again places the second copy cleanly into open space instead of overlapping existing frames.
-  const origHeader = app.layout("id:frame-header-ios-home");
-  const firstCopyHeader = app.layout("id:frame-header-ios-home-copy");
-  await app.keyboard.press("mod+v");
-  await app.waitFor("id:frame-header-ios-home-copy-2");
-  const secondCopyHeader = app.layout("id:frame-header-ios-home-copy-2");
-  expect(
-    Boolean(
-      origHeader &&
-      firstCopyHeader &&
-      secondCopyHeader &&
-      Math.abs(secondCopyHeader.x - origHeader.x) > 60 &&
-      Math.abs(secondCopyHeader.x - firstCopyHeader.x) > 60,
-    ),
-  ).toBe(true);
-  await app.keyboard.press("mod+z");
-  await app.keyboard.press("mod+z");
+  try {
+    await app.press("id:frame-header-ios-home");
+    await app.wait(3000);
+    await app.press("id:frame-more-ios-home");
+    await app.press("role:button[Duplicate]");
+    await app.waitFor("id:frame-thumbnail-ios-home-copy", { timeout: 1000 });
+    await app.waitFor("id:frame-header-ios-home-copy");
+    expect(app.shows("id:frame-thumbnail-ios-home-copy")).toBe(true);
+    await app.screenshot(".e2e-shots/31-duplicate-first-pixels-light.png");
+    await app.waitFor("id:frame-thumbnail-ios-home-copy", { state: "gone" });
+    await app.keyboard.press("mod+z");
+    await app.waitFor("id:frame-header-ios-home-copy", { state: "gone" });
+    await app.setColorScheme("dark");
+    await app.wait(3000);
+    await app.press("id:frame-header-ios-home");
+    await app.keyboard.press("mod+c");
+    await app.keyboard.press("mod+v");
+    await app.waitFor("id:frame-thumbnail-ios-home-copy", { timeout: 1000 });
+    await app.waitFor("id:frame-header-ios-home-copy");
+    expect(app.shows("id:frame-thumbnail-ios-home-copy")).toBe(true);
+    await app.screenshot(".e2e-shots/32-paste-first-pixels-dark.png");
+    await app.waitFor("id:frame-thumbnail-ios-home-copy", { state: "gone" });
+    // Pasting again places the second copy cleanly into open space instead of overlapping existing frames.
+    const origHeader = app.layout("id:frame-header-ios-home");
+    const firstCopyHeader = app.layout("id:frame-header-ios-home-copy");
+    await app.keyboard.press("mod+v");
+    await app.waitFor("id:frame-header-ios-home-copy-2");
+    const secondCopyHeader = app.layout("id:frame-header-ios-home-copy-2");
+    expect(
+      Boolean(
+        origHeader &&
+        firstCopyHeader &&
+        secondCopyHeader &&
+        Math.abs(secondCopyHeader.x - origHeader.x) > 60 &&
+        Math.abs(secondCopyHeader.x - firstCopyHeader.x) > 60,
+      ),
+    ).toBe(true);
+    await app.keyboard.press("mod+z");
+    await app.keyboard.press("mod+z");
 
-  // Cut removes the original from the manifest, so its cached render cannot
-  // be validated. The pasted frame appears when its own document paints.
-  await app.press("id:frame-header-ios-home");
-  await app.keyboard.press("mod+x");
-  await app.waitFor("id:frame-header-ios-home", { state: "gone" });
-  await app.keyboard.press("mod+v");
-  await app.waitUntil(() => app.value("label:Frame title") === "iOS home copy");
-  expect(app.shows("id:frame-header-ios-home-copy")).toBe(false);
-  await app.waitFor("id:frame-header-ios-home-copy");
-  expect(app.value("label:Frame title")).toBe("iOS home copy");
-  await app.keyboard.press("mod+z");
-  await app.keyboard.press("mod+z");
-  await app.press("id:ref-more-disk-ref-1");
-  await app.press("role:button[Show]");
+    // Cut removes the original from the manifest, so its cached render cannot
+    // be validated. The pasted frame appears when its own document paints.
+    await app.press("id:frame-header-ios-home");
+    await app.keyboard.press("mod+x");
+    await app.waitFor("id:frame-header-ios-home", { state: "gone" });
+    await app.keyboard.press("mod+v");
+    await app.waitUntil(() => app.value("label:Frame title") === "iOS home copy");
+    expect(app.shows("id:frame-thumbnail-ios-home-copy")).toBe(false);
+    await app.waitFor("id:frame-header-ios-home-copy");
+    expect(app.value("label:Frame title")).toBe("iOS home copy");
+    await app.keyboard.press("mod+z");
+    await app.keyboard.press("mod+z");
+  } finally {
+    await app.setColorScheme("light");
+    for (
+      let i = 0;
+      i < 6 &&
+      (app.shows("id:frame-header-ios-home-copy") ||
+        app.shows("id:frame-header-ios-home-copy-2") ||
+        !app.shows("id:frame-header-ios-home"));
+      i++
+    ) {
+      await app.keyboard.press("mod+z");
+      await app.wait(150);
+    }
+    if (app.shows("id:ref-more-disk-ref-1")) {
+      await app.press("id:ref-more-disk-ref-1");
+      if (app.shows("role:button[Show]")) {
+        await app.press("role:button[Show]");
+      } else {
+        await app.keyboard.press("Escape");
+      }
+    }
+  }
 }, 60000);
 
 test("rendering lifecycle retains preview geometry and clears selection on workspace entry", async () => {
@@ -888,6 +910,10 @@ async function runChatModelAndNavigationPhase(app: App) {
   await app.screenshot(".e2e-shots/07-chat-drawer.png");
   await app.waitFor("id:chat-attach-file");
   expect(app.shows("role:button[Attach file]")).toBe(true);
+  if (!app.shows("Start on a blank canvas") && app.shows("role:button[New chat]")) {
+    await app.press("role:button[New chat]");
+    await app.waitFor("Start on a blank canvas");
+  }
   expect(app.texts()).toContain("Start on a blank canvas");
   expect(app.texts()).toContain("Describe a screen, drop a reference, or use @ and $ skills.");
 
@@ -1198,6 +1224,7 @@ async function runCommentsAndCompareReferencePhase(app: App) {
   await app.waitFor("id:compare-choice-frame:web-page");
   await app.screenshot(".e2e-shots/16-compare-dropdown-light.png");
   await app.keyboard.press("escape");
+  await app.waitFor("id:compare-choice-frame:web-page", { state: "gone" });
   await app.setColorScheme("dark");
   await app.press("id:compare-choice-trigger");
   await app.waitFor("id:compare-choice-frame:web-page");
@@ -1613,7 +1640,7 @@ test("Chat skill picker discovers project and personal skills via $ and / trigge
   // Send a message with an inline skill and verify the sent bubble keeps $skill inline with text (no pill row).
   await app.clear(composer);
   await app.press("id:chat-model-trigger");
-  await app.press("id:chat-harness-tabs >> role:button[Fixture Agent]");
+  await selectChatHarness(app, "Fixture Agent");
   await app.waitFor(FIXTURE_MODEL);
   await app.press(FIXTURE_MODEL);
   await app.type(composer, "$frontend-design can you read this skill?");
@@ -1923,6 +1950,14 @@ test("Frame marquee multi-select, inline text editing, click-outside unselect, a
   expect(deepRow.y + deepRow.height).toBeLessThanOrEqual(treeLayout.y + treeLayout.height + 4);
   expect(deepRow.clipped).toBe(false);
   await app.screenshot(".e2e-shots/46-layer-tree-autoscroll.png");
+
+  // Restore the two inline text edits so subsequent tests against the shared fixture see "Your cart".
+  await app.press("id:canvas-backdrop", { position: { x: 14, y: 14 } });
+  await app.waitFor("id:element-inspector", { state: "gone" });
+  await app.keyboard.press("mod+z");
+  await app.wait(250);
+  await app.keyboard.press("mod+z");
+  await app.waitFor('text:h1 · "Your cart"');
 }, 60000);
 
 test("races place without overlapping, render building beam chip, and clip zoomed-out headers", async () => {
@@ -1931,58 +1966,71 @@ test("races place without overlapping, render building beam chip, and clip zoome
   await app.waitFor("id:canvas-viewport");
   await app.press("id:tool-race");
   await app.waitFor("id:race-board");
-  await app.press("id:race-screen-select");
-  await app.press("id:race-screen-option-ios-home");
-  for (const index of [0, 1]) {
-    await app.press("id:race-slot-harness-" + index);
-    await app.press("id:race-harness-option-fixture-agent");
-  }
-  await app.type("label:What should the models change?", "Compare two layout options");
-  await app.press("role:button[Prepare race]");
-  await app.waitFor("Run models");
-
-  // Start a 2nd race that stays running ~2.6s so we can verify non-overlap and capture the live diagonal beam + chip!
-  await app.press("role:button[New]");
-  await app.press("id:race-screen-select");
-  await app.press("id:race-screen-option-ios-home");
-  for (const index of [0, 1]) {
-    await app.press("id:race-slot-harness-" + index);
-    await app.press("id:race-harness-option-fixture-agent");
-  }
-  await app.type("label:What should the models change?", "Fixture slow race clone this");
-  await app.press("role:button[Start race]");
-  // Race Board auto-closes and focuses the running Race 2 on canvas while Fixture slow race is still running.
-  await app.waitFor("id:race-board", { state: "gone", timeout: 6000 });
-  await app.waitFor("text:Race 2 · 0/2", { timeout: 6000 });
-  await app.wait(200);
-  await app.screenshot(".e2e-shots/47-race-building-beam-light.png");
-  await app.setColorScheme("dark");
-  await app.wait(200);
-  await app.screenshot(".e2e-shots/47-race-building-beam-dark.png");
-  await app.setColorScheme("light");
-
-  // Wait for Race 2 to finish, fit canvas, and verify Race 1 and Race 2 headers/sections do NOT overlap
-  await app.waitFor("Race finished", { timeout: 12000 });
-  await app.press("role:button[Fit canvas]");
-  await app.wait(350);
-  const race1Header = must(app.layout("text:Race 1"), "Race 1 header layout");
-  const race2Header = must(app.layout("text:Race 2 · Latest"), "Race 2 header layout");
-  expect(race2Header.y).toBeGreaterThan(race1Header.y + 80);
-  await app.screenshot(".e2e-shots/47-two-races-non-overlap-light.png");
-
-  // Zoom out further to verify Race headers stay strictly clipped (zero text bleed!)
-  for (let i = 0; i < 4; i++) await app.keyboard.press("mod+minus");
-  await app.wait(350);
-  await app.screenshot(".e2e-shots/47-two-races-zoomed-out-headers-light.png");
-
-  // Clean up both races so subsequent E2E tests start clean
-  await app.press("id:tool-race");
-  await app.waitFor("id:race-board");
   while (app.shows("role:button[Discard race]")) {
     await app.press("role:button[Discard race]");
     await app.wait(200);
   }
-  await app.press("id:race-board >> role:button[Close]");
+  if (!app.shows("id:race-screen-select") && app.shows("role:button[New]")) {
+    await app.press("role:button[New]");
+  }
+  try {
+    await app.press("id:race-screen-select");
+    await app.press("id:race-screen-option-ios-home");
+    for (const index of [0, 1]) {
+      await app.press("id:race-slot-harness-" + index);
+      await app.press("id:race-harness-option-fixture-agent");
+    }
+    await app.type("label:What should the models change?", "Compare two layout options");
+    await app.press("role:button[Prepare race]");
+    await app.waitFor("Run models");
+
+    // Start a 2nd race that stays running ~2.6s so we can verify non-overlap and capture the live diagonal beam + chip!
+    await app.press("role:button[New]");
+    await app.press("id:race-screen-select");
+    await app.press("id:race-screen-option-ios-home");
+    for (const index of [0, 1]) {
+      await app.press("id:race-slot-harness-" + index);
+      await app.press("id:race-harness-option-fixture-agent");
+    }
+    await app.type("label:What should the models change?", "Fixture slow race clone this");
+    await app.press("role:button[Start race]");
+    // Race Board auto-closes and focuses the running Race 2 on canvas while Fixture slow race is still running.
+    await app.waitFor("id:race-board", { state: "gone", timeout: 6000 });
+    await app.waitFor("text:Race 2 · 0/2", { timeout: 6000 });
+    await app.wait(200);
+    await app.screenshot(".e2e-shots/47-race-building-beam-light.png");
+    await app.setColorScheme("dark");
+    await app.wait(200);
+    await app.screenshot(".e2e-shots/47-race-building-beam-dark.png");
+    await app.setColorScheme("light");
+
+    // Wait for Race 2 to finish, fit canvas, and verify Race 1 and Race 2 headers/sections do NOT overlap
+    await app.waitFor("Race finished", { timeout: 12000 });
+    await app.press("role:button[Fit canvas]");
+    await app.wait(350);
+    const race1Header = must(app.layout("text:Race 1"), "Race 1 header layout");
+    const race2Header = must(app.layout("text:Race 2 · Latest"), "Race 2 header layout");
+    expect(race2Header.y).toBeGreaterThan(race1Header.y + 80);
+    await app.screenshot(".e2e-shots/47-two-races-non-overlap-light.png");
+
+    // Zoom out further to verify Race headers stay strictly clipped (zero text bleed!)
+    for (let i = 0; i < 4; i++) await app.keyboard.press("mod+minus");
+    await app.wait(350);
+    await app.screenshot(".e2e-shots/47-two-races-zoomed-out-headers-light.png");
+  } finally {
+    // Clean up both races so subsequent E2E tests start clean
+    if (!app.shows("id:race-board") && app.shows("id:tool-race")) {
+      await app.press("id:tool-race");
+      await app.waitFor("id:race-board");
+    }
+    while (app.shows("role:button[Discard race]")) {
+      await app.press("role:button[Discard race]");
+      await app.wait(200);
+    }
+    if (app.shows("id:race-board >> role:button[Close]")) {
+      await app.press("id:race-board >> role:button[Close]");
+    }
+  }
 }, 60000);
 
 test("Import Studio, Export Studio, and Component Library work end-to-end on real macOS core", async () => {

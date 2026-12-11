@@ -28,7 +28,7 @@ const MAX_MIP1_HEIGHT: u32 = 16384;
 const MIN_MIP_SOURCE_DIM: u32 = 16;
 const MTIME_TOUCH_INTERVAL_SECS: u64 = 3600;
 #[cfg(target_os = "macos")]
-const CAPTURE_WORKERS: usize = 3;
+const CAPTURE_WORKERS: usize = 8;
 #[cfg(not(target_os = "macos"))]
 const CAPTURE_WORKERS: usize = 1;
 const CACHE_BYTES_UNINIT: u64 = u64::MAX;
@@ -37,21 +37,111 @@ const MAX_CACHED_SLUG_INDICES: usize = 128;
 const MAX_WAIT_READY_MS: u32 = 10_000;
 
 static CACHE_BYTES: AtomicU64 = AtomicU64::new(CACHE_BYTES_UNINIT);
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static CAPTURE_PAUSED: AtomicBool = AtomicBool::new(false);
-static CAPTURE_EVENT: OnceLock<Event> = OnceLock::new();
-static CAPTURE_GEN: AtomicU64 = AtomicU64::new(0);
 
-fn capture_event() -> &'static Event {
-    CAPTURE_EVENT.get_or_init(Event::new)
+struct SnapshotWaitSlot {
+    event: Event,
+    generation: AtomicU64,
+    waiters: AtomicU64,
 }
 
-fn notify_capture_progress() {
-    CAPTURE_GEN.fetch_add(1, Ordering::Release);
-    capture_event().notify(usize::MAX);
+static SNAPSHOT_WAITERS: LazyLock<Mutex<HashMap<String, Arc<SnapshotWaitSlot>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn snapshot_wait_key(slug: &str, key: &str) -> String {
+    format!("{slug}/{key}")
+}
+
+fn notify_wait_slot(slot: &SnapshotWaitSlot) {
+    slot.generation.fetch_add(1, Ordering::Release);
+    slot.event.notify(usize::MAX);
+}
+
+fn notify_snapshot_key_ready(slug: &str, key: &str) {
+    let wait_key = snapshot_wait_key(slug, key);
+    let slot = SNAPSHOT_WAITERS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&wait_key)
+        .cloned();
+    if let Some(slot) = slot {
+        notify_wait_slot(&slot);
+    }
+}
+
+fn notify_snapshot_keys_ready(slug: &str, keys: &[&str]) {
+    let slots: Vec<Arc<SnapshotWaitSlot>> = {
+        let guard = SNAPSHOT_WAITERS.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_empty() {
+            return;
+        }
+        keys.iter()
+            .filter_map(|key| guard.get(&snapshot_wait_key(slug, key)).cloned())
+            .collect()
+    };
+    for slot in slots {
+        notify_wait_slot(&slot);
+    }
+}
+
+fn notify_capture_dedup_done(dedup_key: &str) {
+    let tile_prefix = format!("{dedup_key}{TILE_SUFFIX}");
+    let slots: Vec<Arc<SnapshotWaitSlot>> = {
+        let guard = SNAPSHOT_WAITERS.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_empty() {
+            return;
+        }
+        guard
+            .iter()
+            .filter(|(k, _)| k.as_str() == dedup_key || k.starts_with(&tile_prefix))
+            .map(|(_, v)| Arc::clone(v))
+            .collect()
+    };
+    for slot in slots {
+        notify_wait_slot(&slot);
+    }
+}
+
+struct SnapshotWaitGuard {
+    wait_key: String,
+    slot: Arc<SnapshotWaitSlot>,
+}
+
+impl SnapshotWaitGuard {
+    fn register(slug: &str, key: &str) -> Self {
+        let wait_key = snapshot_wait_key(slug, key);
+        let slot = {
+            let mut guard = SNAPSHOT_WAITERS.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = guard.entry(wait_key.clone()).or_insert_with(|| {
+                Arc::new(SnapshotWaitSlot {
+                    event: Event::new(),
+                    generation: AtomicU64::new(0),
+                    waiters: AtomicU64::new(0),
+                })
+            });
+            entry.waiters.fetch_add(1, Ordering::Relaxed);
+            Arc::clone(entry)
+        };
+        Self { wait_key, slot }
+    }
+}
+
+impl Drop for SnapshotWaitGuard {
+    fn drop(&mut self) {
+        let mut guard = SNAPSHOT_WAITERS.lock().unwrap_or_else(|e| e.into_inner());
+        if self.slot.waiters.fetch_sub(1, Ordering::AcqRel) == 1 {
+            if let Some(current) = guard.get(&self.wait_key) {
+                if Arc::ptr_eq(current, &self.slot) {
+                    guard.remove(&self.wait_key);
+                }
+            }
+        }
+    }
 }
 
 /// Blocks the calling worker thread until `key` exists in `thumbs/<slug>/` or `timeout_ms`
-/// (capped at 10s) elapses, waking immediately on capture/save progress events.
+/// (capped at 10s) elapses, waking only waiters registered for this exact `(slug, key)`.
 pub fn wait_for_snapshot_ready(
     cache_root: &Path,
     slug: &str,
@@ -68,13 +158,14 @@ pub fn wait_for_snapshot_ready(
         return Ok(false);
     }
     let deadline = Instant::now() + Duration::from_millis(u64::from(clamped_ms));
+    let registration = SnapshotWaitGuard::register(slug, key);
     loop {
-        let gen_before = CAPTURE_GEN.load(Ordering::Acquire);
-        let listener = capture_event().listen();
+        let gen_before = registration.slot.generation.load(Ordering::Acquire);
+        let listener = registration.slot.event.listen();
         if resolve_snapshot_path_existing(cache_root, slug, key)?.is_some() {
             return Ok(true);
         }
-        if CAPTURE_GEN.load(Ordering::Acquire) != gen_before {
+        if registration.slot.generation.load(Ordering::Acquire) != gen_before {
             continue;
         }
         if Instant::now() >= deadline {
@@ -328,12 +419,15 @@ fn is_key_tiled(key: &str, tile_sets: &TileSets) -> bool {
         })
 }
 
+type SlotKey = (bool, String, String);
+
 #[derive(Default)]
 struct SlugIndexEntry {
     dir_mtime: Option<SystemTime>,
     base_keys: BTreeSet<String>,
     tile_sets: TileSets,
     tiled_keys: BTreeSet<String>,
+    slot_bases: HashMap<SlotKey, BTreeSet<String>>,
 }
 
 impl SlugIndexEntry {
@@ -348,6 +442,12 @@ impl SlugIndexEntry {
         match classify_snapshot_key(key) {
             (base, DerivedKeyKind::Base) => {
                 self.base_keys.insert(base.to_owned());
+                if let Some((is_race, slot, theme)) = parse_wk_frame_theme(base) {
+                    self.slot_bases
+                        .entry((is_race, slot.to_owned(), theme.to_owned()))
+                        .or_default()
+                        .insert(base.to_owned());
+                }
                 if is_key_tiled(base, &self.tile_sets) {
                     self.tiled_keys.insert(base.to_owned());
                 }
@@ -367,6 +467,15 @@ impl SlugIndexEntry {
             (base, DerivedKeyKind::Base) => {
                 self.base_keys.remove(base);
                 self.tiled_keys.remove(base);
+                if let Some((is_race, slot, theme)) = parse_wk_frame_theme(base) {
+                    let slot_key = (is_race, slot.to_owned(), theme.to_owned());
+                    if let Some(bases) = self.slot_bases.get_mut(&slot_key) {
+                        bases.remove(base);
+                        if bases.is_empty() {
+                            self.slot_bases.remove(&slot_key);
+                        }
+                    }
+                }
             }
             (base, DerivedKeyKind::Tile(idx)) => {
                 if let Some(set) = self.tile_sets.get_mut(base) {
@@ -438,6 +547,15 @@ fn scan_slug_index_entry(dir: &Path, dir_mtime: Option<SystemTime>) -> Result<Sl
             (_, DerivedKeyKind::Mip(_)) => {}
         }
     }
+    let mut slot_bases: HashMap<SlotKey, BTreeSet<String>> = HashMap::new();
+    for base in &base_keys {
+        if let Some((is_race, slot, theme)) = parse_wk_frame_theme(base) {
+            slot_bases
+                .entry((is_race, slot.to_owned(), theme.to_owned()))
+                .or_default()
+                .insert(base.clone());
+        }
+    }
     let tiled_keys: BTreeSet<String> = base_keys
         .iter()
         .filter(|key| is_key_tiled(key, &tile_sets))
@@ -448,6 +566,7 @@ fn scan_slug_index_entry(dir: &Path, dir_mtime: Option<SystemTime>) -> Result<Sl
         base_keys,
         tile_sets,
         tiled_keys,
+        slot_bases,
     })
 }
 
@@ -899,6 +1018,26 @@ pub fn save_canvas_capture_tiled(
     Ok(saved)
 }
 
+fn is_stale_temp_snapshot_file(entry: &fs::DirEntry) -> bool {
+    let name = entry.file_name();
+    if name == TEMP_FILE {
+        return true;
+    }
+    let is_seq_tmp = name
+        .to_str()
+        .is_some_and(|s| s.starts_with(".snapshot.") && s.ends_with(".tmp"));
+    if !is_seq_tmp {
+        return false;
+    }
+    // Only reap sequence temp files older than 60s so concurrent cross-slug writers' live temp files stay intact.
+    entry
+        .metadata()
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|mod_time| SystemTime::now().duration_since(mod_time).ok())
+        .is_some_and(|age| age.as_secs() >= 60)
+}
+
 fn walk_cache_entries(thumbs: &Path, mut on_file: impl FnMut(PathBuf, &fs::Metadata)) -> io::Result<u64> {
     let mut total = 0u64;
     for project in fs::read_dir(thumbs)? {
@@ -909,9 +1048,12 @@ fn walk_cache_entries(thumbs: &Path, mut on_file: impl FnMut(PathBuf, &fs::Metad
         for entry in fs::read_dir(project.path())? {
             let entry = entry?;
             let ft = entry.file_type()?;
-            if entry.file_name() == TEMP_FILE && !ft.is_dir() {
+            if !ft.is_dir() && is_stale_temp_snapshot_file(&entry) {
                 let _ = fs::remove_file(entry.path());
-            } else if ft.is_file() && snapshot_key_any(&entry.file_name()).is_some() {
+            } else if ft.is_file()
+                && (snapshot_key_any(&entry.file_name()).is_some()
+                    || entry.file_name() == "overview.latlas")
+            {
                 if let Ok(meta) = entry.metadata() {
                     total = total.saturating_add(meta.len());
                     on_file(entry.path(), &meta);
@@ -959,32 +1101,92 @@ fn evict_to_fit(thumbs: &Path, remaining: u64) -> io::Result<u64> {
             .file_name()
             .and_then(snapshot_key_any)
             .map(str::to_owned);
-        fs::remove_file(&path)?;
-        total = total.saturating_sub(size);
-        if let (Some(dir), Some(key)) = (parent, key_owned) {
-            index_record_remove(&dir, &key);
+        match fs::remove_file(&path) {
+            Ok(()) => {
+                total = total.saturating_sub(size);
+                if let (Some(dir), Some(key)) = (parent, key_owned) {
+                    index_record_remove(&dir, &key);
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                total = total.saturating_sub(size);
+            }
+            Err(err) => return Err(err),
         }
     }
     Ok(total)
 }
 
-fn save_with_quota(cache_root: &Path, slug: &str, key: &str, bytes: &[u8], quota: u64) -> Result<String, String> {
-    let ext = detect_image_ext(bytes).ok_or("Thumbnail must be a PNG or JPEG")?;
-    let bytes_len = bytes.len() as u64;
-    let remaining = quota
-        .checked_sub(bytes_len)
-        .ok_or("Thumbnail exceeds the cache quota")?;
-    let target = resolve_snapshot_path_with_ext(cache_root, slug, key, ext)?;
-    let dir = target.parent().unwrap();
-    let thumbs = dir.parent().unwrap();
-    fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+fn acquire_lock_file(dir: &Path) -> Result<File, String> {
     let lock = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(safe_path(thumbs, Path::new(".lock"))?)
+        .open(safe_path(dir, Path::new(".lock"))?)
         .map_err(|err| err.to_string())?;
     lock.lock().map_err(|err| err.to_string())?;
+    Ok(lock)
+}
+
+fn write_atomic_snapshot(dir: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = dir.join(format!(".snapshot.{seq}.tmp"));
+    if fs::symlink_metadata(&temp).is_ok() {
+        let _ = fs::remove_file(&temp);
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let write_res = file.write_all(bytes);
+    drop(file);
+    let res = write_res.and_then(|()| fs::rename(&temp, target));
+    if res.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    res
+}
+
+fn ensure_quota_headroom(thumbs: &Path, bytes_len: u64, quota: u64, use_fast: bool) -> Result<(), String> {
+    let remaining = quota
+        .checked_sub(bytes_len)
+        .ok_or("Thumbnail exceeds the cache quota")?;
+    if !use_fast {
+        evict_to_fit(thumbs, remaining).map_err(|err| err.to_string())?;
+        return Ok(());
+    }
+    let current = load_or_init_cache_bytes(thumbs).map_err(|err| err.to_string())?;
+    if current.saturating_add(bytes_len) > quota {
+        let _global_lock = acquire_lock_file(thumbs)?;
+        let refreshed = load_or_init_cache_bytes(thumbs).map_err(|err| err.to_string())?;
+        if refreshed.saturating_add(bytes_len) > quota {
+            let target_bytes = (quota.saturating_mul(EVICT_TARGET_NUM) / EVICT_TARGET_DEN).min(remaining);
+            CACHE_BYTES.store(
+                evict_to_fit(thumbs, target_bytes).map_err(|err| err.to_string())?,
+                Ordering::Relaxed,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn save_with_quota(cache_root: &Path, slug: &str, key: &str, bytes: &[u8], quota: u64) -> Result<String, String> {
+    let ext = detect_image_ext(bytes).ok_or("Thumbnail must be a PNG or JPEG")?;
+    let bytes_len = bytes.len() as u64;
+    if bytes_len > quota {
+        return Err("Thumbnail exceeds the cache quota".into());
+    }
+    let target = resolve_snapshot_path_with_ext(cache_root, slug, key, ext)?;
+    let dir = target.parent().unwrap();
+    let thumbs = dir.parent().unwrap();
+    fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+
+    let use_fast = quota >= QUOTA_BYTES;
+    let _lock = if use_fast {
+        acquire_lock_file(dir)?
+    } else {
+        acquire_lock_file(thumbs)?
+    };
 
     // An immutable URL always serves the first image saved for its key.
     if resolve_snapshot_path_existing(cache_root, slug, key)
@@ -995,54 +1197,76 @@ fn save_with_quota(cache_root: &Path, slug: &str, key: &str, bytes: &[u8], quota
         return Ok(key.to_owned());
     }
 
-    let use_fast = quota >= QUOTA_BYTES;
-    if !use_fast {
-        evict_to_fit(thumbs, remaining).map_err(|err| err.to_string())?;
-    } else if load_or_init_cache_bytes(thumbs)
-        .map_err(|err| err.to_string())?
-        .saturating_add(bytes_len)
-        > quota
-    {
-        let target_bytes = (quota.saturating_mul(EVICT_TARGET_NUM) / EVICT_TARGET_DEN).min(remaining);
-        CACHE_BYTES.store(
-            evict_to_fit(thumbs, target_bytes).map_err(|err| err.to_string())?,
-            Ordering::Relaxed,
-        );
+    ensure_quota_headroom(thumbs, bytes_len, quota, use_fast)?;
+    write_atomic_snapshot(dir, &target, bytes).map_err(|err| err.to_string())?;
+
+    if use_fast {
+        adjust_cache_bytes(bytes_len, true);
+    }
+    index_record_insert(dir, key);
+    if classify_snapshot_key(key).1 == DerivedKeyKind::Base {
+        let pruned = prune_superseded_revisions(dir, key);
+        if use_fast && pruned > 0 {
+            adjust_cache_bytes(pruned, false);
+        }
+    }
+    notify_snapshot_key_ready(slug, key);
+    Ok(key.to_owned())
+}
+
+fn save_snapshots_batch(cache_root: &Path, slug: &str, items: &[(String, &[u8])]) -> Result<usize, String> {
+    if items.is_empty() {
+        return Ok(0);
+    }
+    let dir = safe_path(cache_root, &snapshot_dir(slug)?)?;
+    let thumbs = dir.parent().ok_or("Invalid thumbnail path")?;
+    fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+
+    let total_bytes: u64 = items.iter().map(|(_, b)| b.len() as u64).sum();
+    let _lock = acquire_lock_file(&dir)?;
+    ensure_quota_headroom(thumbs, total_bytes, QUOTA_BYTES, true)?;
+
+    let mut saved_keys = Vec::with_capacity(items.len());
+    let mut added_bytes = 0u64;
+    for (key, bytes) in items {
+        let Some(ext) = detect_image_ext(bytes) else {
+            continue;
+        };
+        let Ok(target) = resolve_snapshot_path_with_ext(cache_root, slug, key, ext) else {
+            continue;
+        };
+        if resolve_snapshot_path_existing(cache_root, slug, key)
+            .ok()
+            .flatten()
+            .is_some_and(|existing| open_snapshot(&existing).is_ok())
+        {
+            continue;
+        }
+        if write_atomic_snapshot(&dir, &target, bytes).is_ok() {
+            added_bytes = added_bytes.saturating_add(bytes.len() as u64);
+            saved_keys.push(key.as_str());
+        }
     }
 
-    let temp = dir.join(TEMP_FILE);
-    if fs::symlink_metadata(&temp).is_ok() {
-        let _ = fs::remove_file(&temp);
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .map_err(|err| err.to_string())?;
-    let result = file.write_all(bytes);
-    drop(file);
-    let result = result.and_then(|()| fs::rename(&temp, &target));
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    } else {
-        if use_fast {
-            adjust_cache_bytes(bytes_len, true);
-        }
-        index_record_insert(dir, key);
-        if classify_snapshot_key(key).1 == DerivedKeyKind::Base {
-            let pruned = prune_superseded_revisions(dir, key);
-            if use_fast && pruned > 0 {
-                adjust_cache_bytes(pruned, false);
+    if !saved_keys.is_empty() {
+        adjust_cache_bytes(added_bytes, true);
+        let mtime = dir_modified_time(&dir);
+        if let Ok(mut guard) = SLUG_INDEX_CACHE.write() {
+            if let Some(entry) = guard.get_mut(&dir) {
+                for key in &saved_keys {
+                    entry.insert_key(key);
+                }
+                entry.dir_mtime = mtime;
             }
         }
-        notify_capture_progress();
+        notify_snapshot_keys_ready(slug, &saved_keys);
     }
-    result.map(|()| key.to_owned()).map_err(|err| err.to_string())
+    Ok(saved_keys.len())
 }
 
 /// Parses `wk-<frameId>-<rev>-<theme>-<w>x<h>` or `wk-race-<race>-<cand>[-vN]-<theme>-<w>x<h>`
-/// into a `(slot, theme)` pair for superseded-revision pruning.
-fn parse_wk_frame_theme(key: &str) -> Option<(&str, &str)> {
+/// into `(is_race, slot, theme)` so race and regular frame slots never collide during pruning.
+fn parse_wk_frame_theme(key: &str) -> Option<(bool, &str, &str)> {
     let rest = key.strip_prefix("wk-")?;
     if let Some(race_rest) = rest.strip_prefix("race-") {
         let (before_theme, theme) = race_rest.rsplit_once('-')?.0.rsplit_once('-')?;
@@ -1059,38 +1283,118 @@ fn parse_wk_frame_theme(key: &str) -> Option<(&str, &str)> {
             }
             _ => before_theme,
         };
-        return (!slot.is_empty()).then_some((slot, theme));
+        return (!slot.is_empty()).then_some((true, slot, theme));
     }
     let (before_theme, theme) = rest.rsplit_once('-')?.0.rsplit_once('-')?;
     if !matches!(theme, "light" | "dark") {
         return None;
     }
     let (frame_id, rev) = before_theme.rsplit_once('-')?;
-    (!frame_id.is_empty() && !rev.is_empty()).then_some((frame_id, theme))
+    (!frame_id.is_empty() && !rev.is_empty()).then_some((false, frame_id, theme))
+}
+
+fn remove_snapshot_files_for_key(dir: &Path, key: &str) -> (u64, bool) {
+    let mut removed = 0u64;
+    let mut all_gone = true;
+    for ext in ["jpg", "png"] {
+        let path = dir.join(format!("{key}.{ext}"));
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_file() {
+                if fs::remove_file(&path).is_ok() {
+                    removed = removed.saturating_add(meta.len());
+                } else {
+                    all_gone = false;
+                }
+            }
+        }
+    }
+    (removed, all_gone)
+}
+
+fn find_superseded_bases(dir: &Path, is_race: bool, slot: &str, theme: &str, kept_key: &str) -> Vec<(String, Vec<usize>)> {
+    let mtime = dir_modified_time(dir);
+    let slot_key: SlotKey = (is_race, slot.to_owned(), theme.to_owned());
+    let collect = |entry: &SlugIndexEntry| -> Vec<(String, Vec<usize>)> {
+        let Some(bases) = entry.slot_bases.get(&slot_key) else {
+            return Vec::new();
+        };
+        bases
+            .iter()
+            .filter(|base| base.as_str() != kept_key)
+            .map(|base| {
+                let tiles = entry
+                    .tile_sets
+                    .get(base)
+                    .map(|set| set.iter().copied().collect())
+                    .unwrap_or_default();
+                (base.clone(), tiles)
+            })
+            .collect()
+    };
+
+    if mtime.is_some() {
+        if let Ok(guard) = SLUG_INDEX_CACHE.read() {
+            if let Some(cached) = guard.get(dir) {
+                if cached.dir_mtime == mtime {
+                    return collect(cached);
+                }
+            }
+        }
+    }
+
+    let Ok(entry) = scan_slug_index_entry(dir, mtime) else {
+        return Vec::new();
+    };
+    let out = collect(&entry);
+    if let Ok(mut guard) = SLUG_INDEX_CACHE.write() {
+        if guard.len() >= MAX_CACHED_SLUG_INDICES && !guard.contains_key(dir) {
+            guard.clear();
+        }
+        guard.insert(dir.to_path_buf(), entry);
+    }
+    out
 }
 
 fn prune_superseded_revisions(dir: &Path, kept_key: &str) -> u64 {
-    let Some(target) = parse_wk_frame_theme(kept_key) else {
+    let Some((is_race, slot, theme)) = parse_wk_frame_theme(kept_key) else {
         return 0;
     };
-    let Ok(entries) = fs::read_dir(dir) else {
+    let superseded = find_superseded_bases(dir, is_race, slot, theme, kept_key);
+    if superseded.is_empty() {
         return 0;
-    };
+    }
+
     let mut removed = 0u64;
-    for entry in entries.flatten() {
-        if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
-            continue;
+    let mut removed_keys = Vec::new();
+    for (old_base, tile_indices) in superseded {
+        let (b_bytes, b_gone) = remove_snapshot_files_for_key(dir, &old_base);
+        removed = removed.saturating_add(b_bytes);
+        if b_gone {
+            removed_keys.push(old_base.clone());
         }
-        let name = entry.file_name();
-        let Some(other_key) = snapshot_key_any(&name) else {
-            continue;
-        };
-        let base_key = classify_snapshot_key(other_key).0;
-        if base_key != kept_key && parse_wk_frame_theme(base_key) == Some(target) {
-            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            if fs::remove_file(entry.path()).is_ok() {
-                removed = removed.saturating_add(size);
-                index_record_remove(dir, other_key);
+        for idx in tile_indices {
+            let tile_key = format!("{old_base}{TILE_SUFFIX}{idx}");
+            let (t_bytes, t_gone) = remove_snapshot_files_for_key(dir, &tile_key);
+            removed = removed.saturating_add(t_bytes);
+            if t_gone {
+                removed_keys.push(tile_key);
+            }
+        }
+        for suffix in MIP_SUFFIXES {
+            let mip_key = format!("{old_base}{suffix}");
+            let (m_bytes, _) = remove_snapshot_files_for_key(dir, &mip_key);
+            removed = removed.saturating_add(m_bytes);
+        }
+    }
+
+    if !removed_keys.is_empty() {
+        let mtime = dir_modified_time(dir);
+        if let Ok(mut guard) = SLUG_INDEX_CACHE.write() {
+            if let Some(entry) = guard.get_mut(dir) {
+                for k in &removed_keys {
+                    entry.remove_key(k);
+                }
+                entry.dir_mtime = mtime;
             }
         }
     }
@@ -1156,24 +1460,27 @@ struct CapturePool {
     cv: Condvar,
     use_global_pause: bool,
     local_pause: Option<Arc<AtomicBool>>,
+    max_queue: Option<usize>,
 }
 
 impl CapturePool {
     #[cfg(test)]
     fn new(workers: usize) -> Arc<Self> {
-        Self::new_configured(workers, false, None)
+        Self::new_configured(workers, false, None, None)
     }
 
     fn new_configured(
         workers: usize,
         use_global_pause: bool,
         local_pause: Option<Arc<AtomicBool>>,
+        max_queue: Option<usize>,
     ) -> Arc<Self> {
         let pool = Arc::new(Self {
             state: Mutex::new(CapturePoolState::default()),
             cv: Condvar::new(),
             use_global_pause,
             local_pause,
+            max_queue,
         });
         for idx in 0..workers.max(1) {
             let p = Arc::clone(&pool);
@@ -1200,6 +1507,9 @@ impl CapturePool {
 
     fn enqueue(&self, dedup_key: String, job: CaptureJob) -> bool {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.max_queue.is_some_and(|cap| guard.queue.len() >= cap) {
+            return false;
+        }
         if !guard.in_flight.insert(dedup_key.clone()) {
             return false;
         }
@@ -1218,7 +1528,7 @@ impl CapturePool {
                     .unwrap_or_else(|e| e.into_inner())
                     .in_flight
                     .remove(&self.1);
-                notify_capture_progress();
+                notify_capture_dedup_done(&self.1);
             }
         }
         loop {
@@ -1238,12 +1548,14 @@ impl CapturePool {
 static CAPTURE_POOL: OnceLock<Arc<CapturePool>> = OnceLock::new();
 static MIP_POOL: OnceLock<Arc<CapturePool>> = OnceLock::new();
 
+const MIP_POOL_MAX_QUEUE: usize = 256;
+
 fn capture_pool() -> &'static Arc<CapturePool> {
-    CAPTURE_POOL.get_or_init(|| CapturePool::new_configured(CAPTURE_WORKERS, true, None))
+    CAPTURE_POOL.get_or_init(|| CapturePool::new_configured(CAPTURE_WORKERS, true, None, None))
 }
 
 fn mip_pool() -> &'static Arc<CapturePool> {
-    MIP_POOL.get_or_init(|| CapturePool::new_configured(2, false, None))
+    MIP_POOL.get_or_init(|| CapturePool::new_configured(2, false, None, Some(MIP_POOL_MAX_QUEUE)))
 }
 
 fn frame_snapshot_key_parts(
@@ -1396,16 +1708,26 @@ fn enqueue_tiled_capture(job: TiledCaptureJob) -> Result<String, String> {
             let slug_for_ov = job.slug.clone();
             let key_for_ov = job.key.clone();
             let rev_for_ov = job.revision.clone();
-            let mut on_overview = |ov_bytes: &[u8]| {
+            let mut on_overview = |ov_bytes: &[u8], atlas_packet: Option<&[u8]>| {
                 if ov_bytes.is_empty() {
                     return;
                 }
                 let fresh = verify_fresh_for_ov.as_ref().is_none_or(|(dir, file)| {
                     frame_server::frame_revision_in_dir(dir, file).as_deref() == Ok(&rev_for_ov)
                 });
-                if fresh && save_snapshot(&cache_root_for_ov, &slug_for_ov, &key_for_ov, ov_bytes).is_ok() {
-                    published_overview = true;
-                    native_ffi::notify_metal_key(&key_for_ov);
+                if fresh {
+                    if let Some(packet) = atlas_packet {
+                        native_ffi::append_overview_atlas_packet(
+                            &cache_root_for_ov,
+                            &slug_for_ov,
+                            &key_for_ov,
+                            packet,
+                        );
+                    }
+                    if save_snapshot(&cache_root_for_ov, &slug_for_ov, &key_for_ov, ov_bytes).is_ok() {
+                        published_overview = true;
+                        native_ffi::notify_metal_key(&key_for_ov);
+                    }
                 }
             };
             if let Some((overview, tiles)) = native_ffi::capture_canvas_tiled_with_progress(
@@ -1422,46 +1744,71 @@ fn enqueue_tiled_capture(job: TiledCaptureJob) -> Result<String, String> {
                 });
                 if fresh {
                     if !overview.is_empty() {
-                        let mut saved_any_tile = false;
-                        for (tile_idx, tile_bytes) in &tiles {
-                            let tile_key = format!("{}{TILE_SUFFIX}{tile_idx}", job.key);
-                            if validate_key(&tile_key).is_ok()
-                                && save_snapshot(&cache_root, &job.slug, &tile_key, tile_bytes).is_ok()
-                            {
-                                saved_any_tile = true;
-                            }
-                        }
+                        let batch_items: Vec<(String, &[u8])> = tiles
+                            .iter()
+                            .filter_map(|(tile_idx, tile_bytes)| {
+                                let tile_key = format!("{}{TILE_SUFFIX}{tile_idx}", job.key);
+                                validate_key(&tile_key).ok().map(|()| (tile_key, tile_bytes.as_slice()))
+                            })
+                            .collect();
+                        let saved_any_tile = save_snapshots_batch(&cache_root, &job.slug, &batch_items)
+                            .is_ok_and(|n| n > 0);
                         if !published_overview {
                             if save_snapshot(&cache_root, &job.slug, &job.key, &overview).is_ok() {
                                 native_ffi::notify_metal_key(&job.key);
                             }
                         } else if saved_any_tile {
-                            // Non-evicting wakeup: lets Metal decode the newly landed 2x PNG strips
+                            // Non-evicting wakeup: lets Metal decode the newly landed 2x strips
                             // seamlessly over the already-painted overview with zero white flash.
                             native_ffi::notify_metal_key(&job.key);
                         }
-                        let mip_root = cache_root.clone();
-                        let mip_slug = job.slug.clone();
-                        let mip_key = job.key.clone();
-                        let mip_dedup = format!("mip:{}/{}", mip_slug, mip_key);
-                        mip_pool().enqueue(
-                            mip_dedup,
-                            Box::new(move || {
-                                if let Some(m1_img) = build_m1_from_tiles(&mip_key, &tiles) {
-                                    let m1_jpeg = save_mipmap_pyramid(&mip_root, &mip_slug, &mip_key, &m1_img);
-                                    let overview_crushed = peek_image_dimensions(&overview)
-                                        .is_some_and(|(ow, _)| ow < m1_img.width());
-                                    if overview_crushed {
-                                        if let Some(ref crisp_overview) = m1_jpeg {
-                                            let _ = save_snapshot(&mip_root, &mip_slug, &mip_key, crisp_overview);
-                                        }
+                        let (target_m1_w, _) =
+                            target_m1_dimensions(job.width.max(1) as u32, job.height.max(1) as u32);
+                        let overview_crushed = peek_image_dimensions(&overview)
+                            .is_some_and(|(ow, _)| ow < target_m1_w);
+                        if overview_crushed {
+                            let mip_root = cache_root.clone();
+                            let mip_slug = job.slug.clone();
+                            let mip_key = job.key.clone();
+                            let mip_verify = job.verify_fresh.clone();
+                            let mip_rev = job.revision.clone();
+                            let tile_indices: Vec<usize> = tiles.iter().map(|(idx, _)| *idx).collect();
+                            let mip_dedup = format!("mip:{}/{}", mip_slug, mip_key);
+                            mip_pool().enqueue(
+                                mip_dedup,
+                                Box::new(move || {
+                                    // Preserve FreshWhenStored: skip writing mips if revision moved on
+                                    // or the base key was already pruned by a newer revision.
+                                    let still_fresh = mip_verify.as_ref().is_none_or(|(dir, file)| {
+                                        frame_server::frame_revision_in_dir(dir, file).as_deref() == Ok(&mip_rev)
+                                    });
+                                    let base_exists = resolve_snapshot_path_existing(&mip_root, &mip_slug, &mip_key)
+                                        .ok()
+                                        .flatten()
+                                        .is_some();
+                                    if !still_fresh || !base_exists {
+                                        return;
+                                    }
+                                    // Read strips back on demand from disk so queued mip jobs retain
+                                    // zero encoded image buffers in RAM.
+                                    let disk_tiles: Vec<(usize, Vec<u8>)> = tile_indices
+                                        .into_iter()
+                                        .filter_map(|idx| {
+                                            let tk = format!("{mip_key}{TILE_SUFFIX}{idx}");
+                                            let p = resolve_snapshot_path_existing(&mip_root, &mip_slug, &tk)
+                                                .ok()
+                                                .flatten()?;
+                                            let bytes = fs::read(&p).ok()?;
+                                            Some((idx, bytes))
+                                        })
+                                        .collect();
+                                    if let Some(m1_img) = build_m1_from_tiles(&mip_key, &disk_tiles) {
+                                        let _ = save_mipmap_pyramid(&mip_root, &mip_slug, &mip_key, &m1_img);
                                         native_ffi::invalidate_metal_key(&mip_key);
                                     }
-                                } else {
-                                    save_mips_from_overview(&mip_root, &mip_slug, &mip_key, &overview);
-                                }
-                            }),
-                        );
+                                }),
+                            );
+                        }
                     } else {
                         let _ = save_canvas_capture_tiled(&cache_root, &job.slug, &job.key, &overview, &tiles);
                     }
@@ -1635,7 +1982,7 @@ mod native_ffi {
     use std::ffi::{c_void, CString};
 
     pub(super) type TiledCapture = (Vec<u8>, Vec<(usize, Vec<u8>)>);
-    pub(super) type OverviewCallback<'a> = &'a mut dyn FnMut(&[u8]);
+    pub(super) type OverviewCallback<'a> = &'a mut dyn FnMut(&[u8], Option<&[u8]>);
 
     mod c_ffi {
         use std::ffi::{c_char, c_void};
@@ -1650,6 +1997,19 @@ mod native_ffi {
                 height: i32,
                 receive: extern "C" fn(*mut c_void, i32, *const u8, usize),
                 context: *mut c_void,
+            );
+            pub(super) fn overview_atlas_append_bgra(
+                cache_root_utf8: *const c_char,
+                slug_utf8: *const c_char,
+                snapshot_key_utf8: *const c_char,
+                bgra_bytes: *const u8,
+                bgra_len: usize,
+                uv_x: f32,
+                uv_y: f32,
+                uv_w: f32,
+                uv_h: f32,
+                src_w: i32,
+                src_h: i32,
             );
             pub(super) fn extract_video_frame_jpeg(
                 video_path: *const c_char,
@@ -1674,6 +2034,13 @@ mod native_ffi {
             pub(super) fn prewarm_capture_host();
             pub(super) fn metal_canvas_invalidate_active_key(snapshot_key_utf8: *const c_char);
             pub(super) fn metal_canvas_notify_active_key(snapshot_key_utf8: *const c_char);
+            pub(super) fn metal_canvas_set_active_marquee(
+                active: bool,
+                x: f64,
+                y: f64,
+                w: f64,
+                h: f64,
+            );
         }
     }
 
@@ -1703,23 +2070,27 @@ mod native_ffi {
     ) -> Option<TiledCapture> {
         struct CaptureCtx<'a> {
             out: TiledCapture,
+            atlas_packet: Option<Vec<u8>>,
             on_overview: Option<OverviewCallback<'a>>,
         }
         extern "C" fn rx(ctx: *mut c_void, idx: i32, ptr: *const u8, len: usize) {
             let state = unsafe { &mut *ctx.cast::<CaptureCtx<'_>>() };
             let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
-            if idx < 0 {
+            if idx == -2 {
+                state.atlas_packet = Some(slice.to_vec());
+            } else if idx == -1 {
                 if let Some(cb) = state.on_overview.as_deref_mut() {
-                    cb(slice);
+                    cb(slice, state.atlas_packet.as_deref());
                 }
                 state.out.0 = slice.to_vec();
-            } else {
+            } else if idx >= 0 {
                 state.out.1.push((idx as usize, slice.to_vec()));
             }
         }
         let (id, url, rev, theme) = (cstr(id)?, cstr(url)?, cstr(rev)?, cstr(theme)?);
         let mut state = CaptureCtx {
             out: (Vec::new(), Vec::new()),
+            atlas_packet: None,
             on_overview,
         };
         unsafe {
@@ -1735,6 +2106,45 @@ mod native_ffi {
             );
         }
         (!state.out.0.is_empty() || !state.out.1.is_empty()).then_some(state.out)
+    }
+
+    pub(super) fn append_overview_atlas_packet(
+        cache_root: &std::path::Path,
+        slug: &str,
+        key: &str,
+        packet: &[u8],
+    ) {
+        const RAW_BYTES: usize = 128 * 128 * 4;
+        if packet.len() != 24 + RAW_BYTES {
+            return;
+        }
+        let Some(root_str) = cache_root.to_str() else {
+            return;
+        };
+        let (Some(root_c), Some(slug_c), Some(key_c)) = (cstr(root_str), cstr(slug), cstr(key)) else {
+            return;
+        };
+        let uv_x = f32::from_ne_bytes(packet[0..4].try_into().unwrap());
+        let uv_y = f32::from_ne_bytes(packet[4..8].try_into().unwrap());
+        let uv_w = f32::from_ne_bytes(packet[8..12].try_into().unwrap());
+        let uv_h = f32::from_ne_bytes(packet[12..16].try_into().unwrap());
+        let src_w = i32::from_ne_bytes(packet[16..20].try_into().unwrap());
+        let src_h = i32::from_ne_bytes(packet[20..24].try_into().unwrap());
+        unsafe {
+            c_ffi::overview_atlas_append_bgra(
+                root_c.as_ptr(),
+                slug_c.as_ptr(),
+                key_c.as_ptr(),
+                packet[24..].as_ptr(),
+                RAW_BYTES,
+                uv_x,
+                uv_y,
+                uv_w,
+                uv_h,
+                src_w,
+                src_h,
+            );
+        }
     }
 
     pub fn extract_video_frame_jpeg(video_path: &str, time_ms: f64) -> Option<Vec<u8>> {
@@ -1833,12 +2243,18 @@ mod native_ffi {
             }
         }
     }
+
+    pub fn set_metal_marquee(active: bool, x: f64, y: f64, w: f64, h: f64) {
+        unsafe {
+            c_ffi::metal_canvas_set_active_marquee(active, x, y, w, h);
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
 mod native_ffi {
     pub(super) type TiledCapture = (Vec<u8>, Vec<(usize, Vec<u8>)>);
-    pub(super) type OverviewCallback<'a> = &'a mut dyn FnMut(&[u8]);
+    pub(super) type OverviewCallback<'a> = &'a mut dyn FnMut(&[u8], Option<&[u8]>);
     pub(super) fn capture_canvas_tiled_with_progress(
         id: &str,
         url: &str,
@@ -1850,10 +2266,16 @@ mod native_ffi {
     ) -> Option<TiledCapture> {
         let png = super::capture_url_to_png_bytes(id, url, theme, w, h)?;
         if let Some(cb) = on_overview {
-            cb(&png);
+            cb(&png, None);
         }
         Some((png, Vec::new()))
     }
+    pub(super) fn append_overview_atlas_packet(
+        _cache_root: &std::path::Path,
+        _slug: &str,
+        _key: &str,
+        _packet: &[u8],
+    ) {}
     pub fn extract_video_frame_jpeg(_: &str, _: f64) -> Option<Vec<u8>> {
         None
     }
@@ -1868,11 +2290,13 @@ mod native_ffi {
     pub fn prewarm_capture_host() {}
     pub fn invalidate_metal_key(_: &str) {}
     pub fn notify_metal_key(_: &str) {}
+    pub fn set_metal_marquee(_: bool, _: f64, _: f64, _: f64, _: f64) {}
 }
 
 pub use native_ffi::{
     cursor_in_view, extract_video_frame_jpeg, invalidate_metal_key, prewarm_capture_host,
-    vector_stage_destroy, vector_stage_eval, vector_stage_set_camera, vector_stage_sync,
+    set_metal_marquee, vector_stage_destroy, vector_stage_eval, vector_stage_set_camera,
+    vector_stage_sync,
 };
 
 pub fn capture_frame_snapshot_png(
@@ -2453,7 +2877,7 @@ mod tests {
         assert!(!is_capture_paused());
 
         let pause_flag = Arc::new(AtomicBool::new(true));
-        let pool = CapturePool::new_configured(1, false, Some(Arc::clone(&pause_flag)));
+        let pool = CapturePool::new_configured(1, false, Some(Arc::clone(&pause_flag)), None);
         let (tx, rx) = mpsc::channel();
         assert!(pool.enqueue("demo/paused-job".into(), Box::new(move || { let _ = tx.send(()); })));
         assert!(rx.recv_timeout(Duration::from_millis(60)).is_err());
@@ -2534,12 +2958,35 @@ mod tests {
                 save_snapshot(root.path(), "demo", &format!("{key}{TILE_SUFFIX}{tile_idx}"), &png).unwrap();
             }
             assert!(has_complete_platform_snapshot_set(root.path(), "demo", key, 852).unwrap());
-            assert_eq!(CAPTURE_WORKERS, 3);
+            assert_eq!(CAPTURE_WORKERS, 8);
         }
         #[cfg(not(target_os = "macos"))]
         {
             assert!(has_complete_platform_snapshot_set(root.path(), "demo", key, 852).unwrap());
             assert_eq!(CAPTURE_WORKERS, 1);
         }
+    }
+
+    #[test]
+    fn quota_accounts_for_overview_atlas_and_capture_pool_bounds_queue() {
+        let root = tempfile::tempdir().unwrap();
+        let demo_dir = root.path().join("thumbs/demo");
+        fs::create_dir_all(&demo_dir).unwrap();
+        let atlas_path = demo_dir.join("overview.latlas");
+        fs::write(&atlas_path, vec![0u8; 4096]).unwrap();
+
+        let total = walk_cache_entries(&root.path().join("thumbs"), |_, _| {}).unwrap();
+        assert_eq!(total, 4096);
+        let remaining = evict_to_fit(&root.path().join("thumbs"), 1024).unwrap();
+        assert_eq!(remaining, 0);
+        assert!(!atlas_path.exists());
+
+        let pause_flag = Arc::new(AtomicBool::new(true));
+        let bounded = CapturePool::new_configured(1, false, Some(Arc::clone(&pause_flag)), Some(2));
+        assert!(bounded.enqueue("demo/q1".into(), Box::new(|| {})));
+        assert!(bounded.enqueue("demo/q2".into(), Box::new(|| {})));
+        assert!(!bounded.enqueue("demo/q3".into(), Box::new(|| {})));
+        pause_flag.store(false, Ordering::Release);
+        bounded.notify_resume();
     }
 }

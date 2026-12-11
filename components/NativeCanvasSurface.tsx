@@ -4,8 +4,8 @@ import {
 } from "nsh";
 import { nativeRendererMode, nativeResolveCacheRoot } from "../bridge/core";
 import {
-  copiedFramePresentations, currentPreviewRevision, framePreviewUrl, hasSelectedLayer,
-  isDeviceChromeEnabled, modelsForHarness,
+  copiedFramePresentations, currentLoopbackOrigin, currentPreviewRevision, fileRevisionsForProject,
+  framePreviewUrl, hasSelectedLayer, isDeviceChromeEnabled, modelsForHarness,
 } from "../store";
 import {
   frameSnapshotKeyFor, resolveFrameSnapshotKeyFast, resolveRaceSnapshotKeyFast,
@@ -37,6 +37,7 @@ interface LaneMetalCanvasProps {
   cacheRoot: string;
   slug: string;
   sceneJson: string;
+  sceneStateJson?: string;
   presentsWithTransaction?: boolean;
 }
 
@@ -65,6 +66,7 @@ const LaneMetalCanvas = nativeComponent<LaneMetalCanvasProps, LaneMetalCanvasEve
       "cacheRoot",
       "slug",
       "sceneJson",
+      "sceneStateJson",
       "presentsWithTransaction",
     ],
     events: ["perfStats"],
@@ -102,6 +104,7 @@ interface MetalSceneItem {
   background?: string;
   border?: string;
   selected?: boolean;
+  selectionTarget?: boolean;
   working?: boolean;
   isRace?: boolean;
   zOrder: number;
@@ -123,6 +126,7 @@ interface MetalLabelItem {
   trailingFadeStart?: number;
   trailingReserve?: number;
   accent: boolean;
+  pageFrame?: boolean;
   primaryBold?: boolean;
   secondarySmall?: boolean;
   forceOpaque?: boolean;
@@ -279,15 +283,14 @@ function appendFrameMetalItems(
   zBase: number,
   chrome: boolean,
   theme: string,
-  selected: boolean,
-  working: boolean,
   bezelBg: string,
   bezelBorder: string,
   windowBg: string,
   windowBorder: string,
-): void {
+): boolean {
   const off = chromeOffsets(frame, chrome);
-  if (chrome && (off.padLeft > 0 || off.padTop > 0 || off.padRight > 0 || off.padBottom > 0)) {
+  const hasBezel = chrome && (off.padLeft > 0 || off.padTop > 0 || off.padRight > 0 || off.padBottom > 0);
+  if (hasBezel) {
     const isWin = off.kind === "window";
     out.push({
       id: `${frame.id}:bezel`,
@@ -299,17 +302,19 @@ function appendFrameMetalItems(
       snapshotKey: "",
       background: isWin ? windowBg : bezelBg,
       border: isWin ? windowBorder : bezelBorder,
-      selected: selected && !working,
+      selected: false,
+      selectionTarget: true,
       working: false,
       zOrder: zBase,
     });
   }
   const preview = untracked(() => framePreviewUrl(slug, frame.file));
   const rev = preview ? snapshotRevisionForPreview(preview) : null;
+  const expectedKey = rev ? frameSnapshotKeyFor(frame, rev, theme) : "";
   // Fall back to the deterministic expected snapshotKey on cold open / theme switch so Rust's
-  // `invalidate_metal_key` wakes Metal in 8ms the instant files land on disk (zero JS poll wait).
+  // `notify_metal_key` wakes Metal in 8ms the instant files land on disk (zero JS poll wait).
   const cachedKey = resolveFrameSnapshotKeyFast(slug, frame, rev, theme);
-  const snapshotKey = cachedKey || (rev ? frameSnapshotKeyFor(frame, rev, theme) : "");
+  const snapshotKey = cachedKey || expectedKey;
   out.push({
     id: frame.id,
     x: frame.x + off.padLeft,
@@ -319,10 +324,16 @@ function appendFrameMetalItems(
     radius: chrome ? off.innerRadius : (frame.borderRadius ?? 2),
     snapshotKey,
     background: frame.background ?? undefined,
-    selected: chrome ? false : (selected && !working),
+    selected: false,
+    selectionTarget: !hasBezel,
     working: false,
     zOrder: zBase + 1,
   });
+  // Only subscribe to `snapshotEpochForProject` when showing a stale previous-revision
+  // placeholder (`cachedKey` differs from `expectedKey`). On cold open / theme switch
+  // (`cachedKey === ""`), `snapshotKey` already carries `expectedKey` and Rust's
+  // `notify_metal_key` wakes Metal directly in 8ms with zero 4,000-frame JSON rebuilds.
+  return cachedKey !== "" && expectedKey !== "" && cachedKey !== expectedKey;
 }
 
 function appendRaceMetalItems(
@@ -370,11 +381,6 @@ function appendPageFrameMetalEntries(
   opts: {
     slug: string;
     frames: readonly DesignFrame[];
-    selected: ReadonlySet<string>;
-    working: ReadonlySet<string>;
-    dragged: ReadonlySet<string>;
-    renamingId: string | null;
-    busy: boolean;
     chrome: boolean;
     theme: string;
     bezelBg: string;
@@ -382,42 +388,39 @@ function appendPageFrameMetalEntries(
     windowBg: string;
     windowBorder: string;
   },
-): void {
+): boolean {
+  let anyPendingExactKey = false;
   for (let i = 0; i < opts.frames.length; i += 1) {
     const f = opts.frames[i];
-    if (opts.dragged.has(f.id)) continue;
     const copy = copiedFramePresentations.get(f);
     if (copy && !copy.presented()) continue;
-    const isSel = opts.selected.has(f.id);
-    const isWork = opts.working.has(f.id);
-    appendFrameMetalItems(
+    const pendingExact = appendFrameMetalItems(
       items,
       opts.slug,
       f,
       i * 2,
       opts.chrome,
       opts.theme,
-      isSel,
-      isWork,
       opts.bezelBg,
       opts.bezelBorder,
       opts.windowBg,
       opts.windowBorder,
     );
-    if (opts.renamingId !== f.id) {
-      const off = chromeOffsets(f, opts.chrome);
-      labels.push({
-        id: f.id,
-        text: f.title,
-        x: f.x,
-        y: f.y,
-        w: f.width + off.padLeft + off.padRight,
-        insetX: opts.busy ? 18 : 2,
-        yOffset: FRAME_HEADER_HEIGHT,
-        accent: isWork || (isSel && !hasSelectedLayer(f.id)),
-      });
-    }
+    if (pendingExact) anyPendingExactKey = true;
+    const off = chromeOffsets(f, opts.chrome);
+    labels.push({
+      id: f.id,
+      text: f.title,
+      x: f.x,
+      y: f.y,
+      w: f.width + off.padLeft + off.padRight,
+      insetX: 2,
+      yOffset: FRAME_HEADER_HEIGHT,
+      accent: false,
+      pageFrame: true,
+    });
   }
+  return anyPendingExactKey;
 }
 
 export function NativeCanvasSurface(props: {
@@ -441,6 +444,8 @@ export function NativeCanvasSurface(props: {
 }) {
   const cacheRoot = resolveCacheRootOnce();
 
+  // Structural scene JSON: only rebuilds when frames, races, refs, theme, chrome, or revisions change.
+  // Selection, dragging, renaming, and agent turn state travel via lightweight O(1) `sceneStateJson`.
   const sceneJson = computed(() => {
     const frames = props.frames();
     const races = props.raceLayouts();
@@ -450,7 +455,9 @@ export function NativeCanvasSurface(props: {
     const chrome = isDeviceChromeEnabled();
     const theme = colorScheme();
     if (races.length > 0) void snapshotEpochForProject(props.slug);
+    void currentLoopbackOrigin();
     void currentPreviewRevision();
+    void fileRevisionsForProject(props.slug);
     const labelColor = token("muted-foreground");
     const labelAccentColor = token("accent");
     const labelPalette: LabelPalette = {
@@ -463,14 +470,9 @@ export function NativeCanvasSurface(props: {
 
     const items: MetalSceneItem[] = [];
     const labels: MetalLabelItem[] = [];
-    appendPageFrameMetalEntries(items, labels, {
+    const anyPendingExactKey = appendPageFrameMetalEntries(items, labels, {
       slug: props.slug,
       frames,
-      selected: props.selectedFrameIdSet(),
-      working: props.workingFrameIdSet(),
-      dragged: props.draggedFrameIdSet(),
-      renamingId: props.renamingFrameId?.() ?? null,
-      busy: Boolean(props.isTurnBusy?.()),
       chrome,
       theme,
       bezelBg: token("bezel"),
@@ -478,6 +480,7 @@ export function NativeCanvasSurface(props: {
       windowBg: token("card"),
       windowBorder: theme === "dark" ? token("border") : token("hairline"),
     });
+    if (anyPendingExactKey) void snapshotEpochForProject(props.slug);
     appendRaceMetalItems(items, props.slug, races, theme, frames.length * 2 + 10, draggedRace);
     appendRaceMetalLabels(labels, races, props.totalRaceCount?.() ?? races.length, draggedRace, labelPalette);
     if (refs.length > 0 && props.referenceBounds) {
@@ -491,6 +494,42 @@ export function NativeCanvasSurface(props: {
       labelAccentColor,
       frames: items,
       labels,
+    });
+  });
+
+  const sceneStateJson = computed(() => {
+    const selected = props.selectedFrameIdSet();
+    const working = props.workingFrameIdSet();
+    const dragged = props.draggedFrameIdSet();
+    const renaming = props.renamingFrameId?.() ?? null;
+    const busy = Boolean(props.isTurnBusy?.());
+    const singleSelectedId = selected.size === 1 ? (selected.values().next().value ?? null) : null;
+    const suppressSingleAccent = singleSelectedId !== null && hasSelectedLayer(singleSelectedId);
+    const sameLabelAccent = working.size === 0 && !suppressSingleAccent;
+    if (sameLabelAccent) {
+      return JSON.stringify({
+        selected: [...selected],
+        working: [],
+        dragged: [...dragged],
+        renaming,
+        busy,
+        labelAccentSameAsSelected: true,
+      });
+    }
+    const labelAccent: string[] = [];
+    for (const id of working) labelAccent.push(id);
+    for (const id of selected) {
+      if (!working.has(id) && !(id === singleSelectedId && suppressSingleAccent)) {
+        labelAccent.push(id);
+      }
+    }
+    return JSON.stringify({
+      selected: [...selected],
+      working: [...working],
+      dragged: [...dragged],
+      renaming,
+      busy,
+      labelAccent,
     });
   });
 
@@ -515,6 +554,7 @@ export function NativeCanvasSurface(props: {
       cacheRoot={cacheRoot}
       slug={props.slug}
       sceneJson={sceneJson()}
+      sceneStateJson={sceneStateJson()}
     />
   );
 }

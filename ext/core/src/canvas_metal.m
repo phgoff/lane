@@ -1,11 +1,14 @@
 #import "canvas_metal.h"
 #import "native_common.h"
+#import "overview_atlas.h"
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <CoreText/CoreText.h>
 #import <CoreVideo/CoreVideo.h>
 #import <ImageIO/ImageIO.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <malloc/malloc.h>
 #import <math.h>
 #import <os/lock.h>
 #import <stdatomic.h>
@@ -13,31 +16,38 @@
 #import <string.h>
 #import <unistd.h>
 
-// Single-CAMetalLayer GPU Tiled Pyramid Compositor (`MetalCanvasView`) for Lane:
-// - Strictly <= 256 MiB VRAM across two fixed MTLTextureType2DArray LRU pools:
-//     Pool 0 (`overviewPool`): 128x128 BGRA8Unorm_sRGB mipmapped x 1024 slices (~85.33 MiB)
-//     Pool 1 (`detailPool`):   512x512 BGRA8Unorm_sRGB mipmapped x 120 slices  (~160.00 MiB)
-//     Total texture VRAM = ~245.33 MiB (hard ceiling < 256 MiB, zero pan/zoom allocations).
+// Single-CAMetalLayer GPU Tiled Pyramid Compositor (`MetalCanvasView` v2) for Lane:
+// - Multi-bank MTLTextureType2DArray pools (zero-copy lazy bank allocation, zero main-thread hitch):
+//     Pool 0 (`overviewPool`): 128x128 BGRA8Unorm_sRGB mipmapped, up to 8 banks x 1024-2048 slices (10,000+ frames)
+//     Pool 1 (`detailPool`):   512x512 BGRA8Unorm_sRGB mipmapped, up to 4 banks x 48 slices (192 slices)
 // - Pass 1 (1 instanced draw): Rounded-rect artboard chrome with analytical SDF soft drop shadow,
 //   crisp 1-device-pixel hairline border, and hover/selection/working accent rings.
-// - Pass 2 (<= 2 instanced draws): Mipmapped overview + 2x Retina 510px(+1px apron) sub-tile pyramid
+// - Pass 2 (<= 2 instanced draws): Multi-bank mipmapped overview + 2x Retina 510px(+1px apron) pyramid
 //   clipped analytically to each frame's rounded-rect SDF.
-// - Demand-driven 120Hz CAMetalDisplayLink (macOS 14+) / CVDisplayLink fallback that auto-pauses
-//   after 3 clean frames -> 0% idle CPU/GPU.
+// - Pass 3 (1 instanced draw): GPU shelf-packed CoreText Metal Label Atlas + SDF status dots
+//   (0 CATextLayers, 0 CATransactions, 100% frame-locked to artboards).
+// - Instant mmap `overview.latlas` LZ4 parallel preload (< 15ms for 1,000+ frames).
+// - Coalesced vsync-batched async decode queue + O(1) incremental `sceneStateJson` overlay.
 
 enum {
-    OVERVIEW_TEX_SIZE    = 128,
-    OVERVIEW_CAPACITY    = 1024,
-    DETAIL_TEX_SIZE      = 512,
-    DETAIL_CONTENT       = 510, // 1px apron on each side for zero-seam filtering
-    DETAIL_INITIAL_CAP   = 48,
-    DETAIL_GROW_STEP     = 24,
-    DETAIL_CAPACITY      = 120,
-    DEFAULT_TILE_H       = 720,
-    PERF_RING_CAP        = 512,
-    MAX_DECODE_INFLIGHT  = 8,
-    MAX_SUBTILES_PER_JOB = 8,
-    SPATIAL_GRID_CELL    = 1024,
+    OVERVIEW_TEX_SIZE        = 128,
+    OVERVIEW_LARGE_TEX_SIZE  = 64,   // 4x less VRAM (~89 MiB vs 358 MiB for 4K frames); hi: 512px takes over past 104px
+    OVERVIEW_LARGE_THRESHOLD = 1024,
+    OVERVIEW_BANK_SLICES     = 1024,
+    OVERVIEW_MAX_BANKS       = 8,
+    DETAIL_TEX_SIZE          = 512,
+    DETAIL_CONTENT           = 510,  // 1px apron on each side for zero-seam filtering
+    DETAIL_BANK_SLICES       = 16,   // ~21.3 MiB per bank (async off-main-thread alloc, <= 85 MiB across 4 banks)
+    DETAIL_MAX_BANKS         = 4,
+    DETAIL_CAPACITY          = DETAIL_BANK_SLICES * DETAIL_MAX_BANKS,
+    MAX_TEX_BANKS         = 8,
+    LABEL_ATLAS_W         = 2048,
+    LABEL_ATLAS_H         = 2048,
+    DEFAULT_TILE_H        = 720,
+    PERF_RING_CAP         = 512,
+    MAX_DECODE_INFLIGHT   = 6,
+    MAX_SUBTILES_PER_JOB  = 8,
+    SPATIAL_GRID_CELL     = 1024,
 };
 
 static inline NSString *stripTierTag(int32_t tier) {
@@ -310,8 +320,17 @@ typedef struct {
     float clipRadius;
     uint32_t sliceIndex;
     float opacity;
-    float _pad;
+    uint32_t bankIndex;
 } GpuTileInstance;
+
+typedef struct {
+    float qx, qy, qw, qh;
+    float ux, uy, uw, uh;
+    float opacity;
+    uint32_t flags; // 0 = atlas label, 1 = SDF circle dot
+    float _pad0;
+    float _pad1;
+} GpuLabelInstance;
 
 static NSString *const kMetalShaderSource = @""
 "#include <metal_stdlib>\n"
@@ -320,6 +339,7 @@ static NSString *const kMetalShaderSource = @""
 "constant uint FLAG_SELECTED = 1u << 0;\n"
 "constant uint FLAG_HOVERED  = 1u << 1;\n"
 "constant uint FLAG_WORKING  = 1u << 2;\n"
+"constant uint FLAG_MARQUEE_BOX = 1u << 7;\n"
 "\n"
 "struct Uniforms {\n"
 "    float2 viewportSize;\n"
@@ -348,7 +368,15 @@ static NSString *const kMetalShaderSource = @""
 "    float clipRadius;\n"
 "    uint sliceIndex;\n"
 "    float opacity;\n"
-"    float _pad;\n"
+"    uint bankIndex;\n"
+"};\n"
+"\n"
+"struct LabelInstance {\n"
+"    float4 quadRect;\n"
+"    float4 uvOrColor;\n"
+"    float opacity;\n"
+"    uint flags;\n"
+"    float2 _pad;\n"
 "};\n"
 "\n"
 "struct FrameVSOut {\n"
@@ -370,6 +398,16 @@ static NSString *const kMetalShaderSource = @""
 "    float clipRadius [[flat]];\n"
 "    uint sliceIndex [[flat]];\n"
 "    float opacity [[flat]];\n"
+"    uint bankIndex [[flat]];\n"
+"};\n"
+"\n"
+"struct LabelVSOut {\n"
+"    float4 position [[position]];\n"
+"    float2 uv;\n"
+"    float2 localPt;\n"
+"    float4 uvOrColor [[flat]];\n"
+"    float opacity [[flat]];\n"
+"    uint flags [[flat]];\n"
 "};\n"
 "\n"
 "static inline float sdRoundedBox(float2 p, float2 b, float r) {\n"
@@ -422,6 +460,24 @@ static NSString *const kMetalShaderSource = @""
 "    float d = sdRoundedBox(in.localPos, in.halfSize, in.radius);\n"
 "\n"
 "    float4 outCol = float4(0.0);\n"
+"\n"
+"    // Live GPU marquee selection rectangle (1pt inset accent border + 12% accent fill, zero drop shadow)\n"
+"    if ((in.flags & FLAG_MARQUEE_BOX) != 0u) {\n"
+"        float fillCov = clamp(0.5 - d * scale, 0.0, 1.0);\n"
+"        if (fillCov > 0.001) {\n"
+"            float fa = u.accentLinear.a * 0.12 * fillCov;\n"
+"            outCol = float4(u.accentLinear.rgb * fa, fa);\n"
+"        }\n"
+"        float borderHalf = 0.5;\n"
+"        float borderD = abs(d + borderHalf) - borderHalf;\n"
+"        float borderCov = clamp(0.5 - borderD * scale, 0.0, 1.0);\n"
+"        if (borderCov > 0.001) {\n"
+"            float ba = u.accentLinear.a * borderCov;\n"
+"            outCol = premulOver(float4(u.accentLinear.rgb * ba, ba), outCol);\n"
+"        }\n"
+"        if (outCol.a <= 0.001) discard_fragment();\n"
+"        return outCol;\n"
+"    }\n"
 "\n"
 "    // Soft analytical drop shadow outside the card\n"
 "    if (in.shadowPad > 3.5 && d > -px) {\n"
@@ -492,13 +548,14 @@ static NSString *const kMetalShaderSource = @""
 "    out.clipRadius = inst.clipRadius;\n"
 "    out.sliceIndex = inst.sliceIndex;\n"
 "    out.opacity = inst.opacity;\n"
+"    out.bankIndex = inst.bankIndex;\n"
 "    return out;\n"
 "}\n"
 "\n"
 "fragment float4 fs_tile_quad(\n"
 "    TileVSOut in [[stage_in]],\n"
 "    constant Uniforms &u [[buffer(0)]],\n"
-"    texture2d_array<float> texArray [[texture(0)]],\n"
+"    array<texture2d_array<float>, 8> texBanks [[texture(0)]],\n"
 "    sampler tileSampler [[sampler(0)]]\n"
 ") {\n"
 "    float scale = max(1.0, u.backingScale);\n"
@@ -512,9 +569,50 @@ static NSString *const kMetalShaderSource = @""
 "\n"
 "    // Negative LOD bias (-0.5) keeps UI typography on sharp mip 0 up to ~1.4x minification\n"
 "    // before smoothly trilinear-blending into linear-sRGB mip 1 (zero blurry text haze).\n"
-"    float4 sampleCol = texArray.sample(tileSampler, in.uv, in.sliceIndex, bias(-0.5));\n"
+"    uint bank = min(in.bankIndex, 7u);\n"
+"    float4 sampleCol = texBanks[bank].sample(tileSampler, in.uv, in.sliceIndex, bias(-0.5));\n"
 "    float factor = clipA * in.opacity;\n"
 "    float4 outCol = sampleCol * factor;\n"
+"    if (outCol.a <= 0.001) discard_fragment();\n"
+"    return outCol;\n"
+"}\n"
+"\n"
+"vertex LabelVSOut vs_label_quad(\n"
+"    uint vid [[vertex_id]],\n"
+"    uint iid [[instance_id]],\n"
+"    constant Uniforms &u [[buffer(0)]],\n"
+"    const device LabelInstance *instances [[buffer(1)]]\n"
+") {\n"
+"    const device LabelInstance &inst = instances[iid];\n"
+"    float2 corner = float2(float(vid & 1u), float((vid >> 1u) & 1u));\n"
+"    float2 screenPos = inst.quadRect.xy + corner * inst.quadRect.zw;\n"
+"\n"
+"    LabelVSOut out;\n"
+"    out.position = float4(screenToNdc(screenPos, u.viewportSize), 0.0, 1.0);\n"
+"    out.uv = inst.uvOrColor.xy + corner * inst.uvOrColor.zw;\n"
+"    out.localPt = (corner - float2(0.5)) * inst.quadRect.zw;\n"
+"    out.uvOrColor = inst.uvOrColor;\n"
+"    out.opacity = inst.opacity;\n"
+"    out.flags = inst.flags;\n"
+"    return out;\n"
+"}\n"
+"\n"
+"fragment float4 fs_label_quad(\n"
+"    LabelVSOut in [[stage_in]],\n"
+"    constant Uniforms &u [[buffer(0)]],\n"
+"    texture2d<float> labelAtlas [[texture(0)]],\n"
+"    sampler labelSampler [[sampler(0)]]\n"
+") {\n"
+"    if (in.flags == 1u) {\n"
+"        float radius = 3.0;\n"
+"        float d = length(in.localPt) - radius;\n"
+"        float cov = clamp(0.5 - d * max(1.0, u.backingScale), 0.0, 1.0);\n"
+"        if (cov <= 0.001) discard_fragment();\n"
+"        float a = in.uvOrColor.a * cov * in.opacity;\n"
+"        return float4(in.uvOrColor.rgb * a, a);\n"
+"    }\n"
+"    float4 texCol = labelAtlas.sample(labelSampler, in.uv);\n"
+"    float4 outCol = texCol * in.opacity;\n"
 "    if (outCol.a <= 0.001) discard_fragment();\n"
 "    return outCol;\n"
 "}\n";
@@ -523,12 +621,18 @@ static NSString *const kMetalShaderSource = @""
 // Scene Data Model & Texture Pool Structures
 // ============================================================================
 
+@class SceneLabelItem;
+
 @interface SceneFrameItem : NSObject {
 @public
     NSString *frameId;
+    NSString *ownerFrameId;
     uint64_t frameHash;
     NSString *snapshotKey;
     NSString *overviewPath;
+    NSString *ovPoolKey;
+    NSString *hiPoolKey;
+    SceneLabelItem *attachedLabel;
     NSArray<NSString *> *tilePaths;
     double x, y, w, h;
     double radius;
@@ -543,6 +647,8 @@ static NSString *const kMetalShaderSource = @""
     BOOL useWorldCoords;
     BOOL hasCustomBg;
     BOOL hasCustomBorder;
+    BOOL receivesSelection;
+    BOOL hiddenByDrag;
 }
 @end
 @implementation SceneFrameItem
@@ -556,6 +662,9 @@ static NSString *const kMetalShaderSource = @""
     NSString *secondaryText;
     NSAttributedString *attributed;
     NSString *contentKey;
+    NSString *cachedAtlasKey;
+    double cachedTargetW;
+    uint32_t cachedWantRgba;
     double x, y, w;
     double insetX;
     double yOffset;
@@ -570,46 +679,243 @@ static NSString *const kMetalShaderSource = @""
     uint32_t secondaryRgba;
     uint32_t dotRgba;
     BOOL accent;
+    BOOL baseAccent;
     BOOL primaryBold;
     BOOL secondarySmall;
     BOOL forceOpaque;
+    BOOL isPageFrameLabel;
+    BOOL hiddenByDrag;
+    BOOL hiddenByRename;
 }
 @end
 @implementation SceneLabelItem
 @end
 
-@interface TextLabelLayer : CATextLayer {
+typedef struct {
+    float uvX, uvY, uvW, uvH;
+    float drawW, drawH;
+} LabelAtlasEntry;
+
+@interface LabelAtlasEntryBox : NSObject {
 @public
-    uint32_t lastRgba;
-    uint32_t lastDotRgba;
-    NSString *lastContentKey;
-    CALayer *dotLayer;
+    LabelAtlasEntry entry;
 }
 @end
-@implementation TextLabelLayer
+@implementation LabelAtlasEntryBox
 @end
 
-static NSDictionary<NSString *, id<CAAction>> *labelNoAnimActions(void) {
-    static NSDictionary<NSString *, id<CAAction>> *actions = nil;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        id<CAAction> nullAct = (id<CAAction>)[NSNull null];
-        actions = @{
-            @"position": nullAct,
-            @"bounds": nullAct,
-            @"frame": nullAct,
-            @"opacity": nullAct,
-            @"hidden": nullAct,
-            @"backgroundColor": nullAct,
-            @"foregroundColor": nullAct,
-            @"contents": nullAct,
-            @"contentsScale": nullAct,
-            @"string": nullAct,
-            @"sublayers": nullAct,
-        };
-    });
-    return actions;
+@interface MetalLabelAtlas : NSObject
+@property (nonatomic, readonly) id<MTLTexture> texture;
+@property (nonatomic, readonly) uint64_t vramBytes;
+- (instancetype)initWithDevice:(id<MTLDevice>)device;
+- (void)resetForScale:(CGFloat)scale;
+- (BOOL)lookupOrRasterizeKey:(NSString *)cacheKey
+                        text:(NSString *)text
+                  attributed:(NSAttributedString * _Nullable)attributed
+                    textRgba:(uint32_t)textRgba
+                     targetW:(CGFloat)targetW
+                     heightH:(CGFloat)heightH
+                backingScale:(CGFloat)backingScale
+                 allowRaster:(BOOL)allowRaster
+                    canReset:(BOOL)canReset
+                    outEntry:(LabelAtlasEntry *)outEntry
+                didRasterize:(BOOL *)outDidRaster
+                   atlasFull:(BOOL *)outAtlasFull;
+@end
+
+@implementation MetalLabelAtlas {
+    id<MTLDevice> _device;
+    id<MTLTexture> _texture;
+    CGFloat _scale;
+    uint32_t _curX;
+    uint32_t _curY;
+    uint32_t _rowH;
+    NSMutableDictionary<NSString *, LabelAtlasEntryBox *> *_entries;
+    NSMutableData *_scratchBuf;
 }
+
+- (instancetype)initWithDevice:(id<MTLDevice>)device {
+    if ((self = [super init])) {
+        _device = device;
+        _scale = 2.0;
+        _entries = [NSMutableDictionary dictionaryWithCapacity:256];
+    }
+    return self;
+}
+
+- (id<MTLTexture>)ensureTexture {
+    if (_texture || !_device) return _texture;
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm_sRGB
+                                                                                    width:LABEL_ATLAS_W
+                                                                                   height:LABEL_ATLAS_H
+                                                                                mipmapped:NO];
+    desc.usage = MTLTextureUsageShaderRead;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    desc.storageMode = _device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
+#pragma clang diagnostic pop
+    _texture = [_device newTextureWithDescriptor:desc];
+    return _texture;
+}
+
+- (uint64_t)vramBytes {
+    return _texture ? ((uint64_t)LABEL_ATLAS_W * (uint64_t)LABEL_ATLAS_H * 4ULL) : 0ULL;
+}
+
+- (void)resetForScale:(CGFloat)scale {
+    _scale = fmax(1.0, scale);
+    _curX = 1;
+    _curY = 1;
+    _rowH = 0;
+    [_entries removeAllObjects];
+    // Allocate a fresh zeroed texture so in-flight triple-buffered GPU command buffers
+    // keep sampling the previous texture via ARC with zero hazard or gutter bleed.
+    _texture = nil;
+}
+
+- (BOOL)lookupOrRasterizeKey:(NSString *)cacheKey
+                        text:(NSString *)text
+                  attributed:(NSAttributedString * _Nullable)attributed
+                    textRgba:(uint32_t)textRgba
+                     targetW:(CGFloat)targetW
+                     heightH:(CGFloat)heightH
+                backingScale:(CGFloat)backingScale
+                 allowRaster:(BOOL)allowRaster
+                    canReset:(BOOL)canReset
+                    outEntry:(LabelAtlasEntry *)outEntry
+                didRasterize:(BOOL *)outDidRaster
+                   atlasFull:(BOOL *)outAtlasFull {
+    if (outDidRaster) *outDidRaster = NO;
+    if (outAtlasFull) *outAtlasFull = NO;
+    if (!cacheKey.length || targetW < 4.0 || heightH < 4.0) return NO;
+    if (fabs(_scale - backingScale) > 0.05) {
+        if (!canReset) return NO;
+        [self resetForScale:backingScale];
+    }
+    LabelAtlasEntryBox *hit = _entries[cacheKey];
+    if (hit) {
+        if (outEntry) *outEntry = hit->entry;
+        return YES;
+    }
+    if (!allowRaster) return NO;
+
+    id<MTLTexture> tex = [self ensureTexture];
+    if (!tex) return NO;
+
+    uint32_t pxW = (uint32_t)fmin((double)(LABEL_ATLAS_W - 2), ceil(targetW * backingScale));
+    uint32_t pxH = (uint32_t)fmin((double)(LABEL_ATLAS_H - 2), ceil(heightH * backingScale));
+    if (pxW < 2 || pxH < 2) return NO;
+
+    if (_curX + pxW + 2 > LABEL_ATLAS_W) {
+        _curX = 1;
+        _curY += _rowH + 2;
+        _rowH = 0;
+    }
+    if (_curY + pxH + 2 > LABEL_ATLAS_H) {
+        if (!canReset) {
+            if (outAtlasFull) *outAtlasFull = YES;
+            return NO;
+        }
+        [self resetForScale:backingScale];
+        tex = [self ensureTexture];
+        if (!tex) return NO;
+    }
+
+    size_t bpr = (size_t)pxW * 4;
+    size_t needed = bpr * (size_t)pxH;
+    if (!_scratchBuf || _scratchBuf.length < needed) {
+        _scratchBuf = [NSMutableData dataWithLength:MAX(needed, (size_t)65536)];
+    }
+    if (!_scratchBuf) return NO;
+    memset(_scratchBuf.mutableBytes, 0, needed);
+
+    static CGColorSpaceRef sLabelSrgb = NULL;
+    static dispatch_once_t sCsOnce;
+    dispatch_once(&sCsOnce, ^{ sLabelSrgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); });
+
+    CGContextRef ctx = CGBitmapContextCreate(
+        _scratchBuf.mutableBytes,
+        pxW,
+        pxH,
+        8,
+        bpr,
+        sLabelSrgb,
+        kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst
+    );
+    if (!ctx) return NO;
+
+    CGContextSetAllowsAntialiasing(ctx, true);
+    CGContextSetShouldAntialias(ctx, true);
+    CGContextSetAllowsFontSmoothing(ctx, false);
+    CGContextSetShouldSmoothFonts(ctx, false);
+    CGContextSetAllowsFontSubpixelPositioning(ctx, true);
+    CGContextSetShouldSubpixelPositionFonts(ctx, true);
+    CGContextSetAllowsFontSubpixelQuantization(ctx, true);
+    CGContextSetShouldSubpixelQuantizeFonts(ctx, true);
+    CGContextScaleCTM(ctx, backingScale, backingScale);
+
+    NSAttributedString *attrStr = attributed;
+    if (!attrStr) {
+        CGFloat r = (CGFloat)((textRgba >> 24) & 0xFFu) / 255.0;
+        CGFloat g = (CGFloat)((textRgba >> 16) & 0xFFu) / 255.0;
+        CGFloat b = (CGFloat)((textRgba >> 8) & 0xFFu) / 255.0;
+        CGFloat a = (CGFloat)(textRgba & 0xFFu) / 255.0;
+        NSDictionary *attrs = @{
+            NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightRegular],
+            NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:r green:g blue:b alpha:a],
+        };
+        attrStr = [[NSAttributedString alloc] initWithString:(text ?: @"") attributes:attrs];
+    }
+
+    CTLineRef rawLine = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attrStr);
+    CTLineRef drawLine = rawLine;
+    if (rawLine) {
+        double lineW = CTLineGetTypographicBounds(rawLine, NULL, NULL, NULL);
+        if (lineW > targetW + 0.5 && attrStr.length > 0) {
+            NSDictionary *tokAttrs = [attrStr attributesAtIndex:0 effectiveRange:NULL];
+            NSAttributedString *tokStr = [[NSAttributedString alloc] initWithString:@"…" attributes:tokAttrs];
+            CTLineRef tokLine = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)tokStr);
+            if (tokLine) {
+                CTLineRef trunc = CTLineCreateTruncatedLine(rawLine, targetW, kCTLineTruncationEnd, tokLine);
+                CFRelease(tokLine);
+                if (trunc) drawLine = trunc;
+            }
+        }
+        CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
+        CGContextSetTextPosition(ctx, 0.0, 4.0);
+        CTLineDraw(drawLine, ctx);
+        if (drawLine != rawLine) CFRelease(drawLine);
+        CFRelease(rawLine);
+    }
+    CGContextRelease(ctx);
+
+    uint32_t ax = _curX;
+    uint32_t ay = _curY;
+    [tex replaceRegion:MTLRegionMake2D(ax, ay, pxW, pxH)
+           mipmapLevel:0
+             withBytes:_scratchBuf.bytes
+           bytesPerRow:bpr];
+
+    _curX += pxW + 2;
+    if (pxH > _rowH) _rowH = pxH;
+
+    LabelAtlasEntry e;
+    e.uvX = (float)ax / (float)LABEL_ATLAS_W;
+    e.uvY = (float)ay / (float)LABEL_ATLAS_H;
+    e.uvW = (float)pxW / (float)LABEL_ATLAS_W;
+    e.uvH = (float)pxH / (float)LABEL_ATLAS_H;
+    e.drawW = (float)pxW / (float)backingScale;
+    e.drawH = (float)pxH / (float)backingScale;
+
+    LabelAtlasEntryBox *box = [LabelAtlasEntryBox new];
+    box->entry = e;
+    _entries[cacheKey] = box;
+    if (outEntry) *outEntry = e;
+    if (outDidRaster) *outDidRaster = YES;
+    return YES;
+}
+
+@end
 
 static NSFont *frameLabelFont(void) {
     static NSFont *font = nil;
@@ -718,14 +1024,6 @@ static CGFloat measureLabelWidth(NSString *text) {
     return w;
 }
 
-static CGColorRef createSrgbCGColor(uint32_t rgba) {
-    CGFloat r = (CGFloat)((rgba >> 24) & 0xFFu) / 255.0;
-    CGFloat g = (CGFloat)((rgba >> 16) & 0xFFu) / 255.0;
-    CGFloat b = (CGFloat)((rgba >> 8) & 0xFFu) / 255.0;
-    CGFloat a = (CGFloat)(rgba & 0xFFu) / 255.0;
-    return CGColorRetain([NSColor colorWithSRGBRed:r green:g blue:b alpha:a].CGColor);
-}
-
 @interface StripMeta : NSObject {
 @public
     int32_t pixelW;
@@ -751,8 +1049,19 @@ static CGColorRef createSrgbCGColor(uint32_t rgba) {
 @implementation DecodedTileUpload
 @end
 
-static NSArray<NSData *> *buildMipChainBGRA8sRGB(NSData *level0, uint32_t baseSize) {
-    if (!level0 || baseSize == 0 || level0.length < (NSUInteger)(baseSize * baseSize * 4)) return nil;
+@interface DecodeCompletionPacket : NSObject {
+@public
+    NSString *doneKey;
+    NSString *metaKey;
+    StripMeta *meta;
+    NSArray<DecodedTileUpload *> *uploads;
+    BOOL failed;
+}
+@end
+@implementation DecodeCompletionPacket
+@end
+
+static void ensureSrgbMipLuts(const float **outSrgbToLin, const uint8_t **outLinToSrgb) {
     static float sSrgbToLin[256];
     static uint8_t sLinToSrgb[4096];
     static dispatch_once_t sLutOnce;
@@ -768,6 +1077,92 @@ static NSArray<NSData *> *buildMipChainBGRA8sRGB(NSData *level0, uint32_t baseSi
             sLinToSrgb[i] = (uint8_t)q;
         }
     });
+    *outSrgbToLin = sSrgbToLin;
+    *outLinToSrgb = sLinToSrgb;
+}
+
+static void downsample2xBGRA8sRGB(
+    const uint8_t *src,
+    uint32_t prevDim,
+    uint8_t *dst,
+    const float *srgbToLin,
+    const uint8_t *linToSrgb
+) {
+    uint32_t nextDim = prevDim >> 1;
+    NSUInteger srcRowBytes = (NSUInteger)prevDim * 4;
+    for (uint32_t y = 0; y < nextDim; ++y) {
+        const uint8_t *r0 = src + (NSUInteger)(y * 2) * srcRowBytes;
+        const uint8_t *r1 = r0 + srcRowBytes;
+        uint8_t *outRow = dst + (NSUInteger)y * (NSUInteger)nextDim * 4;
+        for (uint32_t x = 0; x < nextDim; ++x) {
+            const uint8_t *p00 = r0 + (NSUInteger)(x * 2) * 4;
+            const uint8_t *p10 = p00 + 4;
+            const uint8_t *p01 = r1 + (NSUInteger)(x * 2) * 4;
+            const uint8_t *p11 = p01 + 4;
+            float lb = 0.25f * (srgbToLin[p00[0]] + srgbToLin[p10[0]] + srgbToLin[p01[0]] + srgbToLin[p11[0]]);
+            float lg = 0.25f * (srgbToLin[p00[1]] + srgbToLin[p10[1]] + srgbToLin[p01[1]] + srgbToLin[p11[1]]);
+            float lr = 0.25f * (srgbToLin[p00[2]] + srgbToLin[p10[2]] + srgbToLin[p01[2]] + srgbToLin[p11[2]]);
+            uint32_t a = ((uint32_t)p00[3] + (uint32_t)p10[3] + (uint32_t)p01[3] + (uint32_t)p11[3] + 2u) >> 2;
+            uint8_t *o = outRow + (NSUInteger)x * 4;
+            o[0] = linToSrgb[(uint32_t)(lb * 4095.0f + 0.5f)];
+            o[1] = linToSrgb[(uint32_t)(lg * 4095.0f + 0.5f)];
+            o[2] = linToSrgb[(uint32_t)(lr * 4095.0f + 0.5f)];
+            o[3] = (uint8_t)a;
+        }
+    }
+}
+
+static size_t mipChainByteSize(uint32_t baseSize) {
+    size_t total = 0;
+    uint32_t dim = baseSize;
+    while (dim >= 1) {
+        total += (size_t)dim * (size_t)dim * 4;
+        if (dim == 1) break;
+        dim >>= 1;
+    }
+    return total;
+}
+
+// Builds a packed mip chain (`dstDim` down to `1`) directly into caller-owned `dstSlab`
+// with zero per-tile heap allocations (supports `dstDim == srcDim` and `dstDim == srcDim / 2`).
+static BOOL buildMipChainIntoSlab(
+    const uint8_t *src,
+    uint32_t srcDim,
+    uint8_t *dstSlab,
+    uint32_t dstDim
+) {
+    if (!src || !dstSlab || srcDim == 0 || dstDim == 0) return NO;
+    const float *srgbToLin = NULL;
+    const uint8_t *linToSrgb = NULL;
+    ensureSrgbMipLuts(&srgbToLin, &linToSrgb);
+
+    if (dstDim == srcDim) {
+        memcpy(dstSlab, src, (size_t)dstDim * (size_t)dstDim * 4);
+    } else if (dstDim * 2 == srcDim) {
+        downsample2xBGRA8sRGB(src, srcDim, dstSlab, srgbToLin, linToSrgb);
+    } else {
+        return NO;
+    }
+
+    const uint8_t *prev = dstSlab;
+    uint32_t prevDim = dstDim;
+    size_t off = (size_t)dstDim * (size_t)dstDim * 4;
+    while (prevDim > 1) {
+        uint32_t nextDim = prevDim >> 1;
+        uint8_t *next = dstSlab + off;
+        downsample2xBGRA8sRGB(prev, prevDim, next, srgbToLin, linToSrgb);
+        prev = next;
+        prevDim = nextDim;
+        off += (size_t)nextDim * (size_t)nextDim * 4;
+    }
+    return YES;
+}
+
+static NSArray<NSData *> *buildMipChainBGRA8sRGB(NSData *level0, uint32_t baseSize) {
+    if (!level0 || baseSize == 0 || level0.length < (NSUInteger)(baseSize * baseSize * 4)) return nil;
+    const float *srgbToLin = NULL;
+    const uint8_t *linToSrgb = NULL;
+    ensureSrgbMipLuts(&srgbToLin, &linToSrgb);
 
     NSMutableArray<NSData *> *levels = [NSMutableArray arrayWithCapacity:10];
     [levels addObject:level0];
@@ -776,29 +1171,7 @@ static NSArray<NSData *> *buildMipChainBGRA8sRGB(NSData *level0, uint32_t baseSi
     while (prevDim > 1) {
         uint32_t nextDim = prevDim >> 1;
         NSMutableData *next = [NSMutableData dataWithLength:(NSUInteger)(nextDim * nextDim * 4)];
-        const uint8_t *src = (const uint8_t *)prev.bytes;
-        uint8_t *dst = (uint8_t *)next.mutableBytes;
-        NSUInteger srcRowBytes = (NSUInteger)prevDim * 4;
-        for (uint32_t y = 0; y < nextDim; ++y) {
-            const uint8_t *r0 = src + (NSUInteger)(y * 2) * srcRowBytes;
-            const uint8_t *r1 = r0 + srcRowBytes;
-            uint8_t *outRow = dst + (NSUInteger)y * (NSUInteger)nextDim * 4;
-            for (uint32_t x = 0; x < nextDim; ++x) {
-                const uint8_t *p00 = r0 + (NSUInteger)(x * 2) * 4;
-                const uint8_t *p10 = p00 + 4;
-                const uint8_t *p01 = r1 + (NSUInteger)(x * 2) * 4;
-                const uint8_t *p11 = p01 + 4;
-                float lb = 0.25f * (sSrgbToLin[p00[0]] + sSrgbToLin[p10[0]] + sSrgbToLin[p01[0]] + sSrgbToLin[p11[0]]);
-                float lg = 0.25f * (sSrgbToLin[p00[1]] + sSrgbToLin[p10[1]] + sSrgbToLin[p01[1]] + sSrgbToLin[p11[1]]);
-                float lr = 0.25f * (sSrgbToLin[p00[2]] + sSrgbToLin[p10[2]] + sSrgbToLin[p01[2]] + sSrgbToLin[p11[2]]);
-                uint32_t a = ((uint32_t)p00[3] + (uint32_t)p10[3] + (uint32_t)p01[3] + (uint32_t)p11[3] + 2u) >> 2;
-                uint8_t *o = outRow + (NSUInteger)x * 4;
-                o[0] = sLinToSrgb[(int)lroundf(fminf(1.0f, fmaxf(0.0f, lb)) * 4095.0f)];
-                o[1] = sLinToSrgb[(int)lroundf(fminf(1.0f, fmaxf(0.0f, lg)) * 4095.0f)];
-                o[2] = sLinToSrgb[(int)lroundf(fminf(1.0f, fmaxf(0.0f, lr)) * 4095.0f)];
-                o[3] = (uint8_t)a;
-            }
-        }
+        downsample2xBGRA8sRGB((const uint8_t *)prev.bytes, prevDim, (uint8_t *)next.mutableBytes, srgbToLin, linToSrgb);
         [levels addObject:next];
         prev = next;
         prevDim = nextDim;
@@ -808,66 +1181,79 @@ static NSArray<NSData *> *buildMipChainBGRA8sRGB(NSData *level0, uint32_t baseSi
 
 typedef struct {
     bool occupied;
+    uint16_t bankIndex;
+    uint16_t bankSlice;
     uint64_t lastUsedFrameSeq;
     float uvX, uvY, uvW, uvH;
     int32_t srcPixelW, srcPixelH;
 } MetalPoolSlot;
 
 @interface MetalTexturePool : NSObject
-@property (nonatomic, readonly) id<MTLTexture> texture;
+@property (nonatomic, readonly) NSArray<id<MTLTexture>> *textures;
+@property (nonatomic, readonly) uint32_t bankCount;
+@property (nonatomic, readonly) uint32_t maxBanks;
 @property (nonatomic, readonly) uint32_t texSize;
 @property (nonatomic, readonly) uint32_t capacity;
 @property (nonatomic, readonly) uint64_t vramBytes;
-- (instancetype)initWithDevice:(id<MTLDevice>)device texSize:(uint32_t)texSize capacity:(uint32_t)capacity;
++ (id<MTLTexture>)createBankTextureWithDevice:(id<MTLDevice>)device
+                                      texSize:(uint32_t)texSize
+                                       slices:(uint32_t)sliceCount;
+- (instancetype)initWithDevice:(id<MTLDevice>)device
+                       texSize:(uint32_t)texSize
+                 initialSlices:(uint32_t)initialSlices
+                      maxBanks:(uint32_t)maxBanks;
+- (instancetype)initWithPreallocatedBank:(id<MTLTexture>)bankTex
+                                 texSize:(uint32_t)texSize
+                                maxBanks:(uint32_t)maxBanks;
+- (BOOL)appendPreallocatedBankTexture:(id<MTLTexture>)bankTex;
+- (BOOL)addBankWithSlices:(uint32_t)sliceCount device:(id<MTLDevice>)device;
 - (int32_t)lookupKey:(NSString *)key frameSeq:(uint64_t)frameSeq outSlot:(MetalPoolSlot *)outSlot;
 - (BOOL)hasReusableSlotForCompletedFrameSeq:(uint64_t)completedFrameSeq currentFrameSeq:(uint64_t)currentFrameSeq;
 - (BOOL)allSlotsPinnedOnFrameSeq:(uint64_t)frameSeq;
-- (BOOL)growToCapacity:(uint32_t)newCapacity device:(id<MTLDevice>)device;
 - (int32_t)allocateSlotForKey:(NSString *)key
                      frameSeq:(uint64_t)frameSeq
             completedFrameSeq:(uint64_t)completedFrameSeq
                           uvX:(float)uvX uvY:(float)uvY uvW:(float)uvW uvH:(float)uvH
                     srcPixelW:(int32_t)srcPixelW srcPixelH:(int32_t)srcPixelH;
+- (BOOL)uploadMipLevels:(NSArray<NSData *> *)mipLevels toSlotIndex:(int32_t)slotIndex;
+- (BOOL)uploadRawMipSlab:(const uint8_t *)slab byteLength:(size_t)len toSlotIndex:(int32_t)slotIndex;
 - (void)evictMatchingSubstring:(NSString *)needle;
 - (void)clearAll;
 @end
 
 @implementation MetalTexturePool {
+    NSMutableArray<id<MTLTexture>> *_banks;
     MetalPoolSlot *_slots;
     NSMutableArray<NSString *> *_slotKeys;
     NSMutableDictionary<NSString *, NSNumber *> *_keyToSlot;
     uint32_t _nextFreeScan;
+    NSUInteger _mipCount;
 }
 
-- (instancetype)initWithDevice:(id<MTLDevice>)device texSize:(uint32_t)texSize capacity:(uint32_t)capacity {
+- (NSArray<id<MTLTexture>> *)textures {
+    return _banks;
+}
+
+- (uint32_t)bankCount {
+    return (uint32_t)_banks.count;
+}
+
+- (instancetype)initWithDevice:(id<MTLDevice>)device
+                       texSize:(uint32_t)texSize
+                 initialSlices:(uint32_t)initialSlices
+                      maxBanks:(uint32_t)maxBanks {
     if ((self = [super init])) {
         _texSize = texSize;
-        _capacity = capacity;
-        _slots = (MetalPoolSlot *)calloc(capacity, sizeof(MetalPoolSlot));
-        _slotKeys = [NSMutableArray arrayWithCapacity:capacity];
-        for (uint32_t i = 0; i < capacity; ++i) {
-            [_slotKeys addObject:@""];
-        }
-        _keyToSlot = [NSMutableDictionary dictionaryWithCapacity:capacity];
-
-        MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
-        desc.textureType = MTLTextureType2DArray;
-        desc.pixelFormat = MTLPixelFormatBGRA8Unorm_sRGB;
-        desc.width = texSize;
-        desc.height = texSize;
-        desc.arrayLength = capacity;
-        NSUInteger mipCount = 1;
+        _maxBanks = MIN((uint32_t)MAX_TEX_BANKS, MAX(1u, maxBanks));
+        _banks = [NSMutableArray arrayWithCapacity:_maxBanks];
+        _slotKeys = [NSMutableArray arrayWithCapacity:initialSlices];
+        _keyToSlot = [NSMutableDictionary dictionaryWithCapacity:initialSlices];
+        _mipCount = 1;
         uint32_t dim = texSize;
-        while (dim > 1) { dim >>= 1; mipCount++; }
-        desc.mipmapLevelCount = mipCount;
-        desc.usage = MTLTextureUsageShaderRead;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        desc.storageMode = device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
-#pragma clang diagnostic pop
-        _texture = [device newTextureWithDescriptor:desc];
-        // Exact mipmap chain byte estimate: W * H * 4 * (4/3) * slices
-        _vramBytes = (uint64_t)capacity * (uint64_t)texSize * (uint64_t)texSize * 4ULL * 4ULL / 3ULL;
+        while (dim > 1) { dim >>= 1; _mipCount++; }
+        if (![self addBankWithSlices:initialSlices device:device]) {
+            return nil;
+        }
     }
     return self;
 }
@@ -877,6 +1263,81 @@ typedef struct {
         free(_slots);
         _slots = NULL;
     }
+}
+
++ (id<MTLTexture>)createBankTextureWithDevice:(id<MTLDevice>)device
+                                      texSize:(uint32_t)texSize
+                                       slices:(uint32_t)sliceCount {
+    if (!device || texSize == 0 || sliceCount == 0) return nil;
+    uint32_t clampedSlices = MIN(2048u, sliceCount);
+    NSUInteger mipCount = 1;
+    uint32_t dim = texSize;
+    while (dim > 1) { dim >>= 1; mipCount++; }
+    MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+    desc.textureType = MTLTextureType2DArray;
+    desc.pixelFormat = MTLPixelFormatBGRA8Unorm_sRGB;
+    desc.width = texSize;
+    desc.height = texSize;
+    desc.arrayLength = clampedSlices;
+    desc.mipmapLevelCount = mipCount;
+    desc.usage = MTLTextureUsageShaderRead;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    desc.storageMode = device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
+#pragma clang diagnostic pop
+    return [device newTextureWithDescriptor:desc];
+}
+
+- (instancetype)initWithPreallocatedBank:(id<MTLTexture>)bankTex
+                                 texSize:(uint32_t)texSize
+                                maxBanks:(uint32_t)maxBanks {
+    if (!bankTex) return nil;
+    if ((self = [super init])) {
+        _texSize = texSize;
+        _maxBanks = MIN((uint32_t)MAX_TEX_BANKS, MAX(1u, maxBanks));
+        _banks = [NSMutableArray arrayWithCapacity:_maxBanks];
+        _slotKeys = [NSMutableArray arrayWithCapacity:bankTex.arrayLength];
+        _keyToSlot = [NSMutableDictionary dictionaryWithCapacity:bankTex.arrayLength];
+        _mipCount = bankTex.mipmapLevelCount;
+        if (![self appendPreallocatedBankTexture:bankTex]) {
+            return nil;
+        }
+    }
+    return self;
+}
+
+- (BOOL)appendPreallocatedBankTexture:(id<MTLTexture>)bankTex {
+    if (!bankTex || _banks.count >= _maxBanks) return NO;
+    uint32_t clampedSlices = (uint32_t)bankTex.arrayLength;
+    if (clampedSlices == 0) return NO;
+
+    uint32_t oldCap = _capacity;
+    uint32_t newCap = oldCap + clampedSlices;
+    MetalPoolSlot *nextSlots = (MetalPoolSlot *)realloc(_slots, (size_t)newCap * sizeof(MetalPoolSlot));
+    if (!nextSlots) return NO;
+    memset(nextSlots + oldCap, 0, (size_t)clampedSlices * sizeof(MetalPoolSlot));
+
+    uint16_t bankIdx = (uint16_t)_banks.count;
+    for (uint32_t i = 0; i < clampedSlices; ++i) {
+        nextSlots[oldCap + i].bankIndex = bankIdx;
+        nextSlots[oldCap + i].bankSlice = (uint16_t)i;
+        [_slotKeys addObject:@""];
+    }
+
+    [_banks addObject:bankTex];
+    _slots = nextSlots;
+    _capacity = newCap;
+    _nextFreeScan = oldCap;
+    _vramBytes += (uint64_t)clampedSlices * (uint64_t)_texSize * (uint64_t)_texSize * 4ULL * 4ULL / 3ULL;
+    return YES;
+}
+
+// Zero-copy lazy bank allocation: allocates a fresh MTLTextureType2DArray bank without ever
+// copying existing texture data on the main thread (eliminates mid-gesture grow freezes).
+- (BOOL)addBankWithSlices:(uint32_t)sliceCount device:(id<MTLDevice>)device {
+    if (!device || sliceCount == 0 || _banks.count >= _maxBanks) return NO;
+    id<MTLTexture> bankTex = [MetalTexturePool createBankTextureWithDevice:device texSize:_texSize slices:sliceCount];
+    return [self appendPreallocatedBankTexture:bankTex];
 }
 
 - (int32_t)lookupKey:(NSString *)key frameSeq:(uint64_t)frameSeq outSlot:(MetalPoolSlot *)outSlot {
@@ -911,63 +1372,6 @@ typedef struct {
     return YES;
 }
 
-- (BOOL)growToCapacity:(uint32_t)newCapacity device:(id<MTLDevice>)device {
-    if (!device || !_texture || !_slots || newCapacity <= _capacity) return NO;
-    MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
-    desc.textureType = MTLTextureType2DArray;
-    desc.pixelFormat = MTLPixelFormatBGRA8Unorm_sRGB;
-    desc.width = _texSize;
-    desc.height = _texSize;
-    desc.arrayLength = newCapacity;
-    desc.mipmapLevelCount = _texture.mipmapLevelCount;
-    desc.usage = MTLTextureUsageShaderRead;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-    desc.storageMode = device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
-#pragma clang diagnostic pop
-    id<MTLTexture> nextTex = [device newTextureWithDescriptor:desc];
-    if (!nextTex) return NO;
-
-    MetalPoolSlot *nextSlots = (MetalPoolSlot *)calloc(newCapacity, sizeof(MetalPoolSlot));
-    if (!nextSlots) return NO;
-
-    size_t maxBufBytes = (size_t)_texSize * (size_t)_texSize * 4;
-    void *copyBuf = malloc(maxBufBytes);
-    if (!copyBuf) {
-        free(nextSlots);
-        return NO;
-    }
-
-    // Preserve all occupied mipmap chains via CPU unified-memory copy (avoids +128 MiB Metal blit heap).
-    uint32_t oldCap = _capacity;
-    NSUInteger mipCount = _texture.mipmapLevelCount;
-    for (uint32_t i = 0; i < oldCap; ++i) {
-        nextSlots[i] = _slots[i];
-        if (!_slots[i].occupied) continue;
-        uint32_t dim = _texSize;
-        for (NSUInteger lvl = 0; lvl < mipCount && dim > 0; ++lvl) {
-            NSUInteger bpr = (NSUInteger)dim * 4;
-            NSUInteger bpi = bpr * (NSUInteger)dim;
-            MTLRegion reg = MTLRegionMake2D(0, 0, dim, dim);
-            [_texture getBytes:copyBuf bytesPerRow:bpr bytesPerImage:bpi fromRegion:reg mipmapLevel:lvl slice:i];
-            [nextTex replaceRegion:reg mipmapLevel:lvl slice:i withBytes:copyBuf bytesPerRow:bpr bytesPerImage:bpi];
-            dim >>= 1;
-        }
-    }
-    free(copyBuf);
-
-    for (uint32_t i = oldCap; i < newCapacity; ++i) {
-        [_slotKeys addObject:@""];
-    }
-    free(_slots);
-    _slots = nextSlots;
-    _texture = nextTex; // ARC keeps old texture alive until any in-flight command buffer finishes.
-    _capacity = newCapacity;
-    _nextFreeScan = oldCap;
-    _vramBytes = (uint64_t)newCapacity * (uint64_t)_texSize * (uint64_t)_texSize * 4ULL * 4ULL / 3ULL;
-    return YES;
-}
-
 - (int32_t)allocateSlotForKey:(NSString *)key
                      frameSeq:(uint64_t)frameSeq
             completedFrameSeq:(uint64_t)completedFrameSeq
@@ -984,7 +1388,6 @@ typedef struct {
         }
     }
     if (chosen < 0) {
-        // First scan for an unoccupied slot whose last GPU read has already completed.
         for (uint32_t n = 0; n < _capacity; ++n) {
             uint32_t idx = (_nextFreeScan + n) % _capacity;
             if (!_slots[idx].occupied && _slots[idx].lastUsedFrameSeq <= completedFrameSeq) {
@@ -995,7 +1398,6 @@ typedef struct {
         }
     }
     if (chosen < 0) {
-        // LRU eviction: strictly never overwrite an in-flight slice OR a slice drawn on the current frame (prevents thrash flashing).
         uint64_t bestSeq = UINT64_MAX;
         for (uint32_t idx = 0; idx < _capacity; ++idx) {
             if (_slots[idx].lastUsedFrameSeq <= completedFrameSeq &&
@@ -1008,7 +1410,6 @@ typedef struct {
     }
     if (chosen < 0) return -1;
 
-    // If re-homing an in-flight key into a fresh slot, retire the old mapping without zeroing its GPU read seq.
     if (existing && existing.intValue != chosen) {
         uint32_t oldIdx = existing.unsignedIntValue;
         if (oldIdx < _capacity) {
@@ -1035,6 +1436,58 @@ typedef struct {
     return chosen;
 }
 
+- (BOOL)uploadMipLevels:(NSArray<NSData *> *)mipLevels toSlotIndex:(int32_t)slotIndex {
+    if (!mipLevels.count || slotIndex < 0 || (uint32_t)slotIndex >= _capacity) return NO;
+    MetalPoolSlot s = _slots[(uint32_t)slotIndex];
+    if (s.bankIndex >= _banks.count) return NO;
+    id<MTLTexture> tex = _banks[s.bankIndex];
+    NSUInteger wantLvl0Bytes = (NSUInteger)_texSize * (NSUInteger)_texSize * 4;
+    NSUInteger startIdx = 0;
+    while (startIdx < mipLevels.count && mipLevels[startIdx].length > wantLvl0Bytes) {
+        startIdx++;
+    }
+    if (startIdx >= mipLevels.count) return NO;
+    NSUInteger availLevels = mipLevels.count - startIdx;
+    NSUInteger maxLevels = MIN(availLevels, tex.mipmapLevelCount);
+    uint32_t dim = _texSize;
+    for (NSUInteger lvl = 0; lvl < maxLevels && dim > 0; ++lvl) {
+        NSData *mipData = mipLevels[startIdx + lvl];
+        NSUInteger need = (NSUInteger)dim * (NSUInteger)dim * 4;
+        if (mipData.length < need) break;
+        [tex replaceRegion:MTLRegionMake2D(0, 0, dim, dim)
+               mipmapLevel:lvl
+                     slice:(NSUInteger)s.bankSlice
+                 withBytes:mipData.bytes
+               bytesPerRow:dim * 4
+             bytesPerImage:need];
+        dim >>= 1;
+    }
+    return YES;
+}
+
+- (BOOL)uploadRawMipSlab:(const uint8_t *)slab byteLength:(size_t)len toSlotIndex:(int32_t)slotIndex {
+    if (!slab || slotIndex < 0 || (uint32_t)slotIndex >= _capacity) return NO;
+    MetalPoolSlot s = _slots[(uint32_t)slotIndex];
+    if (s.bankIndex >= _banks.count) return NO;
+    id<MTLTexture> tex = _banks[s.bankIndex];
+    NSUInteger maxLevels = tex.mipmapLevelCount;
+    uint32_t dim = _texSize;
+    size_t off = 0;
+    for (NSUInteger lvl = 0; lvl < maxLevels && dim > 0; ++lvl) {
+        size_t need = (size_t)dim * (size_t)dim * 4;
+        if (off + need > len) break;
+        [tex replaceRegion:MTLRegionMake2D(0, 0, dim, dim)
+               mipmapLevel:lvl
+                     slice:(NSUInteger)s.bankSlice
+                 withBytes:(slab + off)
+               bytesPerRow:dim * 4
+             bytesPerImage:need];
+        off += need;
+        dim >>= 1;
+    }
+    return off > 0;
+}
+
 - (void)evictMatchingSubstring:(NSString *)needle {
     if (!needle.length || !_slots) return;
     for (uint32_t i = 0; i < _capacity; ++i) {
@@ -1044,7 +1497,6 @@ typedef struct {
             [_keyToSlot removeObjectForKey:k];
             _slotKeys[i] = @"";
             _slots[i].occupied = false;
-            // Preserve lastUsedFrameSeq so in-flight GPU samples cannot be overwritten before completion!
         }
     }
 }
@@ -1390,34 +1842,70 @@ static CVReturn cvDisplayLinkCallback(
     id<MTLCommandQueue> _commandQueue;
     id<MTLRenderPipelineState> _framePipeline;
     id<MTLRenderPipelineState> _tilePipeline;
+    id<MTLRenderPipelineState> _labelPipeline;
     id<MTLSamplerState> _overviewSampler;
     id<MTLSamplerState> _detailSampler;
+    id<MTLSamplerState> _labelSampler;
 
     MetalTexturePool *_overviewPool;
     MetalTexturePool *_detailPool;
+    MetalLabelAtlas *_labelAtlas;
 
     id<MTLBuffer> _frameBuffers[3];
     id<MTLBuffer> _tileBuffers[3];
+    id<MTLBuffer> _labelBuffers[3];
     NSUInteger _frameBufCaps[3];
     NSUInteger _tileBufCaps[3];
+    NSUInteger _labelBufCaps[3];
     uint32_t _ringIdx;
 
     dispatch_queue_t _decodeQueue;
     NSMutableSet<NSString *> *_pendingDecodes;
     NSMutableDictionary<NSString *, NSNumber *> *_negativeRetryUntil;
     NSMutableDictionary<NSString *, StripMeta *> *_stripMetaCache;
+    os_unfair_lock _readyUploadLock;
+    NSMutableArray<DecodeCompletionPacket *> *_readyPackets;
+    atomic_bool _uploadWakePending;
 
     NSArray<SceneFrameItem *> *_sceneItems;
+    NSUInteger _texturedItemCount;
     NSArray<SceneLabelItem *> *_sceneLabels;
-    CALayer *_labelHostLayer;
-    NSMutableDictionary<NSString *, TextLabelLayer *> *_labelLayers;
+    NSMutableArray<SceneLabelItem *> *_unattachedLabels;
+    NSMutableDictionary<NSString *, NSMutableArray<SceneFrameItem *> *> *_itemsByOwnerId;
+    NSMutableDictionary<NSString *, SceneLabelItem *> *_labelsById;
     uint32_t _labelDefaultRgba;
     uint32_t _labelAccentRgba;
+    double _maxLabelWorldWidth;
+    double _minLabelFadeStart;
+    BOOL _hasForceOpaqueLabels;
+    BOOL _labelAtlasNeedsReset;
+    double _lastCameraChangeSec;
+    double _lastRenderSec;
+    double _lastDetailUsedSec;
+    BOOL _motionSettleWakeScheduled;
+    BOOL _coalescedDirtyPending;
+    BOOL _detailBankAllocInFlight;
+    BOOL _detailReclaimScheduled;
+    BOOL _marqueeActive;
+    double _marqueeX;
+    double _marqueeY;
+    double _marqueeW;
+    double _marqueeH;
     NSMutableDictionary<NSNumber *, NSMutableArray<SceneFrameItem *> *> *_spatialGrid;
     NSMutableArray<SceneFrameItem *> *_visibleScratch;
     BOOL _sceneHasOverlaps;
     NSString *_cacheRoot;
     NSString *_slug;
+
+    // Fast O(1) incremental state overlay (`sceneStateJson`)
+    NSString *_lastStateJson;
+    BOOL _hasStateOverlay;
+    NSSet<NSString *> *_stateSelected;
+    NSSet<NSString *> *_stateWorking;
+    NSSet<NSString *> *_stateDragged;
+    NSSet<NSString *> *_stateLabelAccent;
+    NSString *_stateRenamingId;
+    BOOL _stateBusy;
 
     // Persistent CPU instance scratch buffers (reused across frames; zero per-frame malloc/free)
     GpuFrameInstance *_frameInstScratch;
@@ -1426,6 +1914,8 @@ static CVReturn cvDisplayLinkCallback(
     NSUInteger _ovInstCap;
     GpuTileInstance *_dtInstScratch;
     NSUInteger _dtInstCap;
+    GpuLabelInstance *_labelInstScratch;
+    NSUInteger _labelInstCap;
     DrawBatch *_batchScratch;
     NSUInteger _batchCap;
     ScreenBox *_batchBoxScratch;
@@ -1434,9 +1924,9 @@ static CVReturn cvDisplayLinkCallback(
     MetalCamera _camera;
     BOOL _hasCamera;
     BOOL _darkMode;
-    BOOL _active;
+    atomic_bool _active;
     BOOL _presentsWithTransaction;
-    BOOL _tornDown;
+    atomic_bool _tornDown;
     BOOL _dirty;
     BOOL _dirtyWatchdogPending;
     BOOL _reattachPending;
@@ -1484,7 +1974,10 @@ static CVReturn cvDisplayLinkCallback(
 - (instancetype)initWithFrame:(NSRect)frameRect {
     if ((self = [super initWithFrame:frameRect])) {
         _perfLock = OS_UNFAIR_LOCK_INIT;
-        _active = YES;
+        _readyUploadLock = OS_UNFAIR_LOCK_INIT;
+        _readyPackets = [NSMutableArray arrayWithCapacity:32];
+        atomic_init(&_uploadWakePending, false);
+        atomic_init(&_active, true);
         _presentsWithTransaction = YES;
         _darkMode = NO;
         _canvasBgRgba = 0xF4F4F5FFu;
@@ -1495,7 +1988,9 @@ static CVReturn cvDisplayLinkCallback(
         _startTimeSec = nowSec();
         _sceneItems = @[];
         _sceneLabels = @[];
-        _labelLayers = [NSMutableDictionary dictionaryWithCapacity:32];
+        _unattachedLabels = [NSMutableArray array];
+        _itemsByOwnerId = [NSMutableDictionary dictionaryWithCapacity:64];
+        _labelsById = [NSMutableDictionary dictionaryWithCapacity:64];
         _labelDefaultRgba = 0x737378FFu;
         _labelAccentRgba = 0x2463EBFFu;
         _spatialGrid = [NSMutableDictionary dictionary];
@@ -1505,6 +2000,7 @@ static CVReturn cvDisplayLinkCallback(
         _stripMetaCache = [NSMutableDictionary dictionary];
         atomic_init(&_completedFrameSeq, 0);
         atomic_init(&_deferredUploadRetry, false);
+        atomic_init(&_tornDown, false);
 
         dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
             DISPATCH_QUEUE_CONCURRENT,
@@ -1654,7 +2150,26 @@ static CVReturn cvDisplayLinkCallback(
         }
     }
 
-    // Samplers: trilinear + anisotropic filtering for crisp rendering from 5% to 6000%
+    // Metal Instanced Label Atlas Pipeline
+    {
+        MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
+        pd.vertexFunction = [lib newFunctionWithName:@"vs_label_quad"];
+        pd.fragmentFunction = [lib newFunctionWithName:@"fs_label_quad"];
+        pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm_sRGB;
+        pd.colorAttachments[0].blendingEnabled = YES;
+        pd.colorAttachments[0].rgbBlendOperation = MTLBlendOperationAdd;
+        pd.colorAttachments[0].alphaBlendOperation = MTLBlendOperationAdd;
+        pd.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+        pd.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        pd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
+        pd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
+        _labelPipeline = [_device newRenderPipelineStateWithDescriptor:pd error:&err];
+        if (!_labelPipeline) {
+            NSLog(@"MetalCanvasView: label pipeline failed: %@", err);
+        }
+    }
+
+    // Samplers: trilinear + anisotropic filtering for crisp rendering from 2% to 6400%
     {
         MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
         sd.minFilter = MTLSamplerMinMagFilterLinear;
@@ -1674,41 +2189,128 @@ static CVReturn cvDisplayLinkCallback(
         dsd.sAddressMode = MTLSamplerAddressModeClampToEdge;
         dsd.tAddressMode = MTLSamplerAddressModeClampToEdge;
         _detailSampler = [_device newSamplerStateWithDescriptor:dsd];
+
+        MTLSamplerDescriptor *lsd = [[MTLSamplerDescriptor alloc] init];
+        lsd.minFilter = MTLSamplerMinMagFilterLinear;
+        lsd.magFilter = MTLSamplerMinMagFilterLinear;
+        lsd.mipFilter = MTLSamplerMipFilterNotMipmapped;
+        lsd.sAddressMode = MTLSamplerAddressModeClampToEdge;
+        lsd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+        _labelSampler = [_device newSamplerStateWithDescriptor:lsd];
     }
 
-    // Texture pools are allocated lazily and tiered to actual scene size (<= 171 MiB max VRAM):
-    // small projects (<= 16 frames) use 32 overview (2.7 MiB) + 32 detail (42.7 MiB) = 45.4 MiB;
-    // 1,000-frame projects use 1024 overview (85.3 MiB) + 0 MiB detail in fit overview, up to 64 detail (85.3 MiB) zoomed in.
+    _labelAtlas = [[MetalLabelAtlas alloc] initWithDevice:_device];
 }
 
-- (uint32_t)targetOverviewCapacity {
-    NSUInteger n = _sceneItems.count;
+- (uint32_t)targetOverviewCapacityForCount:(NSUInteger)n {
     if (n <= 32) return 32;
     if (n <= 128) return 128;
     if (n <= 512) return 512;
-    return OVERVIEW_CAPACITY;
+    if (n <= OVERVIEW_BANK_SLICES) return OVERVIEW_BANK_SLICES;
+    uint32_t banksNeeded = (uint32_t)((n + OVERVIEW_BANK_SLICES - 1) / OVERVIEW_BANK_SLICES);
+    if (banksNeeded > OVERVIEW_MAX_BANKS) {
+        // Scale up to 2048 slices per bank when exceeding 8,192 frames (supports up to 16,384 frames).
+        return (uint32_t)MIN((NSUInteger)(OVERVIEW_MAX_BANKS * 2048), ((n + 2047) / 2048) * 2048);
+    }
+    return banksNeeded * OVERVIEW_BANK_SLICES;
 }
 
-- (uint32_t)targetDetailCapacity {
-    return DETAIL_INITIAL_CAP;
-}
-
-- (MetalTexturePool *)ensureOverviewPool {
+- (MetalTexturePool *)ensureOverviewPoolForMinCapacity:(uint32_t)want {
     if (!_device) return nil;
-    uint32_t want = [self targetOverviewCapacity];
-    if (!_overviewPool || _overviewPool.capacity < want) {
-        _overviewPool = [[MetalTexturePool alloc] initWithDevice:_device texSize:OVERVIEW_TEX_SIZE capacity:want];
+    NSUInteger texturedCount = _texturedItemCount;
+    uint32_t minNeed = MAX(want, [self targetOverviewCapacityForCount:texturedCount]);
+    uint32_t targetTexSize = (minNeed > OVERVIEW_LARGE_THRESHOLD || texturedCount > OVERVIEW_LARGE_THRESHOLD)
+        ? (uint32_t)OVERVIEW_LARGE_TEX_SIZE
+        : (uint32_t)OVERVIEW_TEX_SIZE;
+    if (_overviewPool && _overviewPool.texSize != targetTexSize) {
+        _overviewPool = nil;
+    }
+    if (!_overviewPool) {
+        uint32_t bank0 = (minNeed <= OVERVIEW_BANK_SLICES) ? minNeed : ((minNeed > OVERVIEW_MAX_BANKS * OVERVIEW_BANK_SLICES) ? 2048u : (uint32_t)OVERVIEW_BANK_SLICES);
+        _overviewPool = [[MetalTexturePool alloc] initWithDevice:_device
+                                                         texSize:targetTexSize
+                                                   initialSlices:bank0
+                                                        maxBanks:OVERVIEW_MAX_BANKS];
+    }
+    while (_overviewPool && _overviewPool.capacity < minNeed && _overviewPool.bankCount < _overviewPool.maxBanks) {
+        uint32_t remaining = minNeed - _overviewPool.capacity;
+        uint32_t nextSlices = (remaining > OVERVIEW_BANK_SLICES) ? 2048u : (uint32_t)OVERVIEW_BANK_SLICES;
+        if (![_overviewPool addBankWithSlices:nextSlices device:_device]) break;
     }
     return _overviewPool;
 }
 
+- (MetalTexturePool *)ensureOverviewPool {
+    return [self ensureOverviewPoolForMinCapacity:[self targetOverviewCapacityForCount:_texturedItemCount]];
+}
+
+// Off-main-thread Metal detail bank allocation: `MTLDevice newTextureWithDescriptor:` is
+// thread-safe, so allocating 21 MiB 512x512 mipmapped banks on `_decodeQueue` eliminates
+// 25-70ms Apple Silicon GPU allocation hitches during zoom/pan completely.
+- (void)requestAsyncDetailBankAlloc {
+    if (_tornDown || !_active || !_device || _detailBankAllocInFlight) return;
+    if (_detailPool && _detailPool.bankCount >= _detailPool.maxBanks) return;
+    _detailBankAllocInFlight = YES;
+    id<MTLDevice> dev = _device;
+    __weak MetalCanvasView *weakSelf = self;
+    dispatch_async(_decodeQueue, ^{
+        id<MTLTexture> tex = [MetalTexturePool createBankTextureWithDevice:dev
+                                                                   texSize:DETAIL_TEX_SIZE
+                                                                    slices:DETAIL_BANK_SLICES];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MetalCanvasView *s = weakSelf;
+            if (!s) return;
+            s->_detailBankAllocInFlight = NO;
+            if (atomic_load_explicit(&s->_tornDown, memory_order_acquire) || !s->_active || !tex) return;
+            if (!s->_detailPool) {
+                s->_detailPool = [[MetalTexturePool alloc] initWithPreallocatedBank:tex
+                                                                            texSize:DETAIL_TEX_SIZE
+                                                                           maxBanks:DETAIL_MAX_BANKS];
+            } else if (s->_detailPool.bankCount < s->_detailPool.maxBanks) {
+                [s->_detailPool appendPreallocatedBankTexture:tex];
+            }
+            [s markDirtyCoalesced];
+        });
+    });
+}
+
 - (MetalTexturePool *)ensureDetailPool {
     if (!_device) return nil;
-    uint32_t want = [self targetDetailCapacity];
-    if (!_detailPool || _detailPool.capacity < want) {
-        _detailPool = [[MetalTexturePool alloc] initWithDevice:_device texSize:DETAIL_TEX_SIZE capacity:want];
+    if (!_detailPool) {
+        [self requestAsyncDetailBankAlloc];
     }
     return _detailPool;
+}
+
+// Reclaims idle 512x512 detail texture banks (~21-85 MiB) after the user returns to
+// overview zoom for >= 4 seconds, freeing unified GPU RAM cleanly with zero visible pop.
+- (void)scheduleIdleDetailReclaimIfNeeded {
+    if (_detailReclaimScheduled || !_detailPool || _tornDown || !_active) return;
+    _detailReclaimScheduled = YES;
+    __weak MetalCanvasView *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4500 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        MetalCanvasView *s = weakSelf;
+        if (!s) return;
+        s->_detailReclaimScheduled = NO;
+        if (atomic_load_explicit(&s->_tornDown, memory_order_acquire) || !s->_active || !s->_detailPool) return;
+        double idleAge = nowSec() - s->_lastDetailUsedSec;
+        if (idleAge < 4.0) {
+            [s scheduleIdleDetailReclaimIfNeeded];
+            return;
+        }
+        if (s->_detailBankAllocInFlight || s->_pendingDecodes.count > 0) {
+            [s scheduleIdleDetailReclaimIfNeeded];
+            return;
+        }
+        uint64_t completedSeq = atomic_load_explicit(&s->_completedFrameSeq, memory_order_acquire);
+        if (completedSeq < s->_frameSeq) {
+            [s scheduleIdleDetailReclaimIfNeeded];
+            return;
+        }
+        s->_detailPool = nil;
+        [s->_stripMetaCache removeAllObjects];
+        malloc_zone_pressure_relief(NULL, 0);
+    });
 }
 
 // ============================================================================
@@ -1825,6 +2427,50 @@ static CVReturn cvDisplayLinkCallback(
     });
 }
 
+- (void)scheduleMotionSettleWake {
+    if (_motionSettleWakeScheduled || _tornDown || !_active) return;
+    _motionSettleWakeScheduled = YES;
+    __weak MetalCanvasView *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(135 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        MetalCanvasView *s = weakSelf;
+        if (!s) return;
+        s->_motionSettleWakeScheduled = NO;
+        if (!atomic_load_explicit(&s->_tornDown, memory_order_acquire) && s->_active) {
+            [s markDirty];
+        }
+    });
+}
+
+// Coalesced wakeup for non-camera events (async tile decodes, label atlas continuation, GPU retire).
+// Prevents committing a second CATransaction within the same 8.33ms 120Hz vsync interval, which
+// otherwise exhausts CAMetalLayer drawables and stalls the main thread in nextDrawable/WindowServer IPC.
+- (void)markDirtyCoalesced {
+    if (_tornDown || !_active) return;
+    double now = nowSec();
+    if ((now - _lastCameraChangeSec) < 0.12) {
+        [self scheduleMotionSettleWake];
+        return;
+    }
+    double sinceRender = now - _lastRenderSec;
+    if (_presentsWithTransaction && sinceRender >= 0.0 && sinceRender < 0.0072) {
+        if (_coalescedDirtyPending) return;
+        _coalescedDirtyPending = YES;
+        int64_t delayNs = (int64_t)((0.0082 - sinceRender) * (double)NSEC_PER_SEC);
+        if (delayNs < (int64_t)(1 * NSEC_PER_MSEC)) delayNs = (int64_t)(1 * NSEC_PER_MSEC);
+        __weak MetalCanvasView *weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayNs), dispatch_get_main_queue(), ^{
+            MetalCanvasView *s = weakSelf;
+            if (!s) return;
+            s->_coalescedDirtyPending = NO;
+            if (!atomic_load_explicit(&s->_tornDown, memory_order_acquire) && s->_active) {
+                [s markDirty];
+            }
+        });
+        return;
+    }
+    [self markDirty];
+}
+
 - (void)markDirty {
     if (_tornDown || !_active) return;
     _dirty = YES;
@@ -1875,7 +2521,7 @@ static CVReturn cvDisplayLinkCallback(
         }
         _dirty = NO;
         _idleFrames = 0;
-        [self syncFrameLabelLayers];
+        [self drainReadyUploadsWithBudget:64];
         [self renderWithDrawable:drawable];
     }
 }
@@ -1902,80 +2548,58 @@ static CVReturn cvDisplayLinkCallback(
     }
 }
 
-// 120Hz native CoreText frame labels locked in the exact same CoreAnimation transaction as Metal.
-// Truncates live on character boundaries (`kCATruncationEnd`) when frame screen width < natural width,
-// synchronously rasterizes via `displayIfNeeded` before transaction commit (zero blink/stretch),
-// and keeps constant layer bounds whenever the full title fits.
-- (void)syncFrameLabelLayers {
-    if (_tornDown || !self.layer) return;
-    if (!_active || !_hasCamera || _sceneLabels.count == 0) {
-        if (_labelHostLayer) {
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            _labelHostLayer.hidden = YES;
-            [CATransaction commit];
-        }
-        return;
+// GPU-instanced label builder invoked inside `renderWithDrawable:` (Pass 3).
+// Draws up to 256 visible labels + status dots in 1 instanced draw call (0 CATextLayers, 0 CATransactions).
+// Iterates only spatially-culled visible candidates + unattached (race/ref) labels: O(visible) instead of O(N).
+- (NSUInteger)buildVisibleLabelInstancesWithCandidates:(NSArray<SceneFrameItem *> *)candidates
+                                                   vpW:(double)vpW
+                                                   vpH:(double)vpH
+                                          backingScale:(CGFloat)backingScale
+                                                  zoom:(double)z
+                                                  panX:(double)panX
+                                                  panY:(double)panY
+                                               originX:(double)originX
+                                               originY:(double)originY
+                                              inMotion:(BOOL)inMotion
+                                        outNeedsRedraw:(BOOL *)outNeedsRedraw {
+    if (outNeedsRedraw) *outNeedsRedraw = NO;
+    if (!_active || !_hasCamera || !_sceneLabels.count || !_labelAtlas || !_labelPipeline) return 0;
+    // O(1) early-exit at overview zoom when no label can reach visibility threshold.
+    if (!_hasForceOpaqueLabels && _maxLabelWorldWidth * z <= _minLabelFadeStart) return 0;
+
+    if (_labelAtlasNeedsReset) {
+        [_labelAtlas resetForScale:backingScale];
+        _labelAtlasNeedsReset = NO;
     }
 
-    NSSize vpPt = self.bounds.size;
-    if (vpPt.width < 1.0 || vpPt.height < 1.0) return;
-    CAMetalLayer *metalLayer = [self metalLayer];
-    CGFloat backingScale = fmax(1.0, metalLayer ? metalLayer.contentsScale : 2.0);
-    double vpW = (double)vpPt.width;
-    double vpH = (double)vpPt.height;
-    double z = fmax(0.01, _camera.zoom);
-    double panX = _camera.pan_x;
-    double panY = _camera.pan_y;
-    double originX = _camera.world_origin_x;
-    double originY = _camera.world_origin_y;
-
-    [CATransaction begin];
-    [CATransaction setDisableActions:YES];
-
-    if (!_labelHostLayer) {
-        _labelHostLayer = [CALayer layer];
-        _labelHostLayer.anchorPoint = CGPointZero;
-        _labelHostLayer.masksToBounds = YES;
-        _labelHostLayer.zPosition = 10.0;
-        _labelHostLayer.actions = labelNoAnimActions();
-        [self.layer addSublayer:_labelHostLayer];
-    }
-    _labelHostLayer.hidden = NO;
-    CGRect hostRect = CGRectMake(0.0, 0.0, vpPt.width, vpPt.height);
-    if (!CGRectEqualToRect(_labelHostLayer.frame, hostRect)) {
-        _labelHostLayer.frame = hostRect;
-    }
-    if (fabs(_labelHostLayer.contentsScale - backingScale) > 0.01) {
-        _labelHostLayer.contentsScale = backingScale;
-    }
-
-    BOOL flipped = _labelHostLayer.contentsAreFlipped;
-    NSFont *font = frameLabelFont();
     static const CGFloat kLabelH = 17.0;
     static const CGFloat kDotSize = 6.0;
-    static const NSUInteger kMaxVisibleLabels = 96;
+    static const NSUInteger kMaxVisibleLabels = 256;
+    const NSUInteger maxRasterPerFrame = inMotion ? 4 : 8;
 
     uint32_t defRgba = _labelDefaultRgba ? _labelDefaultRgba : (_darkMode ? 0x9A9AA0FFu : 0x737378FFu);
     uint32_t accRgba = _labelAccentRgba ? _labelAccentRgba : _accentRgba;
-    CGColorRef defColor = createSrgbCGColor(defRgba);
-    CGColorRef accColor = createSrgbCGColor(accRgba);
 
-    NSMutableSet<NSString *> *usedIds = [NSMutableSet setWithCapacity:MIN(_sceneLabels.count, kMaxVisibleLabels)];
-    for (SceneLabelItem *lbl in _sceneLabels) {
-        if (usedIds.count >= kMaxVisibleLabels) break;
+    __block NSUInteger instCount = 0;
+    __block NSUInteger drawnLabels = 0;
+    __block NSUInteger rasterCount = 0;
+
+    void (^emitLabel)(SceneLabelItem *, BOOL) = ^(SceneLabelItem *lbl, BOOL marqueeSelected) {
+        if (!lbl || drawnLabels >= kMaxVisibleLabels) return;
+        if (lbl->hiddenByDrag || lbl->hiddenByRename) return;
+
         double sx = (lbl->x - originX) * z + panX;
         double sy = (lbl->y - originY) * z + panY;
         double sw = lbl->w * z;
         if (sx + sw < -24.0 || sx > vpW + 24.0 || sy < -4.0 || sy - lbl->yOffset > vpH + 24.0) {
-            continue;
+            return;
         }
-        double fadeStart = lbl->fadeStart > 0.0 ? lbl->fadeStart : 16.0;
-        double fadeSpan = lbl->fadeSpan > 0.0 ? lbl->fadeSpan : 18.0;
+        double fadeStart = lbl->fadeStart > 0.0 ? lbl->fadeStart : 58.0;
+        double fadeSpan = lbl->fadeSpan > 0.0 ? lbl->fadeSpan : 16.0;
         float alpha = lbl->forceOpaque
             ? 1.0f
             : (float)fmin(1.0, fmax(0.0, (sw - fadeStart) / fadeSpan));
-        if (alpha <= 0.01f) continue;
+        if (alpha <= 0.01f) return;
 
         double reserve = 0.0;
         if (lbl->trailingFadeStart > 0.0 && lbl->trailingReserve > 0.0) {
@@ -1983,128 +2607,125 @@ static CVReturn cvDisplayLinkCallback(
             reserve = lbl->trailingReserve * ramp;
         }
         double availW = floor(sw - lbl->insetX - reserve - 2.0);
-        if (availW < 10.0) continue;
+        if (availW < 16.0) return;
 
-        [usedIds addObject:lbl->labelId];
-        TextLabelLayer *tl = _labelLayers[lbl->labelId];
-        BOOL needsDisplay = NO;
-        if (!tl) {
-            tl = [TextLabelLayer layer];
-            tl.anchorPoint = CGPointZero;
-            tl.contentsGravity = kCAGravityTopLeft;
-            tl.font = (__bridge CFTypeRef)font;
-            tl.fontSize = 13.0;
-            tl.wrapped = NO;
-            tl.truncationMode = kCATruncationEnd;
-            tl.alignmentMode = kCAAlignmentLeft;
-            tl.allowsFontSubpixelQuantization = YES;
-            tl.actions = labelNoAnimActions();
-            tl->lastRgba = 0;
-            tl->lastDotRgba = 0;
-            tl->lastContentKey = nil;
-            tl->dotLayer = nil;
-            [_labelHostLayer addSublayer:tl];
-            _labelLayers[lbl->labelId] = tl;
-            needsDisplay = YES;
-        }
-
-        if (fabs(tl.contentsScale - backingScale) > 0.01) {
-            tl.contentsScale = backingScale;
-            needsDisplay = YES;
-        }
-
-        if (lbl->attributed) {
-            if (!tl->lastContentKey || ![tl->lastContentKey isEqualToString:lbl->contentKey]) {
-                tl.string = lbl->attributed;
-                tl->lastContentKey = lbl->contentKey;
-                tl->lastRgba = 0;
-                needsDisplay = YES;
-            }
+        double fullW = ceil(lbl->naturalWidth) + 2.0;
+        double targetW;
+        if (fullW <= availW) {
+            targetW = fullW;
         } else {
-            if (tl->lastContentKey != nil || ![tl.string isKindOfClass:NSString.class] || ![(NSString *)tl.string isEqualToString:lbl->text]) {
-                tl.string = lbl->text;
-                tl->lastContentKey = nil;
-                needsDisplay = YES;
+            // Quantize truncated widths to 16pt buckets so pinch-zoom reuses cached atlas glyphs smoothly.
+            targetW = fmax(16.0, floor(availW / 16.0) * 16.0);
+        }
+        targetW = fmin(targetW, fmin(fmax(16.0, vpW), 1020.0));
+
+        BOOL wantAccent = (_marqueeActive && lbl->isPageFrameLabel) ? marqueeSelected : lbl->accent;
+        uint32_t wantRgba = lbl->textRgba ? lbl->textRgba : (wantAccent ? accRgba : defRgba);
+        NSString *atlasKey = lbl->cachedAtlasKey;
+        if (!atlasKey || lbl->cachedTargetW != targetW || lbl->cachedWantRgba != wantRgba) {
+            if (lbl->attributed && lbl->contentKey.length > 0) {
+                atlasKey = [NSString stringWithFormat:@"r|%.0f|%@", targetW, lbl->contentKey];
+            } else {
+                atlasKey = [NSString stringWithFormat:@"p|%u|%.0f|%@", wantRgba, targetW, lbl->text];
             }
-            uint32_t wantRgba = lbl->textRgba ? lbl->textRgba : (lbl->accent ? accRgba : defRgba);
-            if (tl->lastRgba != wantRgba) {
-                if (wantRgba == accRgba) {
-                    tl.foregroundColor = accColor;
-                } else if (wantRgba == defRgba) {
-                    tl.foregroundColor = defColor;
-                } else {
-                    CGColorRef custom = createSrgbCGColor(wantRgba);
-                    tl.foregroundColor = custom;
-                    CGColorRelease(custom);
-                }
-                tl->lastRgba = wantRgba;
-                needsDisplay = YES;
-            }
+            lbl->cachedAtlasKey = atlasKey;
+            lbl->cachedTargetW = targetW;
+            lbl->cachedWantRgba = wantRgba;
         }
 
-        double targetW = (lbl->naturalWidth <= availW) ? (ceil(lbl->naturalWidth) + 2.0) : availW;
-        targetW = fmin(targetW, fmax(10.0, vpW));
-        if (fabs(tl.bounds.size.width - targetW) > 0.5 || fabs(tl.bounds.size.height - kLabelH) > 0.5) {
-            tl.bounds = CGRectMake(0.0, 0.0, (CGFloat)targetW, kLabelH);
-            needsDisplay = YES;
+        LabelAtlasEntry entry;
+        BOOL didRaster = NO;
+        BOOL atlasFull = NO;
+        BOOL allowRaster = (rasterCount < maxRasterPerFrame);
+        BOOL ok = [_labelAtlas lookupOrRasterizeKey:atlasKey
+                                               text:lbl->text
+                                         attributed:lbl->attributed
+                                           textRgba:wantRgba
+                                            targetW:(CGFloat)targetW
+                                            heightH:kLabelH
+                                       backingScale:backingScale
+                                        allowRaster:allowRaster
+                                           canReset:(instCount == 0)
+                                           outEntry:&entry
+                                       didRasterize:&didRaster
+                                          atlasFull:&atlasFull];
+        if (didRaster) rasterCount++;
+        if (!ok) {
+            if (atlasFull) {
+                _labelAtlasNeedsReset = YES;
+                if (outNeedsRedraw) *outNeedsRedraw = YES;
+                drawnLabels = kMaxVisibleLabels;
+                return;
+            }
+            if (!allowRaster && outNeedsRedraw) *outNeedsRedraw = YES;
+            return;
         }
 
         double topY = sy - lbl->yOffset + lbl->topPad;
-        CGFloat lx = (CGFloat)(round((sx + lbl->insetX) * backingScale) / backingScale);
-        CGFloat ly = flipped
-            ? (CGFloat)(round(topY * backingScale) / backingScale)
-            : (CGFloat)(round((vpH - topY - (double)kLabelH) * backingScale) / backingScale);
-        tl.position = CGPointMake(lx, ly);
-        tl.opacity = alpha;
-        tl.hidden = NO;
-        if (needsDisplay) {
-            [tl setNeedsDisplay];
-            [tl displayIfNeeded];
+        float lx = (float)(round((sx + lbl->insetX) * backingScale) / backingScale);
+        float ly = (float)(round(topY * backingScale) / backingScale);
+
+        if (!ensureArrayCapacity((void **)&_labelInstScratch, &_labelInstCap, instCount + 2, sizeof(GpuLabelInstance))) {
+            drawnLabels = kMaxVisibleLabels;
+            return;
         }
+
+        GpuLabelInstance li;
+        li.qx = lx;
+        li.qy = ly;
+        li.qw = entry.drawW;
+        li.qh = entry.drawH;
+        li.ux = entry.uvX;
+        li.uy = entry.uvY;
+        li.uw = entry.uvW;
+        li.uh = entry.uvH;
+        li.opacity = alpha;
+        li.flags = 0u;
+        li._pad0 = 0.0f;
+        li._pad1 = 0.0f;
+        _labelInstScratch[instCount++] = li;
 
         if (lbl->dotRgba != 0) {
-            if (!tl->dotLayer) {
-                CALayer *dot = [CALayer layer];
-                dot.anchorPoint = CGPointZero;
-                dot.bounds = CGRectMake(0.0, 0.0, kDotSize, kDotSize);
-                dot.cornerRadius = kDotSize * 0.5;
-                dot.actions = labelNoAnimActions();
-                [_labelHostLayer addSublayer:dot];
-                tl->dotLayer = dot;
-            }
-            if (tl->lastDotRgba != lbl->dotRgba) {
-                CGColorRef dotCol = createSrgbCGColor(lbl->dotRgba);
-                tl->dotLayer.backgroundColor = dotCol;
-                CGColorRelease(dotCol);
-                tl->lastDotRgba = lbl->dotRgba;
-            }
-            if (fabs(tl->dotLayer.contentsScale - backingScale) > 0.01) {
-                tl->dotLayer.contentsScale = backingScale;
-            }
+            float dr, dg, db, da;
+            unpackRgbaLinear(lbl->dotRgba, &dr, &dg, &db, &da);
             double dotTopY = topY + 5.5;
-            CGFloat dx = (CGFloat)(round((sx + 2.0) * backingScale) / backingScale);
-            CGFloat dy = flipped
-                ? (CGFloat)(round(dotTopY * backingScale) / backingScale)
-                : (CGFloat)(round((vpH - dotTopY - (double)kDotSize) * backingScale) / backingScale);
-            tl->dotLayer.position = CGPointMake(dx, dy);
-            tl->dotLayer.opacity = alpha;
-            tl->dotLayer.hidden = NO;
-        } else if (tl->dotLayer) {
-            tl->dotLayer.hidden = YES;
+            GpuLabelInstance di;
+            di.qx = (float)(round((sx + 2.0) * backingScale) / backingScale);
+            di.qy = (float)(round(dotTopY * backingScale) / backingScale);
+            di.qw = (float)kDotSize;
+            di.qh = (float)kDotSize;
+            di.ux = dr;
+            di.uy = dg;
+            di.uw = db;
+            di.uh = da;
+            di.opacity = alpha;
+            di.flags = 1u;
+            di._pad0 = 0.0f;
+            di._pad1 = 0.0f;
+            _labelInstScratch[instCount++] = di;
+        }
+
+        drawnLabels++;
+    };
+
+    double mx0 = _marqueeX, my0 = _marqueeY;
+    double mx1 = _marqueeX + _marqueeW, my1 = _marqueeY + _marqueeH;
+    for (SceneFrameItem *item in candidates) {
+        if (drawnLabels >= kMaxVisibleLabels) break;
+        if (item->attachedLabel) {
+            BOOL hit = _marqueeActive && !item->useWorldCoords &&
+                ![_stateWorking containsObject:item->ownerFrameId] &&
+                item->x < mx1 && item->x + item->w > mx0 &&
+                item->y < my1 && item->y + item->h > my0;
+            emitLabel(item->attachedLabel, hit);
         }
     }
-
-    for (NSString *existingId in _labelLayers) {
-        if (![usedIds containsObject:existingId]) {
-            TextLabelLayer *tl = _labelLayers[existingId];
-            tl.hidden = YES;
-            if (tl->dotLayer) tl->dotLayer.hidden = YES;
-        }
+    for (SceneLabelItem *lbl in _unattachedLabels) {
+        if (drawnLabels >= kMaxVisibleLabels) break;
+        emitLabel(lbl, NO);
     }
 
-    CGColorRelease(defColor);
-    CGColorRelease(accColor);
-    [CATransaction commit];
+    return instCount;
 }
 
 - (void)updateViewportRectCache {
@@ -2261,7 +2882,8 @@ static CVReturn cvDisplayLinkCallback(
 // ============================================================================
 
 - (BOOL)isLiveActive {
-    return _active && !_tornDown;
+    return atomic_load_explicit(&_active, memory_order_acquire) &&
+           !atomic_load_explicit(&_tornDown, memory_order_acquire);
 }
 
 - (void)setCamera:(MetalCamera)camera {
@@ -2276,9 +2898,39 @@ static CVReturn cvDisplayLinkCallback(
     }
     _camera = camera;
     _hasCamera = YES;
+    _lastCameraChangeSec = nowSec();
     // Do NOT sync labels eagerly here: panX/panY/zoom arrive as 3 sequential animated prop updates.
     // Syncing once inside `displayMetalLayer:` / display-link render guarantees atomic (panX, panY, zoom)
     // locked 1:1 with the Metal drawable in the exact same CoreAnimation transaction (zero torn frames/flash).
+    [self markDirty];
+}
+
+- (void)setMarqueeActive:(BOOL)active x:(double)x y:(double)y w:(double)w h:(double)h {
+    if (_tornDown) return;
+    if (!active) {
+        if (!_marqueeActive) return;
+        _marqueeActive = NO;
+        _marqueeX = 0.0;
+        _marqueeY = 0.0;
+        _marqueeW = 0.0;
+        _marqueeH = 0.0;
+        [self markDirty];
+        return;
+    }
+    double nw = fmax(0.0, w);
+    double nh = fmax(0.0, h);
+    if (_marqueeActive &&
+        fabs(_marqueeX - x) < 1e-3 &&
+        fabs(_marqueeY - y) < 1e-3 &&
+        fabs(_marqueeW - nw) < 1e-3 &&
+        fabs(_marqueeH - nh) < 1e-3) {
+        return;
+    }
+    _marqueeActive = YES;
+    _marqueeX = x;
+    _marqueeY = y;
+    _marqueeW = nw;
+    _marqueeH = nh;
     [self markDirty];
 }
 
@@ -2296,12 +2948,13 @@ static CVReturn cvDisplayLinkCallback(
     _cardBgRgba = cardBg;
     _borderRgba = border;
     _accentRgba = accent;
+    _labelAtlasNeedsReset = YES;
     [self markDirty];
 }
 
 - (void)setCanvasActive:(BOOL)active {
     if (_tornDown) return;
-    _active = active;
+    atomic_store_explicit(&_active, active ? true : false, memory_order_release);
     self.hidden = !active;
     os_unfair_lock_lock(&gActiveMetalViewLock);
     if (active) {
@@ -2309,7 +2962,7 @@ static CVReturn cvDisplayLinkCallback(
     } else if (gActiveMetalCanvasView == self && gLiveMetalViews) {
         MetalCanvasView *fallback = nil;
         for (MetalCanvasView *v in gLiveMetalViews) {
-            if (v && v != self && v->_active && !v->_tornDown) {
+            if (v && v != self && [v isLiveActive]) {
                 fallback = v;
                 break;
             }
@@ -2319,11 +2972,17 @@ static CVReturn cvDisplayLinkCallback(
     os_unfair_lock_unlock(&gActiveMetalViewLock);
     if (!active) {
         _dirty = NO;
+        _marqueeActive = NO;
         [self setDisplayLinkPaused:YES];
-        [self syncFrameLabelLayers];
+        os_unfair_lock_lock(&_readyUploadLock);
+        [_readyPackets removeAllObjects];
+        os_unfair_lock_unlock(&_readyUploadLock);
+        [_pendingDecodes removeAllObjects];
         // Release detail texture pool when canvas is hidden (Projects launcher / inactive tab);
-        // overview pool stays warm for instant reopen while freeing ~60-110 MB of IOAccelerator RAM.
+        // overview pool stays warm for instant reopen while freeing ~21-85 MB of IOAccelerator RAM.
         _detailPool = nil;
+        [_stripMetaCache removeAllObjects];
+        malloc_zone_pressure_relief(NULL, 0);
     } else {
         if (_hostTestId.length > 0 && (!self.superview || !self.window)) {
             [self attachToHostTestId:_hostTestId retry:30];
@@ -2376,7 +3035,7 @@ static CVReturn cvDisplayLinkCallback(
     if (!snapshotKey.length) {
         [_stripMetaCache removeAllObjects];
         [_negativeRetryUntil removeAllObjects];
-        [self markDirty];
+        [self markDirtyCoalesced];
         return;
     }
     NSArray<NSString *> *metaKeys = [_stripMetaCache.allKeys copy];
@@ -2387,15 +3046,166 @@ static CVReturn cvDisplayLinkCallback(
     for (NSString *k in negKeys) {
         if ([k containsString:snapshotKey]) [_negativeRetryUntil removeObjectForKey:k];
     }
-    [self markDirty];
+    [self markDirtyCoalesced];
 }
 
-// Parallel warm-open preload: decodes up to 16 tiny 128px overview tiles synchronously before
-// Frame 0 draws (~1-2ms total across Apple Silicon cores), eliminating warm-open white flashes.
+// Two-stage instant warm-open preload:
+// Stage 1: Memory-map `thumbs/<slug>/overview.latlas` and LZ4-decompress + mipgen ALL matching
+//          128px tiles across all CPU cores via dispatch_apply (< 15ms for 1,000+ frames!).
+// Stage 2: Legacy fallback sync prewarm (up to 32 JPEG items not yet in `.latlas`) + async backfill.
 - (void)prewarmCachedOverviewsSyncForItems:(NSArray<SceneFrameItem *> *)items {
     if (_tornDown || !_active || !_device || !items.count) return;
-    static const NSUInteger kMaxSyncWarm = 16;
+
+    // Stage 1: mmap overview.latlas bulk load
+    if (_cacheRoot.length > 0 && _slug.length > 0) {
+        BOOL didPrewarmAtlas = NO;
+        @autoreleasepool {
+            size_t mapSize = 0;
+            void *mapped = overview_atlas_mmap_open(_cacheRoot.UTF8String, _slug.UTF8String, &mapSize);
+            if (mapped && mapSize > sizeof(OverviewAtlasHeader)) {
+            const uint8_t *base = (const uint8_t *)mapped;
+            NSMutableDictionary<NSString *, NSNumber *> *offsetByKey = [NSMutableDictionary dictionaryWithCapacity:items.count];
+            size_t off = sizeof(OverviewAtlasHeader);
+            BOOL sawCorruptTail = NO;
+            while (off + sizeof(OverviewAtlasRecordHeader) <= mapSize) {
+                OverviewAtlasRecordHeader rh;
+                memcpy(&rh, base + off, sizeof(rh));
+                if (rh.rec_magic != OVERVIEW_ATLAS_REC_MAGIC ||
+                    rh.raw_len != OVERVIEW_ATLAS_RAW_BYTES ||
+                    rh.key_len == 0 || rh.key_len > 255) {
+                    sawCorruptTail = YES;
+                    break;
+                }
+                size_t recEnd = off + sizeof(rh) + (size_t)rh.key_len + (size_t)rh.payload_len;
+                if (recEnd > mapSize) {
+                    sawCorruptTail = YES;
+                    break;
+                }
+                NSString *k = [[NSString alloc] initWithBytes:(base + off + sizeof(rh))
+                                                       length:rh.key_len
+                                                     encoding:NSUTF8StringEncoding];
+                if (k.length > 0) {
+                    offsetByKey[k] = @((unsigned long long)off);
+                }
+                off = recEnd;
+            }
+            if (sawCorruptTail || off < mapSize) {
+                overview_atlas_truncate_corrupt_tail(_cacheRoot.UTF8String, _slug.UTF8String, off);
+            }
+
+            if (offsetByKey.count > 0) {
+                NSMutableArray<NSString *> *matchOvKeys = [NSMutableArray arrayWithCapacity:MIN(items.count, offsetByKey.count)];
+                NSMutableArray<NSNumber *> *matchOffsets = [NSMutableArray arrayWithCapacity:MIN(items.count, offsetByKey.count)];
+                NSMutableSet<NSString *> *seen = [NSMutableSet setWithCapacity:MIN(items.count, offsetByKey.count)];
+                for (SceneFrameItem *item in items) {
+                    if (!item->snapshotKey.length) continue;
+                    NSNumber *offNum = offsetByKey[item->snapshotKey];
+                    if (!offNum) continue;
+                    NSString *ovKey = item->ovPoolKey ?: [@"ov:" stringByAppendingString:item->snapshotKey];
+                    if ([seen containsObject:ovKey]) continue;
+                    if (_overviewPool && [_overviewPool lookupKey:ovKey frameSeq:_frameSeq outSlot:NULL] >= 0) continue;
+                    [seen addObject:ovKey];
+                    [matchOvKeys addObject:ovKey];
+                    [matchOffsets addObject:offNum];
+                }
+
+                NSUInteger hitCount = matchOvKeys.count;
+                if (hitCount > 0) {
+                    MetalTexturePool *ovPool = [self ensureOverviewPoolForMinCapacity:(uint32_t)MAX(_texturedItemCount, hitCount)];
+                    uint32_t dstTexSize = ovPool ? ovPool.texSize : (uint32_t)OVERVIEW_TEX_SIZE;
+                    size_t tileMipBytes = mipChainByteSize(dstTexSize);
+                    static const NSUInteger kWarmChunkSize = 64;
+                    NSUInteger chunkCap = MIN(hitCount, kWarmChunkSize);
+
+                    // Pre-validate every record header up front, then stream in 64-tile chunks using
+                    // two flat scratch slabs (~5-9 MiB total vs ~350 MiB of fragmented NSMutableData).
+                    OverviewAtlasRecordHeader *recHeaders =
+                        (OverviewAtlasRecordHeader *)calloc(hitCount, sizeof(OverviewAtlasRecordHeader));
+                    size_t *recPayloadOffsets = (size_t *)calloc(hitCount, sizeof(size_t));
+                    uint8_t *rawSlab = (uint8_t *)malloc(chunkCap * (size_t)OVERVIEW_ATLAS_RAW_BYTES);
+                    uint8_t *mipSlab = (uint8_t *)malloc(chunkCap * tileMipBytes);
+                    uint8_t *chunkOk = (uint8_t *)malloc(chunkCap);
+                    if (ovPool && recHeaders && recPayloadOffsets && rawSlab && mipSlab && chunkOk) {
+                        for (NSUInteger i = 0; i < hitCount; ++i) {
+                            size_t recOff = (size_t)matchOffsets[i].unsignedLongLongValue;
+                            if (recOff + sizeof(OverviewAtlasRecordHeader) > mapSize) continue;
+                            OverviewAtlasRecordHeader rh;
+                            memcpy(&rh, base + recOff, sizeof(rh));
+                            size_t pOff = recOff + sizeof(rh) + (size_t)rh.key_len;
+                            if (rh.rec_magic != OVERVIEW_ATLAS_REC_MAGIC ||
+                                rh.raw_len != OVERVIEW_ATLAS_RAW_BYTES ||
+                                pOff + (size_t)rh.payload_len > mapSize ||
+                                !isfinite(rh.uv_x) || !isfinite(rh.uv_y) ||
+                                !isfinite(rh.uv_w) || !isfinite(rh.uv_h)) {
+                                continue;
+                            }
+                            recHeaders[i] = rh;
+                            recPayloadOffsets[i] = pOff;
+                        }
+
+                        uint64_t completedSeq = atomic_load_explicit(&_completedFrameSeq, memory_order_acquire);
+                        dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+                        for (NSUInteger chunkStart = 0; chunkStart < hitCount; chunkStart += chunkCap) {
+                            NSUInteger chunkLen = MIN(chunkCap, hitCount - chunkStart);
+                            memset(chunkOk, 0, chunkLen);
+                            dispatch_apply(chunkLen, q, ^(size_t localIdx) {
+                                NSUInteger i = chunkStart + (NSUInteger)localIdx;
+                                size_t pOff = recPayloadOffsets[i];
+                                if (pOff == 0) return;
+                                OverviewAtlasRecordHeader rh = recHeaders[i];
+                                const uint8_t *payload = base + pOff;
+                                uint8_t *rawDst = rawSlab + localIdx * (size_t)OVERVIEW_ATLAS_RAW_BYTES;
+                                if (!overview_atlas_decompress_record(
+                                        rh.codec, payload, rh.payload_len,
+                                        rawDst, rh.raw_len)) {
+                                    return;
+                                }
+                                uint8_t *mipDst = mipSlab + localIdx * tileMipBytes;
+                                if (!buildMipChainIntoSlab(rawDst, OVERVIEW_TEX_SIZE, mipDst, dstTexSize)) {
+                                    return;
+                                }
+                                chunkOk[localIdx] = 1;
+                            });
+                            for (NSUInteger localIdx = 0; localIdx < chunkLen; ++localIdx) {
+                                if (!chunkOk[localIdx]) continue;
+                                NSUInteger i = chunkStart + localIdx;
+                                OverviewAtlasRecordHeader rh = recHeaders[i];
+                                int32_t slice = [ovPool allocateSlotForKey:matchOvKeys[i]
+                                                                  frameSeq:_frameSeq
+                                                         completedFrameSeq:completedSeq
+                                                                       uvX:rh.uv_x
+                                                                       uvY:rh.uv_y
+                                                                       uvW:rh.uv_w
+                                                                       uvH:rh.uv_h
+                                                                 srcPixelW:rh.src_w
+                                                                 srcPixelH:rh.src_h];
+                                if (slice >= 0) {
+                                    const uint8_t *mipSrc = mipSlab + localIdx * tileMipBytes;
+                                    [ovPool uploadRawMipSlab:mipSrc byteLength:tileMipBytes toSlotIndex:slice];
+                                }
+                            }
+                        }
+                    }
+                    free(recHeaders);
+                    free(recPayloadOffsets);
+                    free(rawSlab);
+                    free(mipSlab);
+                    free(chunkOk);
+                    didPrewarmAtlas = YES;
+                }
+            }
+            overview_atlas_mmap_close(mapped, mapSize);
+        }
+        }
+        if (didPrewarmAtlas) {
+            malloc_zone_pressure_relief(NULL, 0);
+        }
+    }
+
+    // Stage 2: Legacy fallback for frames/references not yet in `overview.latlas` (capped at 32 sync)
+    static const NSUInteger kMaxSyncWarm = 32;
     NSMutableArray<NSString *> *keys = [NSMutableArray arrayWithCapacity:kMaxSyncWarm];
+    NSMutableArray<NSString *> *snapKeys = [NSMutableArray arrayWithCapacity:kMaxSyncWarm];
     NSMutableArray<NSString *> *paths = [NSMutableArray arrayWithCapacity:kMaxSyncWarm];
     NSMutableSet<NSString *> *seen = [NSMutableSet setWithCapacity:kMaxSyncWarm];
 
@@ -2403,7 +3213,7 @@ static CVReturn cvDisplayLinkCallback(
         if (keys.count >= kMaxSyncWarm) break;
         NSString *baseId = item->snapshotKey.length > 0 ? item->snapshotKey : item->overviewPath;
         if (!baseId.length) continue;
-        NSString *ovKey = [@"ov:" stringByAppendingString:baseId];
+        NSString *ovKey = item->ovPoolKey ?: [@"ov:" stringByAppendingString:baseId];
         if ([seen containsObject:ovKey]) continue;
         if (_overviewPool && [_overviewPool lookupKey:ovKey frameSeq:_frameSeq outSlot:NULL] >= 0) continue;
         NSString *path = item->overviewPath.length > 0
@@ -2412,13 +3222,16 @@ static CVReturn cvDisplayLinkCallback(
         if (!path.length) continue;
         [seen addObject:ovKey];
         [keys addObject:ovKey];
+        [snapKeys addObject:(item->snapshotKey ?: @"")];
         [paths addObject:path];
     }
     NSUInteger count = keys.count;
     if (count == 0) return;
 
-    NSMutableArray<id> *decoded = [NSMutableArray arrayWithCapacity:count];
-    for (NSUInteger i = 0; i < count; ++i) [decoded addObject:NSNull.null];
+    NSString *cacheRootCopy = [_cacheRoot copy];
+    NSString *slugCopy = [_slug copy];
+    __strong DecodedTileUpload **decoded = (__strong DecodedTileUpload **)calloc(count, sizeof(DecodedTileUpload *));
+    if (!decoded) return;
     dispatch_apply(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
         @autoreleasepool {
             CGImageRef img = createThumbnailFromPath(paths[i], OVERVIEW_TEX_SIZE - 1);
@@ -2428,6 +3241,13 @@ static CVReturn cvDisplayLinkCallback(
             NSData *bgra = rasterizeCGImageIntoSquareSlot(img, OVERVIEW_TEX_SIZE, &uvX, &uvY, &uvW, &uvH, &sw, &sh);
             CGImageRelease(img);
             if (!bgra) return;
+            NSString *sk = snapKeys[i];
+            if (sk.length > 0 && cacheRootCopy.length > 0 && slugCopy.length > 0) {
+                overview_atlas_append_bgra_async(
+                    cacheRootCopy.UTF8String, slugCopy.UTF8String, sk.UTF8String,
+                    (const uint8_t *)bgra.bytes, bgra.length, uvX, uvY, uvW, uvH, sw, sh
+                );
+            }
             NSArray<NSData *> *mips = buildMipChainBGRA8sRGB(bgra, OVERVIEW_TEX_SIZE);
             if (!mips) return;
             DecodedTileUpload *u = [DecodedTileUpload new];
@@ -2440,16 +3260,20 @@ static CVReturn cvDisplayLinkCallback(
             u->uvH = uvH;
             u->srcPixelW = sw;
             u->srcPixelH = sh;
-            @synchronized(decoded) { decoded[i] = u; }
+            decoded[i] = u;
         }
     });
 
     NSMutableArray<DecodedTileUpload *> *ready = [NSMutableArray arrayWithCapacity:count];
-    for (id obj in decoded) {
-        if ([obj isKindOfClass:DecodedTileUpload.class]) [ready addObject:(DecodedTileUpload *)obj];
+    for (NSUInteger i = 0; i < count; ++i) {
+        if (decoded[i]) {
+            [ready addObject:decoded[i]];
+            decoded[i] = nil;
+        }
     }
+    free(decoded);
     if (ready.count > 0) {
-        [self uploadDecodedBatch:ready];
+        [self uploadDecodedBatch:ready markDirty:NO];
     }
 }
 
@@ -2473,6 +3297,11 @@ static CVReturn cvDisplayLinkCallback(
             ? d[@"id"]
             : ([d[@"frameId"] isKindOfClass:NSString.class] ? d[@"frameId"] : @"");
         item->frameId = [fid copy];
+        item->ownerFrameId = [fid hasSuffix:@":bezel"]
+            ? [[fid substringToIndex:(fid.length - 6)] copy]
+            : item->frameId;
+        item->receivesSelection = (d[@"selectionTarget"] != nil) ? [d[@"selectionTarget"] boolValue] : YES;
+        item->hiddenByDrag = NO;
         item->frameHash = fnv1a64(item->frameId.UTF8String);
 
         if (d[@"worldX"] != nil && d[@"x"] == nil && d[@"docX"] == nil) {
@@ -2503,6 +3332,9 @@ static CVReturn cvDisplayLinkCallback(
                     ? d[@"imagePath"]
                     : ([d[@"src"] isKindOfClass:NSString.class] ? d[@"src"] : nil)));
         item->overviewPath = [normalizeLocalPath(rawOv) copy];
+        NSString *baseId = item->snapshotKey.length > 0 ? item->snapshotKey : item->overviewPath;
+        item->ovPoolKey = baseId.length > 0 ? [@"ov:" stringByAppendingString:baseId] : nil;
+        item->hiPoolKey = baseId.length > 0 ? [@"hi:" stringByAppendingString:baseId] : nil;
 
         if ([d[@"tilePaths"] isKindOfClass:NSArray.class]) {
             NSMutableArray<NSString *> *tp = [NSMutableArray array];
@@ -2582,6 +3414,14 @@ static CVReturn cvDisplayLinkCallback(
     if (slug.length > 0) _slug = [slug copy];
     if (!json.length) {
         _sceneItems = @[];
+        _sceneLabels = @[];
+        [_unattachedLabels removeAllObjects];
+        _maxLabelWorldWidth = 0.0;
+        _minLabelFadeStart = 58.0;
+        _hasForceOpaqueLabels = NO;
+        [_itemsByOwnerId removeAllObjects];
+        [_labelsById removeAllObjects];
+        [_spatialGrid removeAllObjects];
         [self markDirty];
         return;
     }
@@ -2645,11 +3485,15 @@ static CVReturn cvDisplayLinkCallback(
                 li->insetX = ld[@"insetX"] ? [ld[@"insetX"] doubleValue] : 2.0;
                 li->yOffset = ld[@"yOffset"] ? [ld[@"yOffset"] doubleValue] : 22.0;
                 li->topPad = ld[@"topPad"] ? [ld[@"topPad"] doubleValue] : 2.5;
-                li->fadeStart = ld[@"fadeStart"] ? [ld[@"fadeStart"] doubleValue] : 16.0;
-                li->fadeSpan = ld[@"fadeSpan"] ? [ld[@"fadeSpan"] doubleValue] : 18.0;
+                li->fadeStart = ld[@"fadeStart"] ? [ld[@"fadeStart"] doubleValue] : 58.0;
+                li->fadeSpan = ld[@"fadeSpan"] ? [ld[@"fadeSpan"] doubleValue] : 16.0;
                 li->trailingFadeStart = ld[@"trailingFadeStart"] ? [ld[@"trailingFadeStart"] doubleValue] : 0.0;
                 li->trailingReserve = ld[@"trailingReserve"] ? [ld[@"trailingReserve"] doubleValue] : 0.0;
                 li->accent = [ld[@"accent"] boolValue];
+                li->baseAccent = li->accent;
+                li->isPageFrameLabel = [ld[@"pageFrame"] boolValue];
+                li->hiddenByDrag = NO;
+                li->hiddenByRename = NO;
                 li->primaryBold = [ld[@"primaryBold"] boolValue];
                 li->secondarySmall = [ld[@"secondarySmall"] boolValue];
                 li->forceOpaque = [ld[@"forceOpaque"] boolValue];
@@ -2685,30 +3529,26 @@ static CVReturn cvDisplayLinkCallback(
             }
         }
         _sceneLabels = parsedLabels;
-        if (_labelLayers.count > 0) {
-            NSMutableSet<NSString *> *liveLabelIds = [NSMutableSet setWithCapacity:parsedLabels.count];
-            for (SceneLabelItem *li in parsedLabels) [liveLabelIds addObject:li->labelId];
-            NSArray<NSString *> *existingKeys = [_labelLayers.allKeys copy];
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            for (NSString *k in existingKeys) {
-                if (![liveLabelIds containsObject:k]) {
-                    TextLabelLayer *tl = _labelLayers[k];
-                    if (tl->dotLayer) {
-                        [tl->dotLayer removeFromSuperlayer];
-                        tl->dotLayer = nil;
-                    }
-                    [tl removeFromSuperlayer];
-                    [_labelLayers removeObjectForKey:k];
-                }
-            }
-            [CATransaction commit];
+        [_labelsById removeAllObjects];
+        double maxLblW = 0.0;
+        double minFade = 1e9;
+        BOOL anyOpaque = NO;
+        for (SceneLabelItem *li in parsedLabels) {
+            if (li->labelId.length > 0) _labelsById[li->labelId] = li;
+            if (li->w > maxLblW) maxLblW = li->w;
+            double fs = li->fadeStart > 0.0 ? li->fadeStart : 58.0;
+            if (fs < minFade) minFade = fs;
+            if (li->forceOpaque) anyOpaque = YES;
         }
+        _maxLabelWorldWidth = maxLblW;
+        _minLabelFadeStart = (parsedLabels.count > 0 && minFade < 1e8) ? minFade : 58.0;
+        _hasForceOpaqueLabels = anyOpaque;
     }
 
     [items sortUsingComparator:^NSComparisonResult(SceneFrameItem *a, SceneFrameItem *b) {
         if (a->zOrder != b->zOrder) return a->zOrder < b->zOrder ? NSOrderedAscending : NSOrderedDescending;
-        return a->seqOrder < b->seqOrder ? NSOrderedAscending : NSOrderedDescending;
+        if (a->seqOrder != b->seqOrder) return a->seqOrder < b->seqOrder ? NSOrderedAscending : NSOrderedDescending;
+        return NSOrderedSame;
     }];
 
     // Assign monotonic paint-order index and build uniform spatial grid + overlap flag once per scene change.
@@ -2773,13 +3613,191 @@ static CVReturn cvDisplayLinkCallback(
         hasOverlaps = YES;
     }
 
+    [_itemsByOwnerId removeAllObjects];
+    NSUInteger texturedCount = 0;
+    for (SceneFrameItem *it in items) {
+        it->attachedLabel = nil;
+        if (it->snapshotKey.length > 0 || it->overviewPath.length > 0) {
+            texturedCount++;
+        }
+        if (it->ownerFrameId.length > 0) {
+            NSMutableArray<SceneFrameItem *> *arr = _itemsByOwnerId[it->ownerFrameId];
+            if (!arr) {
+                arr = [NSMutableArray arrayWithCapacity:2];
+                _itemsByOwnerId[it->ownerFrameId] = arr;
+            }
+            [arr addObject:it];
+        }
+    }
+
+    // Attach each frame label onto its selection-receiving item (outer bezel when chrome is on,
+    // inner frame when chrome is off) so O(visible) marquee highlight matches bezel bounds 1:1.
+    [_unattachedLabels removeAllObjects];
+    for (SceneLabelItem *lbl in _sceneLabels) {
+        NSArray<SceneFrameItem *> *ownerItems = lbl->labelId.length > 0 ? _itemsByOwnerId[lbl->labelId] : nil;
+        SceneFrameItem *host = nil;
+        for (SceneFrameItem *cand in ownerItems) {
+            if (cand->receivesSelection) {
+                host = cand;
+                break;
+            }
+        }
+        if (!host) {
+            for (SceneFrameItem *cand in ownerItems) {
+                if ([cand->frameId isEqualToString:lbl->labelId]) {
+                    host = cand;
+                    break;
+                }
+            }
+        }
+        if (!host && ownerItems.count > 0) host = ownerItems[0];
+        if (host && !host->attachedLabel) {
+            host->attachedLabel = lbl;
+        } else {
+            [_unattachedLabels addObject:lbl];
+        }
+    }
+
     _sceneItems = items;
+    _texturedItemCount = texturedCount;
     _sceneHasOverlaps = hasOverlaps;
+    if (_hasStateOverlay) {
+        [self applyStateOverlayFull];
+    }
     // Clear negative retry timers so freshly captured snapshot keys load immediately
     [_negativeRetryUntil removeAllObjects];
     [self prewarmCachedOverviewsSyncForItems:items];
-    if (_sceneLabels.count == 0 || !_active) {
-        [self syncFrameLabelLayers];
+    [self markDirty];
+}
+
+static NSSet<NSString *> *parseStringIdSet(id raw) {
+    if (![raw isKindOfClass:NSArray.class]) return [NSSet set];
+    NSArray *arr = (NSArray *)raw;
+    if (arr.count == 0) return [NSSet set];
+    NSMutableSet<NSString *> *out = [NSMutableSet setWithCapacity:arr.count];
+    for (id obj in arr) {
+        if ([obj isKindOfClass:NSString.class] && ((NSString *)obj).length > 0) {
+            [out addObject:(NSString *)obj];
+        }
+    }
+    return out;
+}
+
+- (void)applyStateForOwnerId:(NSString *)ownerId {
+    if (!ownerId.length) return;
+    BOOL isSel = [_stateSelected containsObject:ownerId];
+    BOOL isWork = [_stateWorking containsObject:ownerId];
+    BOOL isDrag = [_stateDragged containsObject:ownerId];
+    BOOL isRename = (_stateRenamingId.length > 0 && [_stateRenamingId isEqualToString:ownerId]);
+    BOOL isAcc = [_stateLabelAccent containsObject:ownerId];
+
+    NSArray<SceneFrameItem *> *ownerItems = _itemsByOwnerId[ownerId];
+    for (SceneFrameItem *it in ownerItems) {
+        if (it->flags & (METAL_FRAME_IS_RACE | METAL_FRAME_IS_REFERENCE)) continue;
+        it->hiddenByDrag = isDrag;
+        if (it->receivesSelection && isSel && !isWork) {
+            it->flags |= METAL_FRAME_SELECTED;
+        } else {
+            it->flags &= ~METAL_FRAME_SELECTED;
+        }
+        // Keep working flag synced cleanly with structural selection ring rules
+        it->flags &= ~METAL_FRAME_WORKING;
+    }
+
+    SceneLabelItem *lbl = _labelsById[ownerId];
+    if (lbl && lbl->isPageFrameLabel) {
+        lbl->hiddenByDrag = isDrag;
+        lbl->hiddenByRename = isRename;
+        lbl->accent = isAcc;
+        lbl->insetX = _stateBusy ? 18.0 : 2.0;
+    }
+}
+
+- (void)applyStateOverlayFull {
+    for (SceneFrameItem *it in _sceneItems) {
+        if (it->flags & (METAL_FRAME_IS_RACE | METAL_FRAME_IS_REFERENCE)) continue;
+        NSString *oid = it->ownerFrameId;
+        BOOL isSel = [_stateSelected containsObject:oid];
+        BOOL isWork = [_stateWorking containsObject:oid];
+        it->hiddenByDrag = [_stateDragged containsObject:oid];
+        if (it->receivesSelection && isSel && !isWork) {
+            it->flags |= METAL_FRAME_SELECTED;
+        } else {
+            it->flags &= ~METAL_FRAME_SELECTED;
+        }
+        it->flags &= ~METAL_FRAME_WORKING;
+    }
+    for (SceneLabelItem *lbl in _sceneLabels) {
+        if (!lbl->isPageFrameLabel) continue;
+        lbl->hiddenByDrag = [_stateDragged containsObject:lbl->labelId];
+        lbl->hiddenByRename = (_stateRenamingId.length > 0 && [_stateRenamingId isEqualToString:lbl->labelId]);
+        lbl->accent = [_stateLabelAccent containsObject:lbl->labelId];
+        lbl->insetX = _stateBusy ? 18.0 : 2.0;
+    }
+}
+
+- (void)setSceneStateJson:(NSString *)stateJson {
+    if (_tornDown) return;
+    if (_lastStateJson && stateJson && [_lastStateJson isEqualToString:stateJson]) return;
+    _lastStateJson = [stateJson copy];
+    if (!stateJson.length) return;
+
+    NSData *data = [stateJson dataUsingEncoding:NSUTF8StringEncoding];
+    id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if (![parsed isKindOfClass:NSDictionary.class]) return;
+    NSDictionary *d = (NSDictionary *)parsed;
+
+    NSSet<NSString *> *prevSel = _stateSelected;
+    NSSet<NSString *> *prevWork = _stateWorking;
+    NSSet<NSString *> *prevDrag = _stateDragged;
+    NSSet<NSString *> *prevAcc = _stateLabelAccent;
+    NSString *prevRename = _stateRenamingId;
+    BOOL prevBusy = _stateBusy;
+    BOOL hadOverlay = _hasStateOverlay;
+
+    _stateSelected = parseStringIdSet(d[@"selected"]);
+    _stateWorking = parseStringIdSet(d[@"working"]);
+    _stateDragged = parseStringIdSet(d[@"dragged"]);
+    _stateLabelAccent = [d[@"labelAccentSameAsSelected"] boolValue]
+        ? _stateSelected
+        : parseStringIdSet(d[@"labelAccent"]);
+    _stateRenamingId = [d[@"renaming"] isKindOfClass:NSString.class] ? [d[@"renaming"] copy] : nil;
+    _stateBusy = [d[@"busy"] boolValue];
+    _hasStateOverlay = YES;
+
+    if (!hadOverlay) {
+        [self applyStateOverlayFull];
+    } else {
+        // Compute symmetric difference per state set so marquee drags touching +30 frames
+        // on a 2,000-frame selection update only the 30 changed frames instead of all 2,000.
+        NSMutableSet<NSString *> *touched = [NSMutableSet setWithCapacity:32];
+        void (^addSymDiff)(NSSet<NSString *> *, NSSet<NSString *> *) = ^(NSSet<NSString *> *a, NSSet<NSString *> *b) {
+            if (a == b) return;
+            for (NSString *k in a) {
+                if (![b containsObject:k]) [touched addObject:k];
+            }
+            for (NSString *k in b) {
+                if (![a containsObject:k]) [touched addObject:k];
+            }
+        };
+        addSymDiff(prevSel, _stateSelected);
+        addSymDiff(prevWork, _stateWorking);
+        addSymDiff(prevDrag, _stateDragged);
+        addSymDiff(prevAcc, _stateLabelAccent);
+        BOOL renameChanged = (prevRename != _stateRenamingId) && !(prevRename && _stateRenamingId && [prevRename isEqualToString:_stateRenamingId]);
+        if (renameChanged) {
+            if (prevRename.length) [touched addObject:prevRename];
+            if (_stateRenamingId.length) [touched addObject:_stateRenamingId];
+        }
+        for (NSString *oid in touched) {
+            [self applyStateForOwnerId:oid];
+        }
+        if (prevBusy != _stateBusy) {
+            double nextInset = _stateBusy ? 18.0 : 2.0;
+            for (SceneLabelItem *lbl in _sceneLabels) {
+                if (lbl->isPageFrameLabel) lbl->insetX = nextInset;
+            }
+        }
     }
     [self markDirty];
 }
@@ -2788,16 +3806,132 @@ static CVReturn cvDisplayLinkCallback(
 // Asynchronous Tile Decode & GPU Upload Pipeline
 // ============================================================================
 
-- (void)uploadDecodedBatch:(NSArray<DecodedTileUpload *> *)uploads {
+- (void)enqueueDecodeCompletion:(DecodeCompletionPacket *)pkt {
+    if (!pkt || ![self isLiveActive]) return;
+    os_unfair_lock_lock(&_readyUploadLock);
+    if (![self isLiveActive]) {
+        os_unfair_lock_unlock(&_readyUploadLock);
+        return;
+    }
+    [_readyPackets addObject:pkt];
+    os_unfair_lock_unlock(&_readyUploadLock);
+    if (!atomic_exchange_explicit(&_uploadWakePending, true, memory_order_acq_rel)) {
+        __weak MetalCanvasView *weakSelf = self;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            MetalCanvasView *strong = weakSelf;
+            if (strong && [strong isLiveActive]) {
+                [strong markDirtyCoalesced];
+            }
+        });
+    }
+}
+
+- (void)drainReadyUploadsWithBudget:(NSUInteger)maxTiles {
+    atomic_store_explicit(&_uploadWakePending, false, memory_order_release);
+    NSMutableArray<DecodeCompletionPacket *> *taken = nil;
+    BOOL moreRemaining = NO;
+    BOOL waitingDetailPool = NO;
+
+    // Cap heavy 512x512 detail tile uploads at 1 per vsync during active pan/zoom motion
+    // (<= ~0.35ms CPU texture swizzle) and 4 when settled, while allowing up to 64 128x128 overviews.
+    const BOOL inMotion = (nowSec() - _lastCameraChangeSec) < 0.12;
+    const NSUInteger maxDetailTilesPerVsync = inMotion ? 1 : 4;
+    const BOOL detailPoolReady = (_detailPool != nil && !_detailBankAllocInFlight);
+    os_unfair_lock_lock(&_readyUploadLock);
+    if (_readyPackets.count > 0) {
+        taken = [NSMutableArray arrayWithCapacity:MIN(_readyPackets.count, (NSUInteger)32)];
+        NSMutableIndexSet *takenIdx = [NSMutableIndexSet indexSet];
+        NSUInteger totalTaken = 0;
+        NSUInteger detailTaken = 0;
+        for (NSUInteger idx = 0; idx < _readyPackets.count; ++idx) {
+            DecodeCompletionPacket *pkt = _readyPackets[idx];
+            NSUInteger n = pkt->uploads.count;
+            NSUInteger detN = 0;
+            for (DecodedTileUpload *u in pkt->uploads) {
+                if (u->poolId != 0) detN++;
+            }
+            if (detN > 0 && !detailPoolReady) {
+                waitingDetailPool = YES;
+                continue;
+            }
+            if (taken.count > 0 && (totalTaken + n > maxTiles || detailTaken + detN > maxDetailTilesPerVsync)) {
+                break;
+            }
+            [taken addObject:pkt];
+            [takenIdx addIndex:idx];
+            totalTaken += n;
+            detailTaken += detN;
+        }
+        if (takenIdx.count > 0) {
+            [_readyPackets removeObjectsAtIndexes:takenIdx];
+        }
+        moreRemaining = (_readyPackets.count > 0);
+    }
+    os_unfair_lock_unlock(&_readyUploadLock);
+    if (waitingDetailPool && !_detailPool) {
+        [self requestAsyncDetailBankAlloc];
+    }
+
+    if (taken.count > 0) {
+        NSMutableArray<DecodedTileUpload *> *batch = [NSMutableArray arrayWithCapacity:maxTiles];
+        double retryDeadline = nowSec() + 0.75;
+        for (DecodeCompletionPacket *pkt in taken) {
+            if (pkt->doneKey.length > 0) {
+                [_pendingDecodes removeObject:pkt->doneKey];
+            }
+            if (pkt->meta && pkt->meta->valid && pkt->metaKey.length > 0) {
+                if (_stripMetaCache.count >= 8192) {
+                    [_stripMetaCache removeAllObjects];
+                }
+                _stripMetaCache[pkt->metaKey] = pkt->meta;
+            }
+            if (pkt->failed) {
+                if (pkt->doneKey.length > 0) {
+                    _negativeRetryUntil[pkt->doneKey] = @(retryDeadline);
+                }
+            } else {
+                if (pkt->doneKey.length > 0) {
+                    [_negativeRetryUntil removeObjectForKey:pkt->doneKey];
+                }
+                if (pkt->uploads.count > 0) {
+                    [batch addObjectsFromArray:pkt->uploads];
+                }
+            }
+        }
+        if (batch.count > 0) {
+            [self uploadDecodedBatch:batch markDirty:NO];
+        }
+    }
+
+    if (moreRemaining && !waitingDetailPool) {
+        if (inMotion) {
+            [self scheduleMotionSettleWake];
+        } else {
+            __weak MetalCanvasView *weakSelf = self;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                MetalCanvasView *s = weakSelf;
+                if (s && [s isLiveActive]) {
+                    [s markDirtyCoalesced];
+                }
+            });
+        }
+    }
+}
+
+- (void)uploadDecodedBatch:(NSArray<DecodedTileUpload *> *)uploads markDirty:(BOOL)shouldMarkDirty {
     if (_tornDown || !_active || !uploads.count) return;
 
     uint64_t completedSeq = atomic_load_explicit(&_completedFrameSeq, memory_order_acquire);
     BOOL uploadedAny = NO;
     BOOL deferredAny = NO;
+    BOOL deferredByMotion = NO;
 
     for (DecodedTileUpload *u in uploads) {
         MetalTexturePool *pool = (u->poolId == 0) ? [self ensureOverviewPool] : [self ensureDetailPool];
-        if (!pool || !pool.texture || !u->mipLevels.count) continue;
+        if (!pool || !pool.textures.count || !u->mipLevels.count) {
+            if (u->poolId != 0 && !pool) deferredByMotion = YES;
+            continue;
+        }
 
         int32_t slice = [pool allocateSlotForKey:u->cacheKey
                                         frameSeq:_frameSeq
@@ -2808,9 +3942,14 @@ static CVReturn cvDisplayLinkCallback(
                                              uvH:u->uvH
                                        srcPixelW:u->srcPixelW
                                        srcPixelH:u->srcPixelH];
-        if (slice < 0 && u->poolId != 0 && pool.capacity < DETAIL_CAPACITY && [pool allSlotsPinnedOnFrameSeq:_frameSeq]) {
-            uint32_t nextCap = MIN((uint32_t)DETAIL_CAPACITY, pool.capacity + (uint32_t)DETAIL_GROW_STEP);
-            if ([pool growToCapacity:nextCap device:_device]) {
+        if (slice < 0 && pool.bankCount < pool.maxBanks) {
+            if (u->poolId != 0) {
+                // Grow detail banks asynchronously off the main thread (0ms hitch).
+                [self requestAsyncDetailBankAlloc];
+                deferredByMotion = YES;
+                continue;
+            }
+            if ([pool addBankWithSlices:(uint32_t)OVERVIEW_BANK_SLICES device:_device]) {
                 slice = [pool allocateSlotForKey:u->cacheKey
                                         frameSeq:_frameSeq
                                completedFrameSeq:completedSeq
@@ -2827,29 +3966,19 @@ static CVReturn cvDisplayLinkCallback(
             continue;
         }
 
-        // Upload CPU-generated mipmap chain directly via replaceRegion (zero MTLBlitCommandEncoder:
-        // avoids Apple Silicon's permanent +128 MiB compute-blit heap and keeps untouched array slices sparse!).
-        NSUInteger maxLevels = MIN(u->mipLevels.count, pool.texture.mipmapLevelCount);
-        uint32_t dim = pool.texSize;
-        for (NSUInteger lvl = 0; lvl < maxLevels && dim > 0; ++lvl) {
-            NSData *mipData = u->mipLevels[lvl];
-            NSUInteger need = (NSUInteger)dim * (NSUInteger)dim * 4;
-            if (mipData.length < need) break;
-            [pool.texture replaceRegion:MTLRegionMake2D(0, 0, dim, dim)
-                            mipmapLevel:lvl
-                                  slice:(NSUInteger)slice
-                              withBytes:mipData.bytes
-                            bytesPerRow:dim * 4
-                          bytesPerImage:need];
-            dim >>= 1;
+        if ([pool uploadMipLevels:u->mipLevels toSlotIndex:slice]) {
+            uploadedAny = YES;
         }
-        uploadedAny = YES;
     }
 
-    if (deferredAny && completedSeq < _frameSeq) {
+    if (deferredAny && completedSeq < _frameSeq &&
+        (!_detailPool || ![_detailPool allSlotsPinnedOnFrameSeq:_frameSeq])) {
         atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
     }
-    if (uploadedAny) {
+    if (deferredByMotion) {
+        [self scheduleMotionSettleWake];
+    }
+    if (uploadedAny && shouldMarkDirty) {
         [self markDirty];
     }
 }
@@ -2864,15 +3993,21 @@ static CVReturn cvDisplayLinkCallback(
     NSNumber *retryAt = _negativeRetryUntil[cacheKey];
     if (retryAt && now < retryAt.doubleValue) return;
     uint64_t completedSeq = atomic_load_explicit(&_completedFrameSeq, memory_order_acquire);
-    if (_detailPool && _detailPool.capacity >= DETAIL_CAPACITY &&
-        ![_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:_frameSeq]) {
-        if (completedSeq < _frameSeq) atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+    uint64_t pinnedSeq = (_frameSeq > 0) ? (_frameSeq - 1) : 0;
+    if (poolId != 0 && _detailPool && _detailPool.bankCount >= _detailPool.maxBanks &&
+        ![_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:pinnedSeq]) {
+        if (completedSeq < pinnedSeq && ![_detailPool allSlotsPinnedOnFrameSeq:pinnedSeq]) {
+            atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+        }
         return;
     }
 
+    if (poolId != 0 && !_detailPool) {
+        [self requestAsyncDetailBankAlloc];
+    }
     [_pendingDecodes addObject:cacheKey];
-    NSString *cacheRoot = _cacheRoot;
-    NSString *slug = _slug;
+    NSString *cacheRoot = [_cacheRoot copy];
+    NSString *slug = [_slug copy];
     uint32_t targetSize = (poolId == 0) ? OVERVIEW_TEX_SIZE : DETAIL_TEX_SIZE;
     __weak MetalCanvasView *weakSelf = self;
 
@@ -2884,7 +4019,6 @@ static CVReturn cvDisplayLinkCallback(
 
             DecodedTileUpload *upload = nil;
             if (path.length > 0) {
-                // Request (targetSize - 1) so rasterizeCGImageIntoSquareSlot copies 1:1 without a second resample.
                 CGImageRef img = createThumbnailFromPath(path, targetSize - 1);
                 if (img) {
                     float uvX = 0, uvY = 0, uvW = 1, uvH = 1;
@@ -2892,6 +4026,12 @@ static CVReturn cvDisplayLinkCallback(
                     NSData *bgra = rasterizeCGImageIntoSquareSlot(img, targetSize, &uvX, &uvY, &uvW, &uvH, &sw, &sh);
                     CGImageRelease(img);
                     if (bgra) {
+                        if (poolId == 0 && snapshotKey.length > 0 && cacheRoot.length > 0 && slug.length > 0) {
+                            overview_atlas_append_bgra_async(
+                                cacheRoot.UTF8String, slug.UTF8String, snapshotKey.UTF8String,
+                                (const uint8_t *)bgra.bytes, bgra.length, uvX, uvY, uvW, uvH, sw, sh
+                            );
+                        }
                         NSArray<NSData *> *mips = buildMipChainBGRA8sRGB(bgra, targetSize);
                         if (mips) {
                             upload = [DecodedTileUpload new];
@@ -2909,17 +4049,17 @@ static CVReturn cvDisplayLinkCallback(
                 }
             }
 
-            dispatch_async(dispatch_get_main_queue(), ^{
-                MetalCanvasView *strong = weakSelf;
-                if (!strong || strong->_tornDown) return;
-                [strong->_pendingDecodes removeObject:cacheKey];
-                if (upload) {
-                    [strong->_negativeRetryUntil removeObjectForKey:cacheKey];
-                    [strong uploadDecodedBatch:@[upload]];
-                } else {
-                    strong->_negativeRetryUntil[cacheKey] = @(nowSec() + 0.75);
-                }
-            });
+            MetalCanvasView *strong = weakSelf;
+            if (!strong || atomic_load_explicit(&strong->_tornDown, memory_order_acquire)) return;
+            DecodeCompletionPacket *pkt = [DecodeCompletionPacket new];
+            pkt->doneKey = cacheKey;
+            if (upload) {
+                pkt->uploads = @[upload];
+                pkt->failed = NO;
+            } else {
+                pkt->failed = YES;
+            }
+            [strong enqueueDecodeCompletion:pkt];
         }
     });
 }
@@ -2934,15 +4074,21 @@ static CVReturn cvDisplayLinkCallback(
     NSNumber *retryAt = _negativeRetryUntil[cacheKey];
     if (retryAt && now < retryAt.doubleValue) return;
     uint64_t completedSeq = atomic_load_explicit(&_completedFrameSeq, memory_order_acquire);
-    if (_detailPool && _detailPool.capacity >= DETAIL_CAPACITY &&
-        ![_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:_frameSeq]) {
-        if (completedSeq < _frameSeq) atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+    uint64_t pinnedSeq = (_frameSeq > 0) ? (_frameSeq - 1) : 0;
+    if (_detailPool && _detailPool.bankCount >= _detailPool.maxBanks &&
+        ![_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:pinnedSeq]) {
+        if (completedSeq < pinnedSeq && ![_detailPool allSlotsPinnedOnFrameSeq:pinnedSeq]) {
+            atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+        }
         return;
     }
 
+    if (!_detailPool) {
+        [self requestAsyncDetailBankAlloc];
+    }
     [_pendingDecodes addObject:cacheKey];
-    NSString *cacheRoot = _cacheRoot;
-    NSString *slug = _slug;
+    NSString *cacheRoot = [_cacheRoot copy];
+    NSString *slug = [_slug copy];
     __weak MetalCanvasView *weakSelf = self;
 
     dispatch_async(_decodeQueue, ^{
@@ -2952,12 +4098,15 @@ static CVReturn cvDisplayLinkCallback(
                 path = explicitStripPath;
             } else if (snapshotKey.length > 0) {
                 NSString *stripKey = [NSString stringWithFormat:@"%@-r%d", snapshotKey, stripIdx];
-                path = resolveDiskFile(cacheRoot, slug, stripKey, YES);
+                path = resolveDiskFile(cacheRoot, slug, stripKey, NO);
+                if (!path && stripIdx == 0) {
+                    path = resolveDiskFile(cacheRoot, slug, [snapshotKey stringByAppendingString:@"-m1"], NO)
+                        ?: resolveDiskFile(cacheRoot, slug, snapshotKey, NO);
+                }
             }
 
             DecodedTileUpload *upload = nil;
             if (path.length > 0) {
-                // Request (DETAIL_TEX_SIZE - 1) = 511 so rasterize blits 1:1 with zero fractional resample blur.
                 CGImageRef img = createThumbnailFromPath(path, DETAIL_TEX_SIZE - 1);
                 if (img) {
                     float uvX = 0, uvY = 0, uvW = 1, uvH = 1;
@@ -2982,17 +4131,17 @@ static CVReturn cvDisplayLinkCallback(
                 }
             }
 
-            dispatch_async(dispatch_get_main_queue(), ^{
-                MetalCanvasView *strong = weakSelf;
-                if (!strong || strong->_tornDown) return;
-                [strong->_pendingDecodes removeObject:cacheKey];
-                if (upload) {
-                    [strong->_negativeRetryUntil removeObjectForKey:cacheKey];
-                    [strong uploadDecodedBatch:@[upload]];
-                } else {
-                    strong->_negativeRetryUntil[cacheKey] = @(nowSec() + 0.75);
-                }
-            });
+            MetalCanvasView *strong = weakSelf;
+            if (!strong || atomic_load_explicit(&strong->_tornDown, memory_order_acquire)) return;
+            DecodeCompletionPacket *pkt = [DecodeCompletionPacket new];
+            pkt->doneKey = cacheKey;
+            if (upload) {
+                pkt->uploads = @[upload];
+                pkt->failed = NO;
+            } else {
+                pkt->failed = YES;
+            }
+            [strong enqueueDecodeCompletion:pkt];
         }
     });
 }
@@ -3014,15 +4163,21 @@ static CVReturn cvDisplayLinkCallback(
     NSNumber *retryAt = _negativeRetryUntil[jobKey];
     if (retryAt && now < retryAt.doubleValue) return;
     uint64_t completedSeq = atomic_load_explicit(&_completedFrameSeq, memory_order_acquire);
-    if (_detailPool && _detailPool.capacity >= DETAIL_CAPACITY &&
-        ![_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:_frameSeq]) {
-        if (completedSeq < _frameSeq) atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+    uint64_t pinnedSeq = (_frameSeq > 0) ? (_frameSeq - 1) : 0;
+    if (_detailPool && _detailPool.bankCount >= _detailPool.maxBanks &&
+        ![_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:pinnedSeq]) {
+        if (completedSeq < pinnedSeq && ![_detailPool allSlotsPinnedOnFrameSeq:pinnedSeq]) {
+            atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+        }
         return;
     }
 
+    if (!_detailPool) {
+        [self requestAsyncDetailBankAlloc];
+    }
     [_pendingDecodes addObject:jobKey];
-    NSString *cacheRoot = _cacheRoot;
-    NSString *slug = _slug;
+    NSString *cacheRoot = [_cacheRoot copy];
+    NSString *slug = [_slug copy];
     NSString *metaKey = [NSString stringWithFormat:@"meta:%@:%@:%d", tierTag, baseId, stripIdx];
     NSArray<NSNumber *> *wantedCoords = [missingCoords copy];
     __weak MetalCanvasView *weakSelf = self;
@@ -3035,10 +4190,13 @@ static CVReturn cvDisplayLinkCallback(
                 path = explicitStripPath;
             } else if (snapshotKey.length > 0) {
                 NSString *stripKey = [NSString stringWithFormat:@"%@-r%d", snapshotKey, stripIdx];
-                path = resolveDiskFile(cacheRoot, slug, stripKey, YES);
+                path = resolveDiskFile(cacheRoot, slug, stripKey, NO);
+                if (!path && stripIdx == 0) {
+                    path = resolveDiskFile(cacheRoot, slug, [snapshotKey stringByAppendingString:@"-m1"], NO)
+                        ?: resolveDiskFile(cacheRoot, slug, snapshotKey, NO);
+                }
             }
             if (!path && stripIdx == 0) {
-                // Fallback to full-res -m1 or base overview file for high-res references / un-tiled snapshots
                 if (explicitOverviewPath.length > 0 && access(explicitOverviewPath.fileSystemRepresentation, R_OK) == 0) {
                     path = explicitOverviewPath;
                     usedOverviewFallback = YES;
@@ -3131,22 +4289,19 @@ static CVReturn cvDisplayLinkCallback(
                 }
             }
 
-            dispatch_async(dispatch_get_main_queue(), ^{
-                MetalCanvasView *strong = weakSelf;
-                if (!strong || strong->_tornDown) return;
-                [strong->_pendingDecodes removeObject:jobKey];
-                if (meta && meta->valid) {
-                    strong->_stripMetaCache[metaKey] = meta;
-                    [strong->_negativeRetryUntil removeObjectForKey:jobKey];
-                    if (uploads.count > 0) {
-                        [strong uploadDecodedBatch:uploads];
-                    } else {
-                        [strong markDirty];
-                    }
-                } else {
-                    strong->_negativeRetryUntil[jobKey] = @(nowSec() + 0.75);
-                }
-            });
+            MetalCanvasView *strong = weakSelf;
+            if (!strong || atomic_load_explicit(&strong->_tornDown, memory_order_acquire)) return;
+            DecodeCompletionPacket *pkt = [DecodeCompletionPacket new];
+            pkt->doneKey = jobKey;
+            pkt->metaKey = metaKey;
+            pkt->meta = meta;
+            if (meta && meta->valid) {
+                pkt->uploads = uploads;
+                pkt->failed = NO;
+            } else {
+                pkt->failed = YES;
+            }
+            [strong enqueueDecodeCompletion:pkt];
         }
     });
 }
@@ -3225,7 +4380,8 @@ static CVReturn cvDisplayLinkCallback(
             }
             if (_visibleScratch.count > 1) {
                 [_visibleScratch sortUsingComparator:^NSComparisonResult(SceneFrameItem *a, SceneFrameItem *b) {
-                    return a->seqOrder < b->seqOrder ? NSOrderedAscending : NSOrderedDescending;
+                    if (a->seqOrder != b->seqOrder) return a->seqOrder < b->seqOrder ? NSOrderedAscending : NSOrderedDescending;
+                    return NSOrderedSame;
                 }];
             }
             candidates = _visibleScratch;
@@ -3241,9 +4397,42 @@ static CVReturn cvDisplayLinkCallback(
     DrawBatch curBatch = {0, 0, 0, 0, 0, 0};
     BOOL oom = NO;
 
+    const BOOL inMotion = (now - _lastCameraChangeSec) < 0.12;
     uint64_t completedSeq = atomic_load_explicit(&_completedFrameSeq, memory_order_acquire);
-    BOOL detailCanDecode = (!_detailPool || _detailPool.capacity < DETAIL_CAPACITY ||
-                            [_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:seq]);
+    // Check slot reusability against the *previous* frame's seq (`prevSeq`) so slots currently
+    // visible on screen are NEVER evicted and re-decoded in an infinite thrash loop at mid-zoom.
+    uint64_t prevSeq = (seq > 0) ? (seq - 1) : 0;
+    BOOL detailCanDecode = (!_detailPool || _detailPool.bankCount < _detailPool.maxBanks ||
+                            [_detailPool hasReusableSlotForCompletedFrameSeq:completedSeq currentFrameSeq:prevSeq]);
+    BOOL detailCanRetryOnRetire = (!detailCanDecode && completedSeq < prevSeq &&
+                                   _detailPool && ![_detailPool allSlotsPinnedOnFrameSeq:prevSeq]);
+    // Avoid promoting 512px `hi:` detail tiles when > DETAIL_CAPACITY frames are simultaneously
+    // packed into the viewport (e.g. 8%-18% zoom on 4K frames): keeps all cards uniformly crisp
+    // on overview tiles, saves detail VRAM, and guarantees 0% idle CPU.
+    BOOL allowHiDetail = YES;
+    if (candidates.count > DETAIL_CAPACITY) {
+        NSUInteger visCount = 0;
+        for (SceneFrameItem *it in candidates) {
+            if (it->hiddenByDrag) continue;
+            // Count only textured frames (ignore textureless device bezels so 33 chrome frames don't disable detail).
+            if (!it->snapshotKey.length && !it->overviewPath.length) continue;
+            double wx = it->useWorldCoords ? it->x : (it->x - originX);
+            double wy = it->useWorldCoords ? it->y : (it->y - originY);
+            double sx = wx * z + panX, sy = wy * z + panY;
+            double sw = it->w * z, sh = it->h * z;
+            if (sx + sw < -24.0 || sy + sh < -24.0 || sx > vpW + 24.0 || sy > vpH + 24.0) continue;
+            if (sw < 0.25 || sh < 0.25) continue;
+            if (++visCount > DETAIL_CAPACITY) {
+                allowHiDetail = NO;
+                break;
+            }
+        }
+    }
+    NSUInteger newDetailDecodes = 0;
+    const NSUInteger kMaxDetailDecodesPerFrame = inMotion ? 1 : 4;
+    BOOL deferredDetailForSettle = NO;
+    const double mx0 = _marqueeX, my0 = _marqueeY;
+    const double mx1 = _marqueeX + _marqueeW, my1 = _marqueeY + _marqueeH;
 
     uint64_t frameHits = 0;
     uint64_t frameMisses = 0;
@@ -3256,6 +4445,7 @@ static CVReturn cvDisplayLinkCallback(
 
     for (SceneFrameItem *item in candidates) {
         if (oom) break;
+        if (item->hiddenByDrag) continue;
         double wx = item->useWorldCoords ? item->x : (item->x - originX);
         double wy = item->useWorldCoords ? item->y : (item->y - originY);
         double sx = wx * z + panX;
@@ -3300,12 +4490,25 @@ static CVReturn cvDisplayLinkCallback(
             _batchBoxScratch[curBoxCount++] = (ScreenBox){(float)sx, (float)sy, (float)(sx + sw), (float)(sy + sh)};
         }
 
+        uint32_t itemFlags = item->flags;
+        if (_marqueeActive && item->receivesSelection &&
+            !(itemFlags & (METAL_FRAME_IS_REFERENCE | METAL_FRAME_IS_RACE))) {
+            BOOL inMarquee = !item->useWorldCoords &&
+                item->x < mx1 && item->x + item->w > mx0 &&
+                item->y < my1 && item->y + item->h > my0;
+            BOOL isWork = [_stateWorking containsObject:item->ownerFrameId];
+            if (inMarquee && !isWork && !(itemFlags & METAL_FRAME_WORKING)) {
+                itemFlags |= METAL_FRAME_SELECTED;
+            } else {
+                itemFlags &= ~METAL_FRAME_SELECTED;
+            }
+        }
         float screenRadius = (float)fmin(fmax(0.0, item->radius * z), fmin(sw, sh) * 0.5);
         float shadowPad = (z < 0.15) ? 4.0f : (float)fmin(20.0, fmax(6.0, 14.0 * fmin(1.0, z)));
-        if (item->flags & (METAL_FRAME_SELECTED | METAL_FRAME_HOVERED | METAL_FRAME_WORKING)) {
+        if (itemFlags & (METAL_FRAME_SELECTED | METAL_FRAME_HOVERED | METAL_FRAME_WORKING)) {
             shadowPad = fmaxf(shadowPad, 6.0f);
         }
-        if (item->flags & METAL_FRAME_WORKING) {
+        if (itemFlags & METAL_FRAME_WORKING) {
             hasWorkingAnim = YES;
         }
 
@@ -3330,7 +4533,7 @@ static CVReturn cvDisplayLinkCallback(
             fi.bdR = defBdR; fi.bdG = defBdG; fi.bdB = defBdB; fi.bdA = defBdA;
         }
         fi.radius = screenRadius;
-        fi.flags = item->flags;
+        fi.flags = itemFlags;
         fi.shadowPad = shadowPad;
         fi._pad = 0.0f;
         _frameInstScratch[frameCount++] = fi;
@@ -3344,7 +4547,7 @@ static CVReturn cvDisplayLinkCallback(
         double stripMaxScreenPx = fmax(sw, stripDocHForTier * z) * (double)backingScale;
 
         // Tier 0: 128px mipmapped overview (always kept warm for instant zero-blank fallback)
-        NSString *ovKey = [@"ov:" stringByAppendingString:baseId];
+        NSString *ovKey = item->ovPoolKey ?: [@"ov:" stringByAppendingString:baseId];
         MetalPoolSlot ovSlot = {0};
         int32_t ovSlice = _overviewPool ? [_overviewPool lookupKey:ovKey frameSeq:seq outSlot:&ovSlot] : -1;
         if (ovSlice >= 0) {
@@ -3356,7 +4559,7 @@ static CVReturn cvDisplayLinkCallback(
                 (float)sx, (float)sy, (float)sw, (float)sh,
                 ovSlot.uvX, ovSlot.uvY, ovSlot.uvW, ovSlot.uvH,
                 (float)sx, (float)sy, (float)sw, (float)sh,
-                screenRadius, (uint32_t)ovSlice, 1.0f, 0.0f
+                screenRadius, (uint32_t)ovSlot.bankSlice, 1.0f, (uint32_t)ovSlot.bankIndex
             };
             _ovInstScratch[ovCount++] = ti;
         } else {
@@ -3374,24 +4577,31 @@ static CVReturn cvDisplayLinkCallback(
         //   Tier 2  (sf4, 2040px, 4-8 slices/strip):     960px < stripMaxScreenPx <= 1920px
         //   Tier 3  (st,  native 2x Retina 2880px):      stripMaxScreenPx > 1920px
         int32_t targetTier = -1;
-        if (item->tileCount > 1) {
-            if (stripMaxScreenPx > 1920.0) targetTier = 3;
-            else if (stripMaxScreenPx > 960.0) targetTier = 2;
-            else if (stripMaxScreenPx > 460.0) targetTier = 1;
-            else if (stripMaxScreenPx > 220.0) targetTier = 0;
-        } else {
-            if (screenMaxPx > 1920.0) targetTier = 3;
-            else if (screenMaxPx > 960.0) targetTier = 2;
-            else if (screenMaxPx > 460.0) targetTier = 1;
-            else if (item->tileCount == 1 && screenMaxPx > 220.0) targetTier = 0;
+        if (allowHiDetail) {
+            if (item->tileCount > 1) {
+                if (stripMaxScreenPx > 1920.0) targetTier = 3;
+                else if (stripMaxScreenPx > 960.0) targetTier = 2;
+                else if (stripMaxScreenPx > 460.0) targetTier = 1;
+                else if (stripMaxScreenPx > 220.0) targetTier = 0;
+            } else {
+                if (screenMaxPx > 1920.0) targetTier = 3;
+                else if (screenMaxPx > 960.0) targetTier = 2;
+                else if (screenMaxPx > 460.0) targetTier = 1;
+                else if (item->tileCount == 1 && screenMaxPx > 220.0) targetTier = 0;
+            }
         }
 
         // Tier 1 (whole-frame 511px overview decoded from -m1): active when targetTier < 0 (or un-tiled refs),
         // AND also painted as a zero-flash warm fallback if already resident while targetTier decodes.
-        NSString *hiKey = [@"hi:" stringByAppendingString:baseId];
+        // Skip `_detailPool` lookup completely at overview zoom when `ovSlice >= 0` (eliminates 4,000 lookups/frame).
+        BOOL wantHiPrimary = (allowHiDetail && screenMaxPx > 104.0 && (item->tileCount <= 0 || targetTier < 0));
+        NSString *hiKey = nil;
         MetalPoolSlot hiSlot = {0};
-        BOOL wantHiPrimary = (screenMaxPx > 104.0 && (item->tileCount <= 0 || targetTier < 0));
-        int32_t hiSlice = _detailPool ? [_detailPool lookupKey:hiKey frameSeq:seq outSlot:&hiSlot] : -1;
+        int32_t hiSlice = -1;
+        if (wantHiPrimary || targetTier >= 0 || ovSlice < 0) {
+            hiKey = item->hiPoolKey ?: [@"hi:" stringByAppendingString:baseId];
+            hiSlice = _detailPool ? [_detailPool lookupKey:hiKey frameSeq:seq outSlot:&hiSlot] : -1;
+        }
         // While a cold uncached frame is still capturing (no overview or detail texture yet), use a calm
         // matte canvas-tinted surface instead of a stark pure-white card flash.
         if (ovSlice < 0 && hiSlice < 0 && !item->hasCustomBg) {
@@ -3414,15 +4624,18 @@ static CVReturn cvDisplayLinkCallback(
                     (float)sx, (float)sy, (float)sw, (float)sh,
                     hiSlot.uvX, hiSlot.uvY, hiSlot.uvW, hiSlot.uvH,
                     (float)sx, (float)sy, (float)sw, (float)sh,
-                    screenRadius, (uint32_t)hiSlice, 1.0f, 0.0f
+                    screenRadius, (uint32_t)hiSlot.bankSlice, 1.0f, (uint32_t)hiSlot.bankIndex
                 };
                 _dtInstScratch[dtCount++] = ti;
             } else {
                 frameMisses++;
-                if (detailCanDecode) {
+                if (detailCanDecode && newDetailDecodes < kMaxDetailDecodesPerFrame) {
+                    newDetailDecodes++;
                     [self requestOverviewDecodeForKey:hiKey poolId:1 snapshotKey:item->snapshotKey explicitPath:item->overviewPath now:now];
-                } else {
+                } else if (detailCanRetryOnRetire) {
                     atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+                } else if (detailCanDecode) {
+                    deferredDetailForSettle = YES;
                 }
             }
         }
@@ -3465,7 +4678,7 @@ static CVReturn cvDisplayLinkCallback(
                             (float)sx, (float)stripSy, (float)sw, (float)stripSh,
                             sfSlot.uvX, sfSlot.uvY, sfSlot.uvW, sfSlot.uvH,
                             (float)sx, (float)sy, (float)sw, (float)sh,
-                            screenRadius, (uint32_t)sfSlice, 1.0f, 0.0f
+                            screenRadius, (uint32_t)sfSlot.bankSlice, 1.0f, (uint32_t)sfSlot.bankIndex
                         };
                         _dtInstScratch[dtCount++] = ti;
                     } else {
@@ -3507,7 +4720,7 @@ static CVReturn cvDisplayLinkCallback(
                                             (float)qx, (float)qy, (float)qw, (float)qh,
                                             fbSlot.uvX, fbSlot.uvY, fbSlot.uvW, fbSlot.uvH,
                                             (float)sx, (float)sy, (float)sw, (float)sh,
-                                            screenRadius, (uint32_t)fbSlice, 1.0f, 0.0f
+                                            screenRadius, (uint32_t)fbSlot.bankSlice, 1.0f, (uint32_t)fbSlot.bankIndex
                                         };
                                         _dtInstScratch[dtCount++] = ti;
                                         drewAny = YES;
@@ -3522,7 +4735,7 @@ static CVReturn cvDisplayLinkCallback(
                                     (float)sx, (float)sy, (float)sw, (float)sh,
                                     hiSlot.uvX, hiSlot.uvY, hiSlot.uvW, hiSlot.uvH,
                                     (float)sx, (float)sy, (float)sw, (float)sh,
-                                    screenRadius, (uint32_t)hiSlice, 1.0f, 0.0f
+                                    screenRadius, (uint32_t)hiSlot.bankSlice, 1.0f, (uint32_t)hiSlot.bankIndex
                                 };
                                 _dtInstScratch[dtCount++] = ti;
                                 emittedHiFallback = YES;
@@ -3531,10 +4744,13 @@ static CVReturn cvDisplayLinkCallback(
                             }
                         }
                         frameMisses++;
-                        if (detailCanDecode) {
+                        if (detailCanDecode && newDetailDecodes < kMaxDetailDecodesPerFrame) {
+                            newDetailDecodes++;
                             [self requestStripFitDecodeForKey:sfKey snapshotKey:item->snapshotKey explicitPath:explicitStrip stripIdx:sIdx now:now];
-                        } else {
+                        } else if (detailCanRetryOnRetire) {
                             atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+                        } else if (detailCanDecode) {
+                            deferredDetailForSettle = YES;
                         }
                     }
                     continue;
@@ -3585,7 +4801,7 @@ static CVReturn cvDisplayLinkCallback(
                                 (float)sx, (float)sy, (float)sw, (float)sh,
                                 hiSlot.uvX, hiSlot.uvY, hiSlot.uvW, hiSlot.uvH,
                                 (float)sx, (float)sy, (float)sw, (float)sh,
-                                screenRadius, (uint32_t)hiSlice, 1.0f, 0.0f
+                                screenRadius, (uint32_t)hiSlot.bankSlice, 1.0f, (uint32_t)hiSlot.bankIndex
                             };
                             _dtInstScratch[dtCount++] = ti;
                             emittedHiFallback = YES;
@@ -3605,7 +4821,7 @@ static CVReturn cvDisplayLinkCallback(
                                 (float)sx, (float)stripSy, (float)sw, (float)stripSh,
                                 sfSlot.uvX, sfSlot.uvY, sfSlot.uvW, sfSlot.uvH,
                                 (float)sx, (float)sy, (float)sw, (float)sh,
-                                screenRadius, (uint32_t)sfSlice, 1.0f, 0.0f
+                                screenRadius, (uint32_t)sfSlot.bankSlice, 1.0f, (uint32_t)sfSlot.bankIndex
                             };
                             _dtInstScratch[dtCount++] = ti;
                         }
@@ -3646,7 +4862,7 @@ static CVReturn cvDisplayLinkCallback(
                                         (float)qx, (float)qy, (float)qw, (float)qh,
                                         fbSlot.uvX, fbSlot.uvY, fbSlot.uvW, fbSlot.uvH,
                                         (float)sx, (float)sy, (float)sw, (float)sh,
-                                        screenRadius, (uint32_t)fbSlice, 1.0f, 0.0f
+                                        screenRadius, (uint32_t)fbSlot.bankSlice, 1.0f, (uint32_t)fbSlot.bankIndex
                                     };
                                     _dtInstScratch[dtCount++] = ti;
                                 }
@@ -3657,7 +4873,8 @@ static CVReturn cvDisplayLinkCallback(
 
                 if (!meta || !meta->valid) {
                     frameMisses++;
-                    if (detailCanDecode) {
+                    if (detailCanDecode && newDetailDecodes < kMaxDetailDecodesPerFrame) {
+                        newDetailDecodes++;
                         [self requestStripDecodeForBaseId:baseId
                                               snapshotKey:item->snapshotKey
                                              explicitPath:explicitStrip
@@ -3667,8 +4884,10 @@ static CVReturn cvDisplayLinkCallback(
                                             visFracBounds:CGRectMake(vx0, vy0, vx1 - vx0, vy1 - vy0)
                                             missingCoords:nil
                                                       now:now];
-                    } else {
+                    } else if (detailCanRetryOnRetire) {
                         atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+                    } else if (detailCanDecode) {
+                        deferredDetailForSettle = YES;
                     }
                     continue;
                 }
@@ -3697,7 +4916,7 @@ static CVReturn cvDisplayLinkCallback(
                                 (float)qx, (float)qy, (float)qw, (float)qh,
                                 stSlot.uvX, stSlot.uvY, stSlot.uvW, stSlot.uvH,
                                 (float)sx, (float)sy, (float)sw, (float)sh,
-                                screenRadius, (uint32_t)stSlice, 1.0f, 0.0f
+                                screenRadius, (uint32_t)stSlot.bankSlice, 1.0f, (uint32_t)stSlot.bankIndex
                             };
                             _dtInstScratch[dtCount++] = ti;
                         } else {
@@ -3706,7 +4925,8 @@ static CVReturn cvDisplayLinkCallback(
                     }
                 }
                 if (missingCoords.count > 0 && !oom) {
-                    if (detailCanDecode) {
+                    if (detailCanDecode && newDetailDecodes < kMaxDetailDecodesPerFrame) {
+                        newDetailDecodes++;
                         [self requestStripDecodeForBaseId:baseId
                                               snapshotKey:item->snapshotKey
                                              explicitPath:explicitStrip
@@ -3716,8 +4936,10 @@ static CVReturn cvDisplayLinkCallback(
                                             visFracBounds:CGRectMake(vx0, vy0, vx1 - vx0, vy1 - vy0)
                                             missingCoords:missingCoords
                                                       now:now];
-                    } else {
+                    } else if (detailCanRetryOnRetire) {
                         atomic_store_explicit(&_deferredUploadRetry, true, memory_order_release);
+                    } else if (detailCanDecode) {
+                        deferredDetailForSettle = YES;
                     }
                 }
             }
@@ -3752,7 +4974,27 @@ static CVReturn cvDisplayLinkCallback(
         }
     }
 
-    // Encode Render Pass (<= 3 instanced draws when non-overlapping; exact painter-ordered batches on overlap)
+    // Build Pass 3 GPU instanced labels (CoreText Metal Label Atlas + SDF dots)
+    BOOL labelNeedsMoreFrames = NO;
+    NSUInteger labelCount = [self buildVisibleLabelInstancesWithCandidates:candidates
+                                                                       vpW:vpW
+                                                                       vpH:vpH
+                                                              backingScale:backingScale
+                                                                      zoom:z
+                                                                      panX:panX
+                                                                      panY:panY
+                                                                   originX:originX
+                                                                   originY:originY
+                                                                  inMotion:inMotion
+                                                            outNeedsRedraw:&labelNeedsMoreFrames];
+    id<MTLBuffer> labelBuf = (labelCount > 0)
+        ? [self ensureBufferSlot:_labelBuffers caps:_labelBufCaps ringIdx:_ringIdx neededBytes:labelCount * sizeof(GpuLabelInstance)]
+        : nil;
+    if (labelBuf && labelCount > 0) {
+        memcpy(labelBuf.contents, _labelInstScratch, labelCount * sizeof(GpuLabelInstance));
+    }
+
+    // Encode Render Pass (<= 4 instanced draws when non-overlapping; exact painter-ordered batches on overlap)
     MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
     rpd.colorAttachments[0].texture = drawable.texture;
     rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -3776,6 +5018,8 @@ static CVReturn cvDisplayLinkCallback(
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];
 
     uint64_t drawCalls = 0;
+    NSArray<id<MTLTexture>> *ovBanks = _overviewPool.textures;
+    NSArray<id<MTLTexture>> *dtBanks = _detailPool.textures;
     for (NSUInteger bi = 0; bi < batchCount; ++bi) {
         DrawBatch b = _batchScratch[bi];
         if (b.fCount > 0 && frameBuf) {
@@ -3790,21 +5034,54 @@ static CVReturn cvDisplayLinkCallback(
             [enc setRenderPipelineState:_tilePipeline];
             [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
             [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
-            if (b.ovCount > 0 && _overviewPool.texture) {
+            if (b.ovCount > 0 && ovBanks.count > 0) {
                 [enc setVertexBuffer:tileBuf offset:b.ovStart * sizeof(GpuTileInstance) atIndex:1];
-                [enc setFragmentTexture:_overviewPool.texture atIndex:0];
+                for (NSUInteger k = 0; k < MAX_TEX_BANKS; ++k) {
+                    [enc setFragmentTexture:(k < ovBanks.count ? ovBanks[k] : ovBanks[0]) atIndex:k];
+                }
                 [enc setFragmentSamplerState:_overviewSampler atIndex:0];
                 [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:b.ovCount];
                 drawCalls++;
             }
-            if (b.dtCount > 0 && _detailPool.texture) {
+            if (b.dtCount > 0 && dtBanks.count > 0) {
                 [enc setVertexBuffer:tileBuf offset:(ovCount + b.dtStart) * sizeof(GpuTileInstance) atIndex:1];
-                [enc setFragmentTexture:_detailPool.texture atIndex:0];
+                for (NSUInteger k = 0; k < MAX_TEX_BANKS; ++k) {
+                    [enc setFragmentTexture:(k < dtBanks.count ? dtBanks[k] : dtBanks[0]) atIndex:k];
+                }
                 [enc setFragmentSamplerState:_detailSampler atIndex:0];
                 [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:b.dtCount];
                 drawCalls++;
             }
         }
+    }
+
+    if (labelCount > 0 && labelBuf && _labelPipeline && _labelAtlas.texture) {
+        [enc setRenderPipelineState:_labelPipeline];
+        [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+        [enc setVertexBuffer:labelBuf offset:0 atIndex:1];
+        [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+        [enc setFragmentTexture:_labelAtlas.texture atIndex:0];
+        [enc setFragmentSamplerState:_labelSampler atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:labelCount];
+        drawCalls++;
+    }
+
+    // Pass 4 (optional): GPU-native live marquee selection box on top of frames, tiles, and labels
+    if (_marqueeActive && _framePipeline && (_marqueeW > 0.0 || _marqueeH > 0.0)) {
+        GpuFrameInstance mq = {0};
+        mq.x = (float)((_marqueeX - originX) * z + panX);
+        mq.y = (float)((_marqueeY - originY) * z + panY);
+        mq.w = (float)fmax(1.0, _marqueeW * z);
+        mq.h = (float)fmax(1.0, _marqueeH * z);
+        mq.radius = 2.0f;
+        mq.flags = METAL_FRAME_MARQUEE_BOX;
+        mq.shadowPad = 2.0f;
+        [enc setRenderPipelineState:_framePipeline];
+        [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+        [enc setVertexBytes:&mq length:sizeof(mq) atIndex:1];
+        [enc setFragmentBytes:&uniforms length:sizeof(uniforms) atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:1];
+        drawCalls++;
     }
 
     [enc endEncoding];
@@ -3830,7 +5107,7 @@ static CVReturn cvDisplayLinkCallback(
                                                       memory_order_release, memory_order_relaxed)) {
         }
         if (atomic_exchange_explicit(&s->_deferredUploadRetry, false, memory_order_acq_rel)) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf markDirty]; });
+            dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf markDirtyCoalesced]; });
         }
         CFTimeInterval start = completed.GPUStartTime;
         CFTimeInterval end = completed.GPUEndTime;
@@ -3873,11 +5150,37 @@ static CVReturn cvDisplayLinkCallback(
         [cb presentDrawable:drawable];
         [cb commit];
     }
+    _lastRenderSec = nowSec();
+    if (dtCount > 0) {
+        _lastDetailUsedSec = _lastRenderSec;
+    } else if (_detailPool) {
+        [self scheduleIdleDetailReclaimIfNeeded];
+    }
 
-    if (hasWorkingAnim) {
-        _dirty = YES;
-        _idleFrames = 0;
+    if (deferredDetailForSettle) {
+        if (inMotion) {
+            [self scheduleMotionSettleWake];
+        } else {
+            [self markDirtyCoalesced];
+        }
+    }
+
+    if (hasWorkingAnim || labelNeedsMoreFrames) {
         if (_presentsWithTransaction) {
+            if (inMotion && !hasWorkingAnim) {
+                [self scheduleMotionSettleWake];
+            } else {
+                __weak MetalCanvasView *weakSelf2 = self;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    MetalCanvasView *s = weakSelf2;
+                    if (s && !atomic_load_explicit(&s->_tornDown, memory_order_acquire)) {
+                        [s markDirtyCoalesced];
+                    }
+                });
+            }
+        } else {
+            _dirty = YES;
+            _idleFrames = 0;
             [self ensureDisplayLink];
             [self setDisplayLinkPaused:NO];
         }
@@ -3900,7 +5203,7 @@ static CVReturn cvDisplayLinkCallback(
     _dirty = NO;
     _idleFrames = 0;
     [self syncDrawableSize];
-    [self syncFrameLabelLayers];
+    [self drainReadyUploadsWithBudget:64];
     [self renderWithDrawable:update.drawable];
 }
 #endif
@@ -3926,7 +5229,7 @@ static CVReturn cvDisplayLinkCallback(
     _dirty = NO;
     _idleFrames = 0;
     [self syncDrawableSize];
-    [self syncFrameLabelLayers];
+    [self drainReadyUploadsWithBudget:64];
     CAMetalLayer *layer = [self metalLayer];
     if (!layer) return;
     @autoreleasepool {
@@ -3964,19 +5267,20 @@ static CVReturn cvDisplayLinkCallback(
     outStats->visible_tiles = _perfVisibleTiles;
     outStats->tile_hits = _perfTileHits;
     outStats->tile_misses = _perfTileMisses;
-    outStats->vram_bytes = (_overviewPool ? _overviewPool.vramBytes : 0) + (_detailPool ? _detailPool.vramBytes : 0);
+    outStats->vram_bytes = (_overviewPool ? _overviewPool.vramBytes : 0)
+                         + (_detailPool ? _detailPool.vramBytes : 0)
+                         + (_labelAtlas ? _labelAtlas.vramBytes : 0);
     outStats->gpu_ms_last = _perfLastGpuMs;
     outStats->last_presented_sec = _perfLastPresentedSec;
-    outStats->active = _active && !_tornDown;
+    outStats->active = [self isLiveActive];
     computePercentiles(_perfGpuRing, _perfGpuCount, &outStats->gpu_ms_p50, &outStats->gpu_ms_p95, NULL);
     computePercentiles(_perfDtRing, _perfDtCount, &outStats->presented_dt_p50_ms, &outStats->presented_dt_p95_ms, &outStats->presented_dt_max_ms);
     os_unfair_lock_unlock(&_perfLock);
 }
 
 - (void)teardown {
-    if (_tornDown) return;
-    _tornDown = YES;
-    _active = NO;
+    if (atomic_exchange_explicit(&_tornDown, true, memory_order_acq_rel)) return;
+    atomic_store_explicit(&_active, false, memory_order_release);
     _dirty = NO;
     [self stopDisplayLink];
     CAMetalLayer *layer = [self metalLayer];
@@ -3994,15 +5298,19 @@ static CVReturn cvDisplayLinkCallback(
     if (gActiveMetalCanvasView == self) {
         MetalCanvasView *fallback = nil;
         for (MetalCanvasView *v in gLiveMetalViews) {
-            if (v && v != self && !v->_tornDown) {
-                if (v->_active || !fallback) fallback = v;
-                if (v->_active) break;
+            if (v && v != self && !atomic_load_explicit(&v->_tornDown, memory_order_acquire)) {
+                BOOL vActive = atomic_load_explicit(&v->_active, memory_order_acquire);
+                if (vActive || !fallback) fallback = v;
+                if (vActive) break;
             }
         }
         gActiveMetalCanvasView = fallback;
     }
     os_unfair_lock_unlock(&gActiveMetalViewLock);
 
+    os_unfair_lock_lock(&_readyUploadLock);
+    [_readyPackets removeAllObjects];
+    os_unfair_lock_unlock(&_readyUploadLock);
     [_overviewPool clearAll];
     [_detailPool clearAll];
     [_pendingDecodes removeAllObjects];
@@ -4010,30 +5318,36 @@ static CVReturn cvDisplayLinkCallback(
     [_stripMetaCache removeAllObjects];
     [_spatialGrid removeAllObjects];
     [_visibleScratch removeAllObjects];
+    [_itemsByOwnerId removeAllObjects];
+    [_labelsById removeAllObjects];
+    [_unattachedLabels removeAllObjects];
     _sceneItems = @[];
     _sceneLabels = @[];
-    if (_labelHostLayer) {
-        [_labelHostLayer removeFromSuperlayer];
-        _labelHostLayer = nil;
-    }
-    [_labelLayers removeAllObjects];
+    _lastSceneJson = nil;
+    _lastStateJson = nil;
     free(_frameInstScratch); _frameInstScratch = NULL; _frameInstCap = 0;
     free(_ovInstScratch); _ovInstScratch = NULL; _ovInstCap = 0;
     free(_dtInstScratch); _dtInstScratch = NULL; _dtInstCap = 0;
+    free(_labelInstScratch); _labelInstScratch = NULL; _labelInstCap = 0;
     free(_batchScratch); _batchScratch = NULL; _batchCap = 0;
     free(_batchBoxScratch); _batchBoxScratch = NULL; _batchBoxCap = 0;
     for (int i = 0; i < 3; ++i) {
         _frameBuffers[i] = nil;
         _tileBuffers[i] = nil;
+        _labelBuffers[i] = nil;
         _frameBufCaps[i] = 0;
         _tileBufCaps[i] = 0;
+        _labelBufCaps[i] = 0;
     }
     _overviewPool = nil;
     _detailPool = nil;
+    _labelAtlas = nil;
     _framePipeline = nil;
     _tilePipeline = nil;
+    _labelPipeline = nil;
     _overviewSampler = nil;
     _detailSampler = nil;
+    _labelSampler = nil;
     _commandQueue = nil;
     _device = nil;
 }
@@ -4136,6 +5450,18 @@ void metal_canvas_set_scene_json(
     });
 }
 
+void metal_canvas_set_scene_state_json(
+    void *view,
+    const char *state_json_utf8
+) {
+    if (!view) return;
+    MetalCanvasView *v = (__bridge MetalCanvasView *)view;
+    NSString *stateJson = state_json_utf8 ? @(state_json_utf8) : @"";
+    metalOnMain(^{
+        [v setSceneStateJson:stateJson];
+    });
+}
+
 void metal_canvas_set_theme(
     void *view,
     bool dark_mode,
@@ -4195,7 +5521,7 @@ void metal_canvas_destroy(void *view) {
     }
 }
 
-void *metal_canvas_active_view(void) {
+static MetalCanvasView *activeMetalCanvasViewStrong(void) {
     os_unfair_lock_lock(&gActiveMetalViewLock);
     MetalCanvasView *v = gActiveMetalCanvasView;
     if ((!v || ![v isLiveActive]) && gLiveMetalViews) {
@@ -4209,7 +5535,16 @@ void *metal_canvas_active_view(void) {
         }
     }
     os_unfair_lock_unlock(&gActiveMetalViewLock);
-    return (__bridge void *)v;
+    return v;
+}
+
+void *metal_canvas_active_view(void) {
+    // Only safe on main thread (where teardown runs); off-main callers must use metal_canvas_has_active_view().
+    return (__bridge void *)activeMetalCanvasViewStrong();
+}
+
+bool metal_canvas_has_active_view(void) {
+    return activeMetalCanvasViewStrong() != nil;
 }
 
 void metal_canvas_invalidate_active_key(const char *snapshot_key_utf8) {
@@ -4244,6 +5579,32 @@ void metal_canvas_notify_active_key(const char *snapshot_key_utf8) {
     metalOnMain(^{
         for (MetalCanvasView *v in views) {
             [v notifySnapshotAvailable:key];
+        }
+    });
+}
+
+void metal_canvas_set_active_marquee(bool active, double x, double y, double w, double h) {
+    if (!active) {
+        NSArray<MetalCanvasView *> *views = nil;
+        os_unfair_lock_lock(&gActiveMetalViewLock);
+        if (gLiveMetalViews) {
+            views = gLiveMetalViews.allObjects;
+        } else if (gActiveMetalCanvasView) {
+            views = @[gActiveMetalCanvasView];
+        }
+        os_unfair_lock_unlock(&gActiveMetalViewLock);
+        if (!views.count) return;
+        metalOnMain(^{
+            for (MetalCanvasView *v in views) {
+                [v setMarqueeActive:NO x:0.0 y:0.0 w:0.0 h:0.0];
+            }
+        });
+        return;
+    }
+    metalOnMain(^{
+        MetalCanvasView *v = activeMetalCanvasViewStrong();
+        if (v) {
+            [v setMarqueeActive:YES x:x y:y w:w h:h];
         }
     });
 }

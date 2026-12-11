@@ -315,6 +315,19 @@ export function nativeVectorStageDestroy(stageHostTestId: string): void {
   }
 }
 
+export function nativeMetalCanvasSetMarquee(
+  active: boolean,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): void {
+  try {
+    DesignCore.metalCanvasSetMarquee(active, x, y, w, h);
+  } catch {
+  }
+}
+
 export function nativeSnapshotCaptureFrame(
   slug: string,
   frameId: string,

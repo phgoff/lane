@@ -132,6 +132,10 @@ extern "C" {
         cache_root_utf8: *const c_char,
         slug_utf8: *const c_char,
     );
+    fn metal_canvas_set_scene_state_json(
+        view: *mut c_void,
+        state_json_utf8: *const c_char,
+    );
     fn metal_canvas_set_theme(
         view: *mut c_void,
         dark_mode: bool,
@@ -224,6 +228,7 @@ struct MetalCanvasHost {
     camera: CameraState,
     theme: ThemeState,
     scene_json: String,
+    scene_state_json: String,
     cache_root: String,
     slug: String,
     host_test_id: String,
@@ -249,6 +254,7 @@ impl MetalCanvasHost {
             camera: CameraState::default(),
             theme: ThemeState::default(),
             scene_json: String::new(),
+            scene_state_json: String::new(),
             cache_root: String::new(),
             slug: String::new(),
             host_test_id: String::new(),
@@ -330,6 +336,22 @@ impl MetalCanvasHost {
             _ => String::new(),
         };
         self.push_scene();
+    }
+
+    fn apply_scene_state_prop(&mut self, value: Option<&JsonValue>) {
+        let next = match value {
+            Some(JsonValue::String(s)) => s.clone(),
+            Some(other) if !other.is_null() => serde_json::to_string(other).unwrap_or_default(),
+            _ => String::new(),
+        };
+        if next == self.scene_state_json {
+            return;
+        }
+        self.scene_state_json = next;
+        if let Ok(c_state) = CString::new(self.scene_state_json.as_str()) {
+            // SAFETY: `self.raw` is live until `Drop` and `c_state` is valid UTF-8.
+            unsafe { metal_canvas_set_scene_state_json(self.raw, c_state.as_ptr()) };
+        }
     }
 
     fn apply_theme_prop(&mut self, name: &str, value: Option<&JsonValue>) -> bool {
@@ -550,6 +572,7 @@ impl NativeComponent for MetalCanvasHost {
                 }
             }
             "sceneJson" => self.apply_scene_prop(value),
+            "sceneStateJson" => self.apply_scene_state_prop(value),
             _ => {}
         }
     }

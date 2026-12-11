@@ -5,18 +5,17 @@ import {
 } from "../bridge/core";
 import type { RaceSession } from "../bridge/race";
 import {
-  currentPreviewRevision, framePreviewUrl, handleWebViewBridgeMessage, hasSelectedLayer,
-  isDeviceChromeEnabled, isInlineEditing, isRaceArchived, pickedElements,
+  currentPreviewRevision, fileRevisionsForProject, framePreviewUrl, handleWebViewBridgeMessage,
+  hasSelectedLayer, isDeviceChromeEnabled, isInlineEditing, isRaceArchived, pickedElements,
   raceCandidatePreviewUrl, racesForPage,
 } from "../store";
 import {
-  frameSnapshotKeyFor, hasFrameThumbnail, hasSnapshotTilesReady, scheduleFrameSnapshotCapture,
-  snapshotRevisionForPreview,
+  scheduleFrameSnapshotCapture, snapshotRevisionForPreview,
 } from "../store/index";
 import { currentLoopbackOrigin } from "../store/projects";
 import {
-  hasRaceThumbnail, isFrameInPaddedViewport, needsSnapshotTiles,
-  scheduleRaceSnapshotCapture, snapshotEpochForProject,
+  hasRaceThumbnail, isFrameInPaddedViewport, isFrameSnapshotCachedFast,
+  prunePendingCapturesForOtherThemes, scheduleRaceSnapshotCapture, snapshotEpochForProject,
 } from "../store/snapshots";
 import type { DesignFrame } from "../types";
 import { chromeOffsets } from "../ui/device-catalog";
@@ -50,16 +49,6 @@ export interface CanvasRaceLayout {
 
 interface StageCandidate extends Omit<VectorStageFramePayload, "theme"> { visible: boolean; score: number; }
 
-function isLargeProjectFrameCached(
-  slug: string,
-  frame: DesignFrame,
-  rev: string,
-  theme: ReturnType<typeof colorScheme>,
-): boolean {
-  if (!hasFrameThumbnail(slug, frame, rev, theme)) return false;
-  return !needsSnapshotTiles(frame.height) || hasSnapshotTilesReady(slug, frameSnapshotKeyFor(frame, rev, theme));
-}
-
 function scheduleVisibleFrameSnapshots(
   slug: string,
   frames: readonly DesignFrame[],
@@ -67,17 +56,33 @@ function scheduleVisibleFrameSnapshots(
   cam: ReturnType<WorkspaceCamera["viewportCamera"]>,
   theme: ReturnType<typeof colorScheme>,
 ): void {
+  prunePendingCapturesForOtherThemes(slug, theme);
   const large = frames.length > 24;
-  const prioritize = large && cam.zoom >= 0.25;
-  const maxBatch = large ? 24 : frames.length;
-  let queued = 0;
+  const prioritizeZoom = large && cam.zoom >= 0.25;
+  const missing: Array<{ frame: DesignFrame; rev: string; distSq: number }> = [];
+  const vpCx = cam.viewportW * 0.5;
+  const vpCy = cam.viewportH * 0.5;
+
   for (const f of frames) {
-    if (queued >= maxBatch) break;
     if (large && !sel.has(f.id) && !isFrameInPaddedViewport(f, cam, 0.35)) continue;
-    const p = framePreviewUrl(slug, f.file), rev = p ? snapshotRevisionForPreview(p) : null;
-    if (!rev || (large && isLargeProjectFrameCached(slug, f, rev, theme))) continue;
-    scheduleFrameSnapshotCapture(slug, f.id, rev, theme, prioritize);
-    queued += 1;
+    const p = untracked(() => framePreviewUrl(slug, f.file));
+    const rev = p ? snapshotRevisionForPreview(p) : null;
+    if (!rev || (large && isFrameSnapshotCachedFast(slug, f, rev, theme))) continue;
+    if (prioritizeZoom) {
+      const fx = (f.x - cam.worldOriginX) * cam.zoom + cam.panX + f.width * cam.zoom * 0.5 - vpCx;
+      const fy = (f.y - cam.worldOriginY) * cam.zoom + cam.panY + f.height * cam.zoom * 0.5 - vpCy;
+      missing.push({ frame: f, rev, distSq: fx * fx + fy * fy });
+    } else {
+      scheduleFrameSnapshotCapture(slug, f.id, rev, theme, false);
+    }
+  }
+  if (!prioritizeZoom || missing.length === 0) return;
+  missing.sort((a, b) => a.distSq - b.distSq);
+  // Prioritize the 32 frames nearest the viewport center so visible screens appear in <100ms
+  // while the bounded 12-slot queue smoothly backfills the rest without blocking-pool floods.
+  for (let i = 0; i < missing.length; i += 1) {
+    const item = missing[i];
+    scheduleFrameSnapshotCapture(slug, item.frame.id, item.rev, theme, i < 32);
   }
 }
 
@@ -337,18 +342,32 @@ function scoreCandidate(
   return { ...entry, visible, score };
 }
 
-function selectPrimaryPayload(cands: StageCandidate[], scheme: string): VectorStageFramePayload[] {
-  let best: StageCandidate | null = null;
-  for (const c of cands) {
-    if (!c.visible) continue;
-    if (!best || c.score > best.score) best = c;
+const VECTOR_STAGE_MAX_SLOTS = 4;
+
+function selectStagePayloads(
+  cands: StageCandidate[],
+  scheme: string,
+  maxSlots: number = VECTOR_STAGE_MAX_SLOTS,
+): VectorStageFramePayload[] {
+  const visible = cands.filter((c) => c.visible);
+  if (visible.length === 0) return [];
+  visible.sort((a, b) => b.score - a.score);
+  const top = visible[0];
+  if (!top) return [];
+  // Giant frames (>= 2.5 MP) keep a single dedicated vector WebView for minimal memory/GPU cost;
+  // standard desktop/mobile frames promote up to `maxSlots` concurrent visible screens.
+  const limit = isGiantFrame(top) ? 1 : Math.max(1, Math.min(VECTOR_STAGE_MAX_SLOTS, maxSlots));
+  const picked: VectorStageFramePayload[] = [];
+  for (const c of visible) {
+    if (picked.length >= limit) break;
+    if (picked.length > 0 && isGiantFrame(c)) continue;
+    picked.push({
+      id: c.id, url: c.url, worldX: c.worldX, worldY: c.worldY,
+      width: c.width, height: c.height, radius: c.radius, theme: scheme,
+      selectedSelector: c.selectedSelector, selectedSelectors: c.selectedSelectors,
+    });
   }
-  if (!best) return [];
-  return [{
-    id: best.id, url: best.url, worldX: best.worldX, worldY: best.worldY,
-    width: best.width, height: best.height, radius: best.radius, theme: scheme,
-    selectedSelector: best.selectedSelector, selectedSelectors: best.selectedSelectors,
-  }];
+  return picked;
 }
 
 export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
@@ -357,7 +376,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
   const liveFrameIds = signal<Set<string>>(new Set());
   const focusedRaceCandidateKey = signal<string | null>(null);
   const pauseLatched = signal(false);
-  const activePrimaryStageId = signal<string | null>(null);
+  const activeStageFrameIds = signal<ReadonlySet<string>>(EMPTY_SET);
 
   let committedLiveIds = new Set<string>();
   let liveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -392,7 +411,9 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
   const canOverviewDemote = computed(() => {
     const fid = deps.activeFrameId();
     const belowInteractive = camera.viewportCamera().zoom < GIANT_INTERACTIVE_ZOOM;
-    return effectiveLimit() === 1 && deps.isRustSource() && deps.currentTool() !== "play" && !isInlineEditing() &&
+    // Play mode renders fullscreen inside LivePreviewOverlay; never mount a hidden canvas WebView behind it.
+    if (deps.currentTool() === "play" && effectiveLimit() === 1 && deps.isRustSource()) return true;
+    return effectiveLimit() === 1 && deps.isRustSource() && !isInlineEditing() &&
       (belowInteractive || !(fid !== null && hasSelectedLayer(fid)));
   });
 
@@ -429,6 +450,8 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
   effect(() => {
     if (!deps.isRustSource() || !camera.initialCameraReady() || isGesturing()) return;
     const theme = colorScheme();
+    void currentPreviewRevision();
+    void fileRevisionsForProject(deps.slug);
     const metal = Boolean(deps.useMetalCanvas?.());
     // On Linux and Windows (`!metal`), live WebViews already render active frames directly;
     // avoid spawning heavy background headless Chromium captures for frames that are mounted live.
@@ -437,7 +460,9 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
       ? deps.pageFrames()
       : deps.pageFrames().filter((f) => !liveIds.has(f.id));
     if (framesToCapture.length > 0) {
-      scheduleVisibleFrameSnapshots(deps.slug, framesToCapture, deps.selectedFrameIdSet(), camera.viewportCamera(), theme);
+      scheduleVisibleFrameSnapshots(
+        deps.slug, framesToCapture, deps.selectedFrameIdSet(), camera.viewportCamera(), theme,
+      );
     }
     const liveRaceKeys = metal ? EMPTY_SET : liveRaceCandidateKeys();
     for (const r of deps.canvasRaceLayouts()) {
@@ -467,7 +492,13 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
     const rl = deps.canvasRaceLayouts().find((r) => r.race.raceId === raceId);
     return Boolean(rl && isGiantFrame({ width: rl.candW, height: rl.candH }));
   };
-  const pausePrimaryStageStatic = computed(() => deps.currentTool() !== "play" && isStageIdGiant(activePrimaryStageId()));
+  const pausePrimaryStageStatic = computed(() => {
+    if (deps.currentTool() === "play") return false;
+    for (const id of activeStageFrameIds()) {
+      if (isStageIdGiant(id)) return true;
+    }
+    return false;
+  });
 
   effect(() => {
     if (gestureForPause()) {
@@ -521,29 +552,48 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
     committedLiveIds = next; liveFrameIds.set(next);
   };
 
+  const buildThumbChecker = (frames: readonly DesignFrame[], theme: string) => {
+    const byId = new Map(frames.map((i) => [i.id, i]));
+    return (cand: Pick<DesignFrame, "id" | "x" | "y" | "width" | "height">) => {
+      const full = byId.get(cand.id);
+      if (!full) return false;
+      const p = untracked(() => framePreviewUrl(deps.slug, full.file, undefined));
+      const rev = p ? snapshotRevisionForPreview(p) : null;
+      return Boolean(rev && isFrameSnapshotCachedFast(deps.slug, full, rev, theme));
+    };
+  };
+
+  const shouldCommitLiveImmediately = (
+    demote: boolean,
+    zoom: number,
+    single: string | null,
+    working: ReadonlySet<string>,
+    recent: boolean,
+  ): boolean => {
+    if (committedLiveIds.size === 0 && !recent) return true;
+    if ((!demote || zoom >= GIANT_INTERACTIVE_ZOOM) && single !== null && !committedLiveIds.has(single) && !(demote && recent)) return true;
+    for (const id of working) if (!committedLiveIds.has(id)) return true;
+    return false;
+  };
+
   effect(() => {
     const isRust = deps.isRustSource();
     if (isRust && !camera.initialCameraReady()) return;
     const selected = deps.selectedFrameIdSet(), single = singleSelectedId(), working = deps.workingFrameIdSet();
     const limit = effectiveLimit(), demote = canOverviewDemote();
-    void snapshotEpochForProject(deps.slug);
+    const needsThumbCheck = isRust && !(demote && limit === 1);
+    if (needsThumbCheck) void snapshotEpochForProject(deps.slug);
     if (isGesturing()) { retainDuringGesture(single, working, demote); return; }
     if (liveTimer !== undefined) clearTimeout(liveTimer);
     const frames = deps.pageFrames(), vp = camera.viewportCamera(), theme = untracked(colorScheme);
-    const byId = isRust ? new Map(frames.map((i) => [i.id, i])) : null;
-    const hasThumb = byId ? (cand: Pick<DesignFrame, "id" | "x" | "y" | "width" | "height">) => {
-      const full = byId.get(cand.id), p = full ? untracked(() => framePreviewUrl(deps.slug, full.file, undefined)) : null;
-      const rev = p ? snapshotRevisionForPreview(p) : null;
-      return Boolean(full && rev && untracked(() => hasFrameThumbnail(deps.slug, full, rev, theme)));
-    } : undefined;
+    const hasThumb = needsThumbCheck ? buildThumbChecker(frames, theme) : undefined;
     const commit = () => {
       liveTimer = undefined;
       const next = selectLiveFrameIds(frames, vp, selected, working, limit, { previousLiveIds: committedLiveIds, hasCachedThumbnail: hasThumb, allowOverviewDemote: demote });
       if (!sameSet(committedLiveIds, next)) { committedLiveIds = next; liveFrameIds.set(next); }
     };
     const recent = Date.now() - lastGestureEndAt < 450;
-    const needSel = (!demote || vp.zoom >= GIANT_INTERACTIVE_ZOOM) && single !== null && !committedLiveIds.has(single) && !(demote && recent);
-    if ((committedLiveIds.size === 0 && !recent) || needSel || [...working].some((id) => !committedLiveIds.has(id))) commit();
+    if (shouldCommitLiveImmediately(demote, vp.zoom, single, working, recent)) commit();
     else liveTimer = setTimeout(commit, demote && recent ? 420 : 140);
   });
 
@@ -570,7 +620,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
     clearIdleUnload();
     if (!isMacOs() || (!warmed && !(destroy && shellPrewarmed))) return;
     warmed = false; sentVisible = false; lastSyncKey = ""; lastStagePaused = null;
-    if (untracked(activePrimaryStageId) !== null) activePrimaryStageId.set(null);
+    if (untracked(activeStageFrameIds).size > 0) activeStageFrameIds.set(EMPTY_SET);
     if (destroy) {
       shellPrewarmed = false;
       nativeVectorStageEval(vectorStageId, "__DESTROY_IDLE__", "");
@@ -579,7 +629,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
     }
   };
 
-  const collectCandidates = (cam: ReturnType<WorkspaceCamera["vectorStageCamera"]>, vp: { width: number; height: number }, scheme: string, chrome: boolean, currentPrimary: string | null): StageCandidate[] => {
+  const collectCandidates = (cam: ReturnType<WorkspaceCamera["vectorStageCamera"]>, vp: { width: number; height: number }, scheme: string, chrome: boolean, currentStageIds: ReadonlySet<string>): StageCandidate[] => {
     const picked = pickedElements(), activeId = deps.activeFrameId(), working = deps.workingFrameIdSet(), out: StageCandidate[] = [];
     for (const f of deps.pageFrames()) {
       if (working.has(f.id)) continue;
@@ -594,7 +644,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
         id: f.id, url: withTheme(p, scheme), worldX: wx, worldY: wy,
         width: f.width, height: f.height, radius: chrome ? off.innerRadius : (f.borderRadius ?? 2),
         selectedSelector: isAct ? (picked[0]?.selector ?? null) : null, selectedSelectors: isAct ? picked.map((x) => x.selector) : [],
-      }, cam, vp, isAct, currentPrimary === f.id));
+      }, cam, vp, isAct, currentStageIds.has(f.id)));
     }
     for (const rl of deps.canvasRaceLayouts()) {
       if (rl.race.status === "running") continue;
@@ -606,7 +656,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
           id: raceKey, url: withTheme(p, scheme),
           worldX: rl.startX + idx * (rl.candW + RACE_CANDIDATE_GAP) - cam.worldOriginX, worldY: rl.rowY - cam.worldOriginY,
           width: rl.candW, height: rl.candH, radius: 8, selectedSelector: null, selectedSelectors: [],
-        }, cam, vp, false, currentPrimary === raceKey));
+        }, cam, vp, false, currentStageIds.has(raceKey)));
       });
     }
     return out;
@@ -646,19 +696,44 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
     }
   });
 
+  const shouldDeferLargeCanvasStageSync = (gesturing: boolean): boolean =>
+    gesturing && Boolean(deps.useMetalCanvas?.()) && deps.pageFrames().length > 24;
+  let lastStageEnvKey = "";
+  const handleStageZoomOut = (origin: string, zoom: number, envChanged: boolean) => {
+    if (warmed && envChanged) unloadStageNow(origin, false);
+    else if (zoom < 0.80) scheduleIdleUnload(origin);
+  };
+
   effect(() => {
     const origin = currentLoopbackOrigin(), cam = camera.vectorStageCamera(), vp = camera.viewportSize();
     const chrome = isDeviceChromeEnabled(), scheme = colorScheme(), pageId = deps.activePageId();
-    void currentPreviewRevision();
+    const gesturing = isGesturing();
+    const envKey = `${scheme}|${chrome ? 1 : 0}|${currentPreviewRevision()}`;
     if (!canSyncStage(origin, vp) || !origin) return;
-    if (lastPageId && lastPageId !== pageId) { lastPageId = pageId; unloadStageNow(origin); return; }
+    if (lastPageId && lastPageId !== pageId) unloadStageNow(origin);
     lastPageId = pageId;
-    if (cam.zoom < 0.86) { if (cam.zoom < 0.80) scheduleIdleUnload(origin); return; }
+    const envChanged = Boolean(lastStageEnvKey && lastStageEnvKey !== envKey);
+    lastStageEnvKey = envKey;
+    if (cam.zoom < 0.86) { handleStageZoomOut(origin, cam.zoom, envChanged); return; }
     clearIdleUnload();
-    const payloads = selectPrimaryPayload(collectCandidates(cam, vp, scheme, chrome, untracked(activePrimaryStageId)), scheme);
-    const nextPrimaryId = payloads[0]?.id ?? null;
-    if (untracked(activePrimaryStageId) !== nextPrimaryId) activePrimaryStageId.set(nextPrimaryId);
-    if (payloads.length === 0) return;
+    // On large Metal-composited canvases (> 24 frames), skip mid-gesture 4,000-frame candidate
+    // scans and WKWebView navigations — Metal renders crisp 2x Retina strips at 120Hz while moving,
+    // and all 4 concurrent vector slots promote immediately on gesture settle.
+    if (shouldDeferLargeCanvasStageSync(gesturing)) return;
+    // During an active pinch/pan gesture on small canvases, keep only the already-warm slot 0 active
+    // (zero mid-gesture WKWebView creation freeze); promote up to 4 concurrent vector slots on settle!
+    const maxSlots = gesturing ? 1 : VECTOR_STAGE_MAX_SLOTS;
+    const payloads = selectStagePayloads(
+      collectCandidates(cam, vp, scheme, chrome, untracked(activeStageFrameIds)),
+      scheme,
+      maxSlots,
+    );
+    const nextStageIds = payloads.length > 0 ? new Set(payloads.map((p) => p.id)) : EMPTY_SET;
+    if (!sameSet(untracked(activeStageFrameIds), nextStageIds)) activeStageFrameIds.set(nextStageIds);
+    if (payloads.length === 0) {
+      if (warmed) unloadStageNow(origin, false);
+      return;
+    }
     const nextKey = `${origin}|${JSON.stringify(payloads)}`;
     const wasWarmed = warmed;
     warmed = true;
@@ -708,7 +783,7 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
       return false;
     },
     mirrorJs: (frameId: string, script: string) => { if (isMacOs() && camera.zoom >= 0.995 && untracked(stageActive)) nativeVectorStageEval(vectorStageId, frameId, script); },
-    isStageCoveringFrame: (frameId: string) => isMacOs() && stageCovering() && activePrimaryStageId() === frameId,
+    isStageCoveringFrame: (frameId: string) => isMacOs() && stageCovering() && activeStageFrameIds().has(frameId),
     unlock120Hz: () => { if (isMacOs()) nativeVectorStageEval(vectorStageId, "__UNLOCK_120HZ__", ""); },
     focusNativeWebView: (frameId: string) => { if (isMacOs()) nativeVectorStageEval(vectorStageId, "__FOCUS_WEBVIEW__", `frame-webview-${frameId}`); },
   };

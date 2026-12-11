@@ -253,6 +253,10 @@ export function refreshFileRevisions(slug: string): boolean {
   return refreshFileRevisionsDiff(slug) !== "failed";
 }
 
+export function fileRevisionsForProject(slug: string): Readonly<Record<string, string>> | undefined {
+  return fileRevisionsByProject()[slug];
+}
+
 export async function pickExportSavePath(defaultName: string, defaultDir?: string): Promise<string | null> {
   try { return await nativePickSavePath(defaultName, defaultDir); } catch { return null; }
 }

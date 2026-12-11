@@ -7,6 +7,7 @@
 #import <stdbool.h>
 #import "canvas_metal.h"
 #import "native_common.h"
+#import "overview_atlas.h"
 
 static const int TILE_HEIGHT = 720;
 
@@ -108,7 +109,7 @@ static CGImageRef downscaleOverviewIfNeeded(CGImageRef src, int cssW, int cssH) 
 @property (nonatomic, assign) BOOL busy;
 @end
 
-static const NSUInteger MAX_OFFSCREEN_HOSTS = 3;
+static const NSUInteger MAX_OFFSCREEN_HOSTS = 8;
 
 @implementation OffscreenCaptureHost {
     void (^_pendingFinish)(BOOL ok);
@@ -188,8 +189,10 @@ static const NSUInteger MAX_OFFSCREEN_HOSTS = 3;
         win.contentView = web;
         self.window = win; self.webView = web;
     } else {
-        [self.window setFrame:NSMakeRect(origin.x, origin.y, w, h) display:NO];
-        self.webView.frame = NSMakeRect(0, 0, w, h);
+        if (!NSEqualSizes(self.webView.frame.size, NSMakeSize(w, h))) {
+            [self.window setFrame:NSMakeRect(origin.x, origin.y, w, h) display:NO];
+            self.webView.frame = NSMakeRect(0, 0, w, h);
+        }
     }
 }
 
@@ -223,6 +226,11 @@ static const NSUInteger MAX_OFFSCREEN_HOSTS = 3;
     (void)w; (void)e;
     if (!_activeNav || n != _activeNav) return;
     [self finishNavigation:NO];
+}
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)w {
+    (void)w;
+    [self finishNavigation:NO];
+    [self teardown];
 }
 
 @end
@@ -380,11 +388,11 @@ bool cursor_in_view(const char *testID, double *outX, double *outY) {
     int hit = metal_canvas_lookup_cursor_in_viewport(testID, outX, outY, 0.0);
     if (hit >= 0) {
         // When Metal canvas is not active, keep non-Metal viewport rects gently refreshed async
-        if (metal_canvas_active_view() == NULL) {
+        if (!metal_canvas_has_active_view()) {
             static atomic_uint_fast64_t gLastRefreshNs = 0;
             uint64_t nowNs = (uint64_t)(nowSec() * 1e9);
             uint64_t prevNs = atomic_load_explicit(&gLastRefreshNs, memory_order_relaxed);
-            if (nowNs - prevNs > 300000000ULL &&
+            if (nowNs > prevNs && nowNs - prevNs > 300000000ULL &&
                 atomic_compare_exchange_strong(&gLastRefreshNs, &prevNs, nowNs)) {
                 [[CursorViewTracker shared] scheduleAsyncRefreshForIdentifier:@(testID)];
             }
@@ -533,10 +541,11 @@ static void loadOffscreenAndCapture(
         if (!ok) { finishCapture(host, done); return; }
         WKWebView *off = host.webView;
         if (!off) { finishCapture(host, done); return; }
-        // Offscreen alphaValue=0 windows have rAF throttled by AppKit/WebKit, so awaiting
-        // rAF->rAF always hit the full 320ms timeout. Await fonts + image decodes + 16ms flush instead.
+        // Offscreen alphaValue=0 windows have rAF throttled by AppKit/WebKit.
+        // Fast-path immediately when DOM, fonts, and images are already ready; otherwise await them + 16ms flush.
         static NSString *const waitJS =
-            @"return await Promise.race(["
+            @"if(document.readyState==='complete'&&(!document.fonts||document.fonts.status==='loaded')&&Array.from(document.images||[]).every(i=>i.complete))return true;"
+             "return await Promise.race(["
              "Promise.all(["
              "(document.fonts?document.fonts.ready:Promise.resolve()),"
              "...Array.from(document.images||[]).map(i=>i.complete?Promise.resolve():(i.decode?i.decode().catch(()=>{}):Promise.resolve()))"
@@ -548,6 +557,22 @@ static void loadOffscreenAndCapture(
             captureRectsSequentially(off, host, width, height, includeTiles, -1, tileCount, deadlineSec, results, done);
         }];
     }];
+}
+
+// Fast main-thread lookup for mounted canvas frame WebViews scoped to `canvas-world`
+// so background capture bursts never DFS the entire AppKit sidebar/inspector tree.
+static WKWebView *findMountedFrameWebViewOnMain(NSString *identifier) {
+    static __weak NSView *sCachedCanvasWorld = nil;
+    NSView *world = sCachedCanvasWorld;
+    if (!world || !world.window || ![world.accessibilityIdentifier isEqualToString:@"canvas-world"]) {
+        world = findViewInAppWindows(@"canvas-world", NO);
+        sCachedCanvasWorld = world;
+    }
+    if (world) {
+        if (world.subviews.count == 0) return nil;
+        return findFirstWebView(findViewByIdentifier(world, identifier));
+    }
+    return findFirstWebView(findViewInAppWindows(identifier, NO));
 }
 
 // Worker-thread entry: WebKit/AppKit stay on main queue; ONLY the waiting worker invokes `receive`
@@ -568,9 +593,10 @@ void capture_canvas_tiled(
         NSMutableDictionary<NSNumber *, id> *results = [NSMutableDictionary dictionary];
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            WKWebView *liveWeb = findFirstWebView(findViewInAppWindows(identifier, NO));
+            WKWebView *liveWeb = findMountedFrameWebViewOnMain(identifier);
             BOOL liveMatches = NO;
-            if (liveWeb && !liveWeb.loading && NSEqualSizes(liveWeb.bounds.size, NSMakeSize(width, height))) {
+            if (liveWeb && !liveWeb.loading && !liveWeb.isHiddenOrHasHiddenAncestor &&
+                NSEqualSizes(liveWeb.bounds.size, NSMakeSize(width, height))) {
                 NSURLComponents *parts = liveWeb.URL ? [NSURLComponents componentsWithURL:liveWeb.URL resolvingAgainstBaseURL:NO] : nil;
                 NSArray *query = parts.queryItems;
                 parts.query = nil;
@@ -593,14 +619,35 @@ void capture_canvas_tiled(
         });
 
         if (!dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC))) {
-            // Progressive publish: encode & deliver the fast overview JPEG (~6ms) IMMEDIATELY
-            // so Rust/Metal paints the frame ~100-200ms before lossless 2x PNG strips finish.
+            // Progressive publish: rasterize 128x128 BGRA overview atlas tile (~0.2ms) and encode
+            // the fast overview JPEG (~4ms) IMMEDIATELY so Rust/Metal paints the frame and populates
+            // overview.latlas before 2x Retina strips finish.
             CGImageRef ovCg = (__bridge CGImageRef)results[@(-1)];
             if (ovCg) {
                 CGImageRef overviewCg = downscaleOverviewIfNeeded(ovCg, width, height);
-                NSData *ovData = encodeCGImage(overviewCg, CFSTR("public.jpeg"), 0.88);
-                if (overviewCg) CGImageRelease(overviewCg);
-                if (ovData.length) receive(context, -1, ovData.bytes, ovData.length);
+                if (overviewCg) {
+                    const size_t atlasPacketLen = 24 + OVERVIEW_ATLAS_RAW_BYTES;
+                    uint8_t *atlasPacket = (uint8_t *)malloc(atlasPacketLen);
+                    if (atlasPacket) {
+                        float uvX = 0.0f, uvY = 0.0f, uvW = 1.0f, uvH = 1.0f;
+                        int32_t sw = 0, sh = 0;
+                        if (overview_atlas_rasterize_cgimage(
+                                overviewCg, OVERVIEW_ATLAS_TEX_SIZE, atlasPacket + 24,
+                                &uvX, &uvY, &uvW, &uvH, &sw, &sh)) {
+                            memcpy(atlasPacket + 0,  &uvX, 4);
+                            memcpy(atlasPacket + 4,  &uvY, 4);
+                            memcpy(atlasPacket + 8,  &uvW, 4);
+                            memcpy(atlasPacket + 12, &uvH, 4);
+                            memcpy(atlasPacket + 16, &sw,  4);
+                            memcpy(atlasPacket + 20, &sh,  4);
+                            receive(context, -2, atlasPacket, atlasPacketLen);
+                        }
+                        free(atlasPacket);
+                    }
+                    NSData *ovData = encodeCGImage(overviewCg, CFSTR("public.jpeg"), 0.88);
+                    CGImageRelease(overviewCg);
+                    if (ovData.length) receive(context, -1, ovData.bytes, ovData.length);
+                }
             }
 
             NSMutableArray<NSNumber *> *stripKeys = [NSMutableArray array];
@@ -612,15 +659,29 @@ void capture_canvas_tiled(
             if (count > 0) {
                 NSMutableArray<id> *encoded = [NSMutableArray arrayWithCapacity:count];
                 for (NSUInteger i = 0; i < count; ++i) [encoded addObject:NSNull.null];
-                dispatch_apply(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
-                    @autoreleasepool {
-                        CGImageRef cg = (__bridge CGImageRef)results[stripKeys[i]];
-                        NSData *data = encodeCGImage(cg, CFSTR("public.png"), 0.0);
-                        if (data.length) {
-                            @synchronized(encoded) { encoded[i] = data; }
+                if (count <= 2) {
+                    // Encode 1-2 strips directly on this capture worker so 8 concurrent workers
+                    // never oversubscribe user-initiated GCD threads needed by Metal & ImageIO.
+                    for (NSUInteger i = 0; i < count; ++i) {
+                        @autoreleasepool {
+                            CGImageRef cg = (__bridge CGImageRef)results[stripKeys[i]];
+                            NSData *data = encodeCGImage(cg, CFSTR("public.jpeg"), 0.86);
+                            if (data.length) encoded[i] = data;
                         }
                     }
-                });
+                } else {
+                    dispatch_apply(count, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^(size_t i) {
+                        @autoreleasepool {
+                            CGImageRef cg = (__bridge CGImageRef)results[stripKeys[i]];
+                            // Hardware-accelerated JPEG (q=0.86) on 2x Retina strips:
+                            // ~5x faster encode, ~3x faster decode, ~2.5x smaller disk footprint.
+                            NSData *data = encodeCGImage(cg, CFSTR("public.jpeg"), 0.86);
+                            if (data.length) {
+                                @synchronized(encoded) { encoded[i] = data; }
+                            }
+                        }
+                    });
+                }
                 for (NSUInteger i = 0; i < count; ++i) {
                     id obj = encoded[i];
                     if ([obj isKindOfClass:NSData.class]) {

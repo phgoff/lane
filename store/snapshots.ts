@@ -75,9 +75,12 @@ export function snapshotTilesForBaseUrl(
 
 export const snapshotsByProject = signal<Record<string, Record<string, boolean>>>({});
 
+// Fast O(1) key-set index per project so incremental capture flushes never shallow-clone
+// an 8,000-key JS object every 60ms (preventing QuickJS property-shape realloc storms).
+const snapshotKeySetsByProject = new Map<string, Set<string>>();
 // Per-key reactive signals so individual frame/race thumbnails only re-run when their own key changes.
-const keySignals = new Map<string, Signal<boolean>>();
 const keySignalsByProject = new Map<string, Map<string, Signal<boolean>>>();
+const tiledKeysByProject = new Map<string, Set<string>>();
 const tileReadySignalsByProject = new Map<string, Map<string, Signal<boolean>>>();
 // Incremental O(1) index: slug -> Map<frameThemeSlotKey, newestSnapshotKey>.
 const latestByFrameTheme = new Map<string, Map<string, string>>();
@@ -106,7 +109,8 @@ export function hasSnapshotTilesReady(slug: string, key: string): boolean {
   }
   let sig = byKey.get(key);
   if (!sig) {
-    sig = signal(false);
+    const initial = tiledKeysByProject.get(slug)?.has(key) === true;
+    sig = signal(initial);
     byKey.set(key, sig);
   }
   return sig();
@@ -125,18 +129,36 @@ function prefetchUrlBounded(url: string, maxSize: number): void {
 }
 
 function markSnapshotTilesReady(slug: string, key: string): void {
-  let byKey = tileReadySignalsByProject.get(slug);
-  if (!byKey) {
-    byKey = new Map();
-    tileReadySignalsByProject.set(slug, byKey);
+  let tiledSet = tiledKeysByProject.get(slug);
+  if (!tiledSet) {
+    tiledSet = new Set();
+    tiledKeysByProject.set(slug, tiledSet);
   }
-  let sig = byKey.get(key);
-  if (!sig) {
-    sig = signal(true);
-    byKey.set(key, sig);
-  } else if (!untracked(sig)) {
+  const added = !tiledSet.has(key);
+  tiledSet.add(key);
+  const sig = tileReadySignalsByProject.get(slug)?.get(key);
+  if (sig && !untracked(sig)) {
     sig.set(true);
   }
+  if (added) {
+    getProjectEpochSignal(slug).update((n) => n + 1);
+  }
+}
+
+/**
+ * O(1) non-allocating cache check for hot schedulers (avoids allocating per-frame
+ * reactive signals when scanning 1,000+ frames on open or camera settle).
+ */
+export function isFrameSnapshotCachedFast(
+  slug: string,
+  frame: Pick<DesignFrame, "id" | "width" | "height">,
+  revision: string,
+  theme: string,
+): boolean {
+  const key = snapshotKey(frame.id, revision, theme, frame.width, frame.height);
+  if (!snapshotKeySetsByProject.get(slug)?.has(key)) return false;
+  if (!needsSnapshotTiles(frame.height)) return true;
+  return tiledKeysByProject.get(slug)?.has(key) === true;
 }
 
 export function frameSnapshotKeyFor(
@@ -155,10 +177,9 @@ export function hasSnapshotKey(slug: string, key: string): boolean {
   }
   let sig = byKey.get(key);
   if (!sig) {
-    const initial = untracked(() => snapshotsByProject()[slug]?.[key] === true);
+    const initial = snapshotKeySetsByProject.get(slug)?.has(key) === true;
     sig = signal(initial);
     byKey.set(key, sig);
-    keySignals.set(`${slug}\0${key}`, sig);
   }
   return sig();
 }
@@ -208,9 +229,11 @@ function thumbnailUrlForKey(
 
 function replaceProjectSnapshots(slug: string, keys: readonly string[]): void {
   const snapshots: Record<string, boolean> = {};
+  const nextSet = new Set<string>();
   const nextLatest = new Map<string, string>();
   for (const key of keys) {
     snapshots[key] = true;
+    nextSet.add(key);
     const slot = parseFrameSnapshotSlot(key);
     if (slot) {
       const existing = nextLatest.get(slot);
@@ -219,13 +242,14 @@ function replaceProjectSnapshots(slug: string, keys: readonly string[]): void {
       }
     }
   }
+  snapshotKeySetsByProject.set(slug, nextSet);
   latestByFrameTheme.set(slug, nextLatest);
   batch(() => {
     snapshotsByProject.update((projects) => ({ ...projects, [slug]: snapshots }));
     const byKey = keySignalsByProject.get(slug);
     if (byKey) {
       for (const [key, sig] of byKey) {
-        const present = snapshots[key] === true;
+        const present = nextSet.has(key);
         if (untracked(sig) !== present) sig.set(present);
       }
     }
@@ -242,13 +266,27 @@ function replaceProjectSnapshots(slug: string, keys: readonly string[]): void {
 
 function addProjectSnapshotKeys(slug: string, keys: readonly string[]): void {
   if (keys.length === 0) return;
+  let keySet = snapshotKeySetsByProject.get(slug);
+  if (!keySet) {
+    keySet = new Set();
+    snapshotKeySetsByProject.set(slug, keySet);
+  }
+  const added: string[] = [];
+  for (const key of keys) {
+    if (!keySet.has(key)) {
+      keySet.add(key);
+      added.push(key);
+    }
+  }
+  if (added.length === 0) return;
+
   let latestMap = latestByFrameTheme.get(slug);
   if (!latestMap) {
     latestMap = new Map();
     latestByFrameTheme.set(slug, latestMap);
   }
   const updatedSlots: Array<[string, string]> = [];
-  for (const key of keys) {
+  for (const key of added) {
     const slot = parseFrameSnapshotSlot(key);
     if (slot) {
       const existing = latestMap.get(slot);
@@ -259,25 +297,19 @@ function addProjectSnapshotKeys(slug: string, keys: readonly string[]): void {
     }
   }
   batch(() => {
-    snapshotsByProject.update((projects) => {
-      const existing = projects[slug] ?? {};
-      let changed = false;
-      for (const key of keys) {
-        if (existing[key] !== true) {
-          changed = true;
-          break;
-        }
-      }
-      if (!changed) return projects;
-      const next = { ...existing };
-      for (const key of keys) {
-        next[key] = true;
-      }
-      return { ...projects, [slug]: next };
-    });
+    // Update existing slug record in place so 4,000-frame capture flushes never clone an
+    // 8,000-key dictionary every 60ms; only allocate a new slug bucket when absent.
+    const existingRec = untracked(() => snapshotsByProject()[slug]);
+    if (existingRec) {
+      for (const key of added) existingRec[key] = true;
+    } else {
+      const created: Record<string, boolean> = {};
+      for (const key of added) created[key] = true;
+      snapshotsByProject.update((projects) => ({ ...projects, [slug]: created }));
+    }
     const byKey = keySignalsByProject.get(slug);
     if (byKey) {
-      for (const key of keys) {
+      for (const key of added) {
         const sig = byKey.get(key);
         if (sig && !untracked(sig)) sig.set(true);
       }
@@ -317,17 +349,13 @@ export function snapshotRevisionForPreview(previewUrl: string): string | null {
 }
 
 function sameSnapshotKeys(
-  prev: Record<string, boolean> | undefined,
+  prev: ReadonlySet<string> | undefined,
   keys: readonly string[],
 ): boolean {
   if (!prev) return keys.length === 0;
-  let count = 0;
-  for (const key in prev) {
-    if (prev[key]) count += 1;
-  }
-  if (count !== keys.length) return false;
+  if (prev.size !== keys.length) return false;
   for (let i = 0; i < keys.length; i++) {
-    if (prev[keys[i]] !== true) return false;
+    if (!prev.has(keys[i])) return false;
   }
   return true;
 }
@@ -379,23 +407,47 @@ function prefetchSnapshotKeys(slug: string, keys: readonly string[]): void {
   }
 }
 
+function clearPendingReadyFlush(slug: string): void {
+  const bucket = pendingReadyBySlug.get(slug);
+  if (!bucket) return;
+  if (bucket.timer !== undefined) clearTimeout(bucket.timer);
+  pendingReadyBySlug.delete(slug);
+}
+
 function syncSnapshotList(slug: string): string[] {
   try {
+    clearPendingReadyFlush(slug);
     const { keys, tiledKeys } = nativeSnapshotIndex(slug);
-    const current = untracked(() => snapshotsByProject()[slug]);
+    const current = snapshotKeySetsByProject.get(slug);
+    const prevTiled = tiledKeysByProject.get(slug);
+    const nextTiled = new Set(tiledKeys);
+    const keysChanged = !sameSnapshotKeys(current, keys);
+    const tiledChanged = !sameSnapshotKeys(prevTiled, tiledKeys);
+    tiledKeysByProject.set(slug, nextTiled);
     batch(() => {
-      if (!sameSnapshotKeys(current, keys)) {
+      if (keysChanged) {
         replaceProjectSnapshots(slug, keys);
         prefetchSnapshotKeys(slug, keys);
+      } else if (tiledChanged) {
+        getProjectEpochSignal(slug).update((n) => n + 1);
       }
-      for (const tiledKey of tiledKeys) {
-        markSnapshotTilesReady(slug, tiledKey);
+      const subscribed = tileReadySignalsByProject.get(slug);
+      if (subscribed) {
+        for (const [key, sig] of subscribed) {
+          const ready = nextTiled.has(key);
+          if (untracked(sig) !== ready) sig.set(ready);
+        }
       }
     });
     return keys;
   } catch {
     return [];
   }
+}
+
+/** Single-shot snapshot index sync without startup follow-up timers (for launcher cards). */
+export function syncSnapshotsOnceForProject(slug: string): void {
+  syncSnapshotList(slug);
 }
 
 export function refreshSnapshotsForProject(slug: string): void {
@@ -490,10 +542,10 @@ export function resolveFrameSnapshotKeyFast(
   revision: string | null,
   theme: string,
 ): string {
-  const byKey = untracked(() => snapshotsByProject()[slug]);
-  if (revision && byKey) {
+  const keySet = snapshotKeySetsByProject.get(slug);
+  if (revision && keySet) {
     const exact = snapshotKey(frame.id, revision, theme, frame.width, frame.height);
-    if (byKey[exact] === true) return exact;
+    if (keySet.has(exact)) return exact;
   }
   const slot = frameThemeSlotKey(frame.id, theme, frame.width, frame.height);
   return latestByFrameTheme.get(slug)?.get(slot) ?? "";
@@ -509,7 +561,7 @@ export function resolveRaceSnapshotKeyFast(
   revision = 0,
 ): string {
   const key = raceSnapshotKey(raceId, candidateId, theme, width, height, revision);
-  return untracked(() => snapshotsByProject()[slug]?.[key] === true) ? key : "";
+  return snapshotKeySetsByProject.get(slug)?.has(key) === true ? key : "";
 }
 
 export function raceSnapshotKey(
@@ -567,8 +619,8 @@ export function scheduleRaceSnapshotCapture(
   const rev = Math.max(0, Math.floor(revision));
   const expectedKey = raceSnapshotKey(raceId, candidateId, theme, width, height, rev);
   const needsTiles = needsSnapshotTiles(height);
-  const cached = untracked(() => snapshotsByProject()[slug]?.[expectedKey] === true);
-  const tilesDone = !needsTiles || untracked(() => hasSnapshotTilesReady(slug, expectedKey));
+  const cached = snapshotKeySetsByProject.get(slug)?.has(expectedKey) === true;
+  const tilesDone = !needsTiles || tiledKeysByProject.get(slug)?.has(expectedKey) === true;
   if (cached && tilesDone) return;
   pendingCaptures.set(JSON.stringify(["race", slug, raceId, candidateId, rev, theme]), {
     kind: "race",
@@ -608,12 +660,73 @@ type SnapshotCapture =
 
 const GESTURE_DEFER_MS = 350;
 const COLD_BATCH_DELAY_MS = 0;
-const FOLLOWUP_DRAIN_DELAY_MS = 80;
-const MAX_ASYNC_DISPATCH_PER_DRAIN = 8;
+const FOLLOWUP_DRAIN_DELAY_MS = 16;
+// Keep in-flight native capture waits strictly bounded (12 slots for 8 capture workers) so
+// 4,000-frame cold theme switches NEVER flood Rust's blocking pool or bury newly-visible
+// priority frames behind thousands of off-screen jobs.
+const MAX_INFLIGHT_CAPTURES = 12;
+const MAX_SYNC_DISPATCH_PER_DRAIN = 64;
+const TIMEOUT_SYNC_COOLDOWN_MS = 1_000;
+const READY_FLUSH_DELAY_MS = 80;
 const priorityCaptures = new Map<string, SnapshotCapture>();
 const pendingCaptures = new Map<string, SnapshotCapture>();
+const pendingReadyBySlug = new Map<string, { keys: Set<string>; tiled: Set<string>; timer?: ReturnType<typeof setTimeout> }>();
+const lastTimeoutSyncBySlug = new Map<string, number>();
 let captureTimer: number | undefined;
 let cameraIdleAt = 0;
+
+/** Drop queued opposite-theme captures immediately when the user switches Light <-> Dark. */
+export function prunePendingCapturesForOtherThemes(slug: string, activeTheme: string): void {
+  if (activeTheme !== "light" && activeTheme !== "dark") return;
+  for (const queue of [priorityCaptures, pendingCaptures]) {
+    for (const [id, task] of queue) {
+      if (task.slug === slug && task.theme !== activeTheme) {
+        queue.delete(id);
+      }
+    }
+  }
+}
+
+function scheduleDrainIfQueued(): void {
+  if (priorityCaptures.size === 0 && pendingCaptures.size === 0) return;
+  if (inFlightKeyWaits.size >= MAX_INFLIGHT_CAPTURES) return;
+  captureTimer ??= setTimeout(drainSnapshotQueue, nextDrainDelayMs());
+}
+
+function syncSnapshotListThrottled(slug: string): string[] | null {
+  const now = Date.now();
+  const last = lastTimeoutSyncBySlug.get(slug) ?? 0;
+  if (now - last < TIMEOUT_SYNC_COOLDOWN_MS) return null;
+  lastTimeoutSyncBySlug.set(slug, now);
+  return syncSnapshotList(slug);
+}
+
+function queueCapturedKeyFlush(slug: string, key: string, tiled: boolean): void {
+  let bucket = pendingReadyBySlug.get(slug);
+  if (!bucket) {
+    bucket = { keys: new Set(), tiled: new Set() };
+    pendingReadyBySlug.set(slug, bucket);
+  }
+  bucket.keys.add(key);
+  if (tiled) bucket.tiled.add(key);
+  if (bucket.timer !== undefined) return;
+  const delay = inFlightKeyWaits.size <= 2 ? 0 : READY_FLUSH_DELAY_MS;
+  bucket.timer = setTimeout(() => {
+    const cur = pendingReadyBySlug.get(slug);
+    pendingReadyBySlug.delete(slug);
+    if (!cur) return;
+    const keysArr = [...cur.keys];
+    batch(() => {
+      if (keysArr.length > 0) {
+        addProjectSnapshotKeys(slug, keysArr);
+        prefetchSnapshotKeys(slug, keysArr);
+      }
+      for (const tk of cur.tiled) {
+        markSnapshotTilesReady(slug, tk);
+      }
+    });
+  }, delay);
+}
 
 function nextDrainDelayMs(): number {
   const idleDelay = cameraIdleAt - Date.now();
@@ -662,19 +775,16 @@ async function finishTiledCaptureWait(
 ): Promise<void> {
   const verified = verifyComplete();
   if (verified) {
-    markSnapshotTilesReady(slug, verified);
-    prefetchSnapshotKeys(slug, [verified]);
+    queueCapturedKeyFlush(slug, verified, true);
     return;
   }
   if (platform.os !== "macos" || tileCount <= 0) return;
   const lastTileKey = `${expectedKey}-r${tileCount - 1}`;
   const tilesReady = await nativeSnapshotWaitReady(slug, lastTileKey, SNAPSHOT_WAIT_TIMEOUT_MS);
   if (tilesReady) {
-    syncSnapshotList(slug);
     const verifiedAfterTiles = verifyComplete();
     if (verifiedAfterTiles) {
-      markSnapshotTilesReady(slug, verifiedAfterTiles);
-      prefetchSnapshotKeys(slug, [verifiedAfterTiles]);
+      queueCapturedKeyFlush(slug, verifiedAfterTiles, true);
       return;
     }
   }
@@ -701,18 +811,29 @@ async function waitForCapturedKey(
       pollForCapturedKeyFallback(slug, expectedKey, 0, onMissing, verifyComplete);
       return;
     }
-    const keys = syncSnapshotList(slug);
-    if (!ready && !keys.includes(expectedKey)) {
-      onMissing?.();
-      return;
-    }
-    if (!verifyComplete) {
-      markSnapshotTilesReady(slug, expectedKey);
-      return;
+    if (!ready) {
+      const keys = syncSnapshotListThrottled(slug);
+      const present = keys
+        ? keys.includes(expectedKey)
+        : snapshotKeySetsByProject.get(slug)?.has(expectedKey) === true;
+      if (!present) {
+        onMissing?.();
+        return;
+      }
+      if (!verifyComplete) {
+        markSnapshotTilesReady(slug, expectedKey);
+        return;
+      }
+    } else {
+      queueCapturedKeyFlush(slug, expectedKey, !verifyComplete);
+      if (!verifyComplete) {
+        return;
+      }
     }
     await finishTiledCaptureWait(slug, expectedKey, tileCount, verifyComplete, onMissing);
   } finally {
     inFlightKeyWaits.delete(waitId);
+    scheduleDrainIfQueued();
   }
 }
 
@@ -800,10 +921,14 @@ function drainSnapshotQueue(): void {
     return;
   }
 
-  // Drain synchronous disk-cache hits and batch cold capture enqueues into Rust's
-  // CapturePool immediately when the camera is idle, eliminating 350ms per-frame stalls.
-  let asyncDispatched = 0;
-  while (priorityCaptures.size > 0 || pendingCaptures.size > 0) {
+  // Drain bounded disk-cache hits and refill up to MAX_INFLIGHT_CAPTURES concurrent
+  // native captures so Rust's blocking pool stays free and priority viewport frames jump
+  // straight to the front of the queue on zoom/pan.
+  let syncDispatched = 0;
+  while (
+    (priorityCaptures.size > 0 || pendingCaptures.size > 0) &&
+    inFlightKeyWaits.size < MAX_INFLIGHT_CAPTURES
+  ) {
     const queue = priorityCaptures.size > 0 ? priorityCaptures : pendingCaptures;
     const next = queue.entries().next();
     if (next.done) return;
@@ -816,10 +941,13 @@ function drainSnapshotQueue(): void {
     } catch {
     }
 
-    if (dispatchedAsync) {
-      asyncDispatched += 1;
-      if (asyncDispatched >= MAX_ASYNC_DISPATCH_PER_DRAIN) {
-        if (priorityCaptures.size > 0 || pendingCaptures.size > 0) {
+    if (!dispatchedAsync) {
+      syncDispatched += 1;
+      if (syncDispatched >= MAX_SYNC_DISPATCH_PER_DRAIN) {
+        if (
+          (priorityCaptures.size > 0 || pendingCaptures.size > 0) &&
+          inFlightKeyWaits.size < MAX_INFLIGHT_CAPTURES
+        ) {
           captureTimer ??= setTimeout(drainSnapshotQueue, FOLLOWUP_DRAIN_DELAY_MS);
         }
         return;
@@ -840,10 +968,10 @@ export function scheduleFrameSnapshotCapture(
     const frame = lookupProjectFrame(slug, frameId);
     if (!frame) return false;
     const key = snapshotKey(frameId, revision, theme, frame.width, frame.height);
-    const cached = snapshotsByProject()[slug]?.[key] === true;
+    const cached = snapshotKeySetsByProject.get(slug)?.has(key) === true;
     if (!cached) return false;
     if (!needsSnapshotTiles(frame.height)) return true;
-    return hasSnapshotTilesReady(slug, key);
+    return tiledKeysByProject.get(slug)?.has(key) === true;
   });
   if (skip) return;
 
@@ -852,10 +980,17 @@ export function scheduleFrameSnapshotCapture(
   if (prioritize) {
     pendingCaptures.delete(entryKey);
     priorityCaptures.set(entryKey, task);
-  } else if (!priorityCaptures.has(entryKey)) {
-    pendingCaptures.set(entryKey, task);
+  } else {
+    const existingPriority = priorityCaptures.get(entryKey);
+    if (existingPriority) {
+      if (existingPriority.kind === "frame" && existingPriority.revision !== revision) {
+        priorityCaptures.set(entryKey, task);
+      }
+    } else {
+      pendingCaptures.set(entryKey, task);
+    }
   }
-  captureTimer ??= setTimeout(drainSnapshotQueue, nextDrainDelayMs());
+  scheduleDrainIfQueued();
 }
 
 export interface ViewportCamera {

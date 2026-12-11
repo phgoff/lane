@@ -16,6 +16,7 @@ enum {
     METAL_FRAME_LIVE_COVERED = 1u << 4,
     METAL_FRAME_IS_REFERENCE = 1u << 5,
     METAL_FRAME_IS_RACE      = 1u << 6,
+    METAL_FRAME_MARQUEE_BOX  = 1u << 7,
 };
 
 typedef struct MetalFrameQuad {
@@ -100,6 +101,10 @@ void metal_canvas_set_scene_json(
     const char *cache_root_utf8,
     const char *slug_utf8
 );
+void metal_canvas_set_scene_state_json(
+    void *view,
+    const char *state_json_utf8
+);
 void metal_canvas_set_theme(
     void *view,
     bool dark_mode,
@@ -115,8 +120,10 @@ void metal_canvas_destroy(void *view);
 
 // Coordination helpers for CanvasPerfProbe & VectorStage
 void *metal_canvas_active_view(void);
+bool metal_canvas_has_active_view(void);
 void metal_canvas_invalidate_active_key(const char *snapshot_key_utf8);
 void metal_canvas_notify_active_key(const char *snapshot_key_utf8);
+void metal_canvas_set_active_marquee(bool active, double x, double y, double w, double h);
 void metal_canvas_reset_perf_window(void *view);
 void metal_canvas_set_presents_with_transaction(void *view, bool enabled);
 

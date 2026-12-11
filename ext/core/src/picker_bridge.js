@@ -1260,7 +1260,7 @@
         if (fetched.has(file)) applyFetchedSystemStyle(node, file, fetched.get(file));
       }
       history.replaceState(history.state, "", next.href);
-      if (primarySelected()?.isConnected) bridgeRaf(() => window.__laneRefreshPicked?.());
+      if (primarySelected()?.isConnected) window.__laneRefreshPicked?.();
       return true;
     } catch {
       return false;
@@ -1275,7 +1275,7 @@
     document.documentElement.classList.toggle("theme-dark", m === "dark");
     document.documentElement.classList.toggle("theme-light", m === "light");
     document.documentElement.style.colorScheme = m;
-    if (primarySelected()?.isConnected) bridgeRaf(() => window.__laneRefreshPicked?.());
+    if (primarySelected()?.isConnected) window.__laneRefreshPicked?.();
   };
 
   const syncSelectedBox = () => { if (selectedEls.length > 0 && selectBox?.style.display === "block") renderSelectionBoxes(); };

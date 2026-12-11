@@ -1,5 +1,5 @@
 import { AnimatedValue, batch, cleanup as onCleanup, computed, signal, untracked, type Point, type WebViewRef } from "nsh";
-import { nativeCommandKeyHeld, nativeShiftKeyHeld } from "../bridge/core";
+import { nativeCommandKeyHeld, nativeMetalCanvasSetMarquee, nativeShiftKeyHeld } from "../bridge/core";
 import {
   beginLayerSelection, canvasSelectionRevision, hasSelectedLayer, moveFramesByDelta,
   moveRaceOnCanvas, pickedElements, setActiveCommentId, setActiveFrameId,
@@ -25,7 +25,7 @@ export type PointerInteraction =
   | { kind: "element-drag"; frameId: string; startX: number; startY: number; active: boolean; lastInjectMs: number }
   | { kind: "inline-text-select"; frameId: string; lastInjectMs: number }
   | { kind: "element-marquee"; frameId: string; startPageX: number; startPageY: number; startLocalX: number; startLocalY: number; frameX: number; frameY: number; padLeft: number; padTop: number; frameWidth: number; frameHeight: number; additive: boolean; baseSelectors: string[] | null; active: boolean; lastRunAt: number; lastLocalX: number; lastLocalY: number; lastPageX: number; lastPageY: number }
-  | { kind: "canvas-marquee"; startPageX: number; startPageY: number; startWorldX: number; startWorldY: number; active: boolean; clickFrameId?: string }
+  | { kind: "canvas-marquee"; startPageX: number; startPageY: number; startWorldX: number; startWorldY: number; active: boolean; clickFrameId?: string; lastSelectAt?: number; pendingBox?: RectBox }
   | (DragCoords & { kind: "ref-drag"; refId: string; refIds: string[]; draggedBox: FrameRect; others: FrameRect[] })
   | { kind: "ref-resize"; refId: string; corner: ReferenceCorner; startX: number; startY: number; origX: number; origY: number; origW: number; origH: number; others: FrameRect[] }
   | (DragCoords & { kind: "race-drag"; raceId: string; active: boolean })
@@ -37,8 +37,10 @@ export type InteractionVisual =
   | { kind: "ref-drag"; refId: string }
   | { kind: "ref-resize"; preview: RefResizePreview }
   | { kind: "race-drag"; raceId: string }
-  | { kind: "marquee"; rect: RectBox }
+  | { kind: "marquee" }
   | { kind: "sidebar-resize"; side: "left" | "right" };
+
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
 type LastClick = { kind: "header" | "ref"; id: string; ts: number } | { kind: "pick"; id: string; x: number; y: number; ts: number };
 
@@ -48,6 +50,7 @@ export interface CanvasPointerDeps {
   webViewRefs: Readonly<Record<string, Pick<WebViewRef, "injectJavaScript"> | undefined>>;
   mirrorVectorStage: (frameId: string, script: string) => void;
   isTurnBusy: () => boolean;
+  useMetalCanvas?: () => boolean;
   currentTool: () => string;
   isSpaceHeld: () => boolean;
   isChromeOn: () => boolean;
@@ -144,6 +147,7 @@ const isAutoPanState = (s: PointerInteraction) =>
 export function createCanvasPointer(deps: CanvasPointerDeps) {
   const { camera } = deps;
   const visual = signal<InteractionVisual>({ kind: "idle" });
+  const marqueeRect = signal<RectBox | null>(null);
   const frameMeasureGuides = signal<FrameMeasureGuide[]>([]);
   const dragDxAnim = new AnimatedValue(0), dragDyAnim = new AnimatedValue(0);
   const dragScreenDx = dragDxAnim.mul(camera.zoomAnim), dragScreenDy = dragDyAnim.mul(camera.zoomAnim);
@@ -156,11 +160,42 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
   let lastHoverMs = 0, lastHoverX = -999, lastHoverY = -999, hasActiveHover = false;
   let guideRaf: number | undefined, lastGuideKey = "";
   let pendingGuide: { dragged: FrameRect; x: number; y: number; others: readonly FrameRect[] } | null = null;
+  let marqueeRaf: number | undefined, pendingMarqueeRect: RectBox | null = null;
+  let gpuMarqueeActive = false;
   let lastDragPagePos: Point | null = null;
   let pendingMarquee: { frameId: string; rect: RectBox; baseSelectors: string[] | null; revision: number } | null = null;
   let autoPanRaf: number | undefined, autoPanGen = 0, autoPanLastTs = 0, autoPanVx = 0, autoPanVy = 0, didAutoPan = false;
 
   const isAutoPanning = () => Math.abs(autoPanVx) > 6 || Math.abs(autoPanVy) > 6;
+  const clearGpuMarquee = () => {
+    if (!gpuMarqueeActive) return;
+    gpuMarqueeActive = false;
+    nativeMetalCanvasSetMarquee(false, 0, 0, 0, 0);
+  };
+  const clearMarqueeRect = () => {
+    pendingMarqueeRect = null;
+    if (marqueeRaf !== undefined) { cancelAnimationFrame(marqueeRaf); marqueeRaf = undefined; }
+    if (untracked(marqueeRect) !== null) marqueeRect.set(null);
+    clearGpuMarquee();
+  };
+  const setMarqueeVisual = (rect: RectBox) => {
+    if (untracked(visual).kind !== "marquee") visual.set({ kind: "marquee" });
+    pendingMarqueeRect = rect;
+    if (untracked(marqueeRect) === null) {
+      // Paint the very first marquee frame immediately so short/fast drags show with zero 1-frame delay.
+      marqueeRect.set(rect);
+      return;
+    }
+    if (marqueeRaf !== undefined) return;
+    marqueeRaf = requestAnimationFrame(() => {
+      marqueeRaf = undefined;
+      const next = pendingMarqueeRect;
+      pendingMarqueeRect = null;
+      if (next && (state.kind === "canvas-marquee" || state.kind === "element-marquee")) {
+        marqueeRect.set(next);
+      }
+    });
+  };
   const stopAutoPan = () => {
     autoPanGen += 1;
     if (autoPanRaf !== undefined) { cancelAnimationFrame(autoPanRaf); autoPanRaf = undefined; }
@@ -171,7 +206,7 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
     if (guideRaf !== undefined) { cancelAnimationFrame(guideRaf); guideRaf = undefined; }
     if (untracked(frameMeasureGuides).length > 0) frameMeasureGuides.set([]);
   };
-  onCleanup(() => { stopAutoPan(); clearMeasureGuides(); });
+  onCleanup(() => { stopAutoPan(); clearMeasureGuides(); clearMarqueeRect(); });
 
   const scheduleGuides = (key: string, dragged: FrameRect, x: number, y: number, others: readonly FrameRect[]) => {
     if (key === lastGuideKey) return;
@@ -200,27 +235,41 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
   const resetToIdle = (endExternal = false) => {
     const hadAutoPan = didAutoPan; didAutoPan = false;
     state = { kind: "idle" }; lastMoveX = Number.NaN; lastMoveY = Number.NaN;
-    stopAutoPan(); visual.set({ kind: "idle" }); clearMeasureGuides();
+    stopAutoPan(); clearMarqueeRect();
+    if (untracked(visual).kind !== "idle") visual.set({ kind: "idle" });
+    clearMeasureGuides();
     queueMicrotask(() => {
       if (state.kind === "idle") { dragDxAnim.set(0); dragDyAnim.set(0); }
     });
-    if (endExternal) { if (hadAutoPan) camera.commitSettledCamera(); camera.endExternalGesture(); }
+    if (hadAutoPan) camera.commitSettledCamera();
+    if (endExternal) camera.endExternalGesture();
+  };
+
+  const isPointerInAutoPanEdge = (pos: Point | null): boolean => {
+    if (!pos) return false;
+    const vp = untracked(camera.viewportSize), pt = camera.viewportPoint(pos);
+    return edgeAutoPanVelocity(pt.x, vp.width) !== 0 || edgeAutoPanVelocity(pt.y, vp.height) !== 0;
   };
 
   const ensureAutoPan = () => {
     if (autoPanRaf !== undefined) return;
+    if (autoPanVx === 0 && autoPanVy === 0 && !isPointerInAutoPanEdge(lastDragPagePos)) return;
     const gen = ++autoPanGen; autoPanLastTs = nowMs();
     const step = () => {
       if (gen !== autoPanGen) return;
       autoPanRaf = undefined;
       if (!isAutoPanState(state) || !lastDragPagePos) { autoPanLastTs = 0; autoPanVx = 0; autoPanVy = 0; return; }
       const now = nowMs(), dt = Math.max(0.004, Math.min(0.032, (now - autoPanLastTs) / 1000)); autoPanLastTs = now;
-      const vp = camera.viewportSize(), pt = camera.viewportPoint(lastDragPagePos);
+      const vp = untracked(camera.viewportSize), pt = camera.viewportPoint(lastDragPagePos);
       const tvx = edgeAutoPanVelocity(pt.x, vp.width), tvy = edgeAutoPanVelocity(pt.y, vp.height);
       const k = 1 - Math.exp(-12 * dt);
       autoPanVx += (tvx - autoPanVx) * k; autoPanVy += (tvy - autoPanVy) * k;
       if (tvx === 0 && Math.abs(autoPanVx) < 1) autoPanVx = 0;
       if (tvy === 0 && Math.abs(autoPanVy) < 1) autoPanVy = 0;
+      if (autoPanVx === 0 && autoPanVy === 0 && tvx === 0 && tvy === 0) {
+        autoPanLastTs = 0;
+        return;
+      }
       if (autoPanVx !== 0 || autoPanVy !== 0) {
         const pdx = autoPanVx * dt, pdy = autoPanVy * dt; didAutoPan = true;
         batch(() => {
@@ -284,10 +333,32 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
     s.lastLocalX = Math.max(0, Math.min(s.frameWidth, s.startLocalX + (pt.x - s.startPageX) / z));
     s.lastLocalY = Math.max(0, Math.min(s.frameHeight, s.startLocalY + (pt.y - s.startPageY) / z));
     const r = rectFromPoints(s.startLocalX, s.startLocalY, s.lastLocalX, s.lastLocalY);
-    visual.set({ kind: "marquee", rect: { x: s.frameX + s.padLeft + r.x, y: s.frameY + s.padTop + r.y, width: r.width, height: r.height } });
+    setMarqueeVisual({ x: s.frameX + s.padLeft + r.x, y: s.frameY + s.padTop + r.y, width: r.width, height: r.height });
     const now = Date.now();
     if (now - s.lastRunAt < 32) return;
     s.lastRunAt = now; sendElementMarquee(s);
+  };
+
+  const applyCanvasMarqueeSelection = (box: RectBox) => {
+    const frames = deps.pageFrames();
+    const chrome = deps.isChromeOn();
+    const hits: string[] = [];
+    for (let i = 0; i < frames.length; i += 1) {
+      const f = frames[i];
+      const off = chromeOffsets(f, chrome);
+      const outer = (off.padLeft || off.padRight || off.padTop || off.padBottom)
+        ? { x: f.x, y: f.y, width: f.width + off.padLeft + off.padRight, height: f.height + off.padTop + off.padBottom }
+        : f;
+      if (rectIntersects(outer, box)) hits.push(f.id);
+    }
+    const refs = deps.visiblePageReferences();
+    const refHits: string[] = [];
+    for (let i = 0; i < refs.length; i += 1) {
+      const r = refs[i];
+      if (rectIntersects(r, box)) refHits.push(r.id);
+    }
+    const fc = !sameStrings(untracked(deps.selectedFrameIds), hits), rc = !sameStrings(untracked(deps.selectedRefIds), refHits);
+    if (fc || rc) batch(() => { if (fc) setSelectedFrameIds(hits); if (rc) deps.setSelectedRefIds(refHits); });
   };
 
   const updateCanvasMarquee = (s: Extract<PointerInteraction, { kind: "canvas-marquee" }>, pt: Point) => {
@@ -297,11 +368,29 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
     }
     const vp = camera.viewportPoint(pt);
     const box = rectFromPoints(s.startWorldX, s.startWorldY, camera.screenToDocX(vp.x), camera.screenToDocY(vp.y));
-    visual.set({ kind: "marquee", rect: box });
-    const hits = deps.pageFrames().filter((f) => rectIntersects(f, box)).map((f) => f.id);
-    const refHits = deps.visiblePageReferences().filter((r) => rectIntersects(r, box)).map((r) => r.id);
-    const fc = !sameStrings(untracked(deps.selectedFrameIds), hits), rc = !sameStrings(untracked(deps.selectedRefIds), refHits);
-    if (fc || rc) batch(() => { if (fc) setSelectedFrameIds(hits); if (rc) deps.setSelectedRefIds(refHits); });
+    // Use GPU-native Metal marquee on large overview canvases (0 live WebViews in front);
+    // on normal canvases or zoomed-in vector stage, keep the DOM marquee cleanly above WebViews.
+    const useGpuMarquee = Boolean(deps.useMetalCanvas?.()) && deps.pageFrames().length > 64 && camera.zoom < 0.86;
+    if (useGpuMarquee) {
+      if (untracked(visual).kind !== "marquee") visual.set({ kind: "marquee" });
+      gpuMarqueeActive = true;
+      s.pendingBox = box;
+      nativeMetalCanvasSetMarquee(true, box.x, box.y, box.width, box.height);
+      return;
+    }
+    if (gpuMarqueeActive) {
+      gpuMarqueeActive = false;
+      nativeMetalCanvasSetMarquee(false, 0, 0, 0, 0);
+    }
+    setMarqueeVisual(box);
+    const now = nowMs();
+    if (deps.pageFrames().length > 64 && s.lastSelectAt !== undefined && now - s.lastSelectAt < 100) {
+      s.pendingBox = box;
+      return;
+    }
+    s.lastSelectAt = now;
+    s.pendingBox = undefined;
+    applyCanvasMarqueeSelection(box);
   };
 
   const updateRefResize = (s: Extract<PointerInteraction, { kind: "ref-resize" }>, pt: Point) => {
@@ -324,7 +413,23 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
     const moving = deps.selectedFrameIds().length > 1 && selSet.has(s.frameId)
       ? new Set(frames.filter((f) => !f.locked && selSet.has(f.id)).map((f) => f.id))
       : new Set([s.frameId]);
-    s.active = true; s.moved = true; s.dragged = target; s.others = frames.filter((f) => !moving.has(f.id));
+    let others = frames.filter((f) => !moving.has(f.id));
+    if (others.length > 64) {
+      // Bound snap/guide neighbors to the 64 closest frames so dragging at overview zoom
+      // on a 4,000-frame canvas stays locked at 120fps.
+      const tcx = target.x + target.width * 0.5;
+      const tcy = target.y + target.height * 0.5;
+      others = others
+        .map((f) => {
+          const dx = f.x + f.width * 0.5 - tcx;
+          const dy = f.y + f.height * 0.5 - tcy;
+          return { f, d2: dx * dx + dy * dy };
+        })
+        .sort((a, b) => a.d2 - b.d2)
+        .slice(0, 64)
+        .map((e) => e.f);
+    }
+    s.active = true; s.moved = true; s.dragged = target; s.others = others;
     startExternalDrag({ x: s.startX, y: s.startY }, { kind: "frame-drag", frameId: s.frameId });
     return true;
   };
@@ -423,6 +528,11 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
     fromViewport: boolean,
   ) => {
     if (s.kind === "canvas-marquee") {
+      if (s.active && s.pendingBox) {
+        const finalBox = s.pendingBox;
+        s.pendingBox = undefined;
+        applyCanvasMarqueeSelection(finalBox);
+      }
       if (s.active) lastDragEndTs = Date.now();
       resetToIdle();
       if (!s.active && s.clickFrameId) {
@@ -554,7 +664,7 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
   ];
   const draggedFrameIdSet = computed<ReadonlySet<string>>(() => {
     const v = visual();
-    if (v.kind !== "frame-drag") return new Set();
+    if (v.kind !== "frame-drag") return EMPTY_STRING_SET;
     const selSet = deps.selectedFrameIdSet();
     if (deps.selectedFrameIds().length <= 1 || !selSet.has(v.frameId)) return new Set([v.frameId]);
     const set = new Set<string>([v.frameId]);
@@ -563,7 +673,7 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
   });
 
   return {
-    visual, frameMeasureGuides, dragDxAnim, dragDyAnim, dragScreenDx, dragScreenDy, draggedFrameIdSet,
+    visual, marqueeRect, frameMeasureGuides, dragDxAnim, dragDyAnim, dragScreenDx, dragScreenDy, draggedFrameIdSet,
     isActive: () => state.kind !== "idle",
     isCanvasDragActive: () => state.kind !== "idle" && state.kind !== "sidebar-resize" && state.kind !== "element-drag" && state.kind !== "inline-text-select",
     wasRecentDrag: (ms = 140) => Date.now() - lastDragEndTs < ms,
@@ -615,7 +725,8 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
       if (deps.isTurnBusy() || deps.currentTool() !== "select" || deps.isSpaceHeld()) return;
       // Never drag a frame from its interior surface (use frame-header for moving frames):
       // close-up drags marquee-select elements inside the frame; overview drags marquee-select frames.
-      if (camera.zoom >= 0.4) {
+      const minElementZoom = frame.width * frame.height >= 2_500_000 ? 0.45 : 0.4;
+      if (camera.zoom >= minElementZoom && Boolean(deps.webViewRefs[frame.id])) {
         const x = Math.max(0, Math.min(frame.width, pos.x)), y = Math.max(0, Math.min(frame.height, pos.y));
         const off = chromeOffsets(frame, deps.isChromeOn());
         state = {

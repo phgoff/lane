@@ -1,4 +1,4 @@
-import { computed, Scroll, signal, Text, token, View } from "nsh";
+import { computed, List, Scroll, signal, Text, token, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import {
   activeFrameId,
@@ -28,6 +28,7 @@ import { RepoSyncBar } from "./RepoSyncBar";
 
 const CTRL = "text-(--type-control-size)/(--type-control-leading)";
 const CAPTION = "text-(--type-caption-size)/(--type-caption-leading)";
+const EAGER_EXPORT_FRAME_LIMIT = 24;
 const PREVIEW_CHAR_LIMIT = 6000;
 
 const EXPORT_FORMAT_OPTIONS: ReadonlyArray<{ id: ExportFormat; label: string }> = [
@@ -336,8 +337,7 @@ async function executeExportSubmit(params: {
   switch (params.format) {
     case "html": {
       if (!params.start || params.ids.length === 0) return false;
-      exportFramesToHtml(params.slug, params.ids, params.start, params.dest);
-      return true;
+      return exportFramesToHtml(params.slug, params.ids, params.start, params.dest).ok;
     }
     case "tokens":
       return exportTokensToFile(params.slug, params.tokenFormat, params.dest, params.preview);
@@ -533,6 +533,58 @@ function TokenFormatBar(props: {
   );
 }
 
+function ExportFrameRow(props: {
+  frame: () => DesignFrame;
+  isChecked: () => boolean;
+  isStart: () => boolean;
+  onToggleFrame: (frameId: string) => void;
+}) {
+  return (
+    <Button
+      testID={`export-frame-${props.frame().id}`}
+      accessibilityLabel={`Toggle ${props.frame().title}`}
+      onPress={() => props.onToggleFrame(props.frame().id)}
+      class="min-h-8 w-full flex-row items-center gap-2.5 px-3 py-1.5 hover:bg-field active:opacity-85"
+    >
+      <View
+        class="size-4 shrink-0 items-center justify-center rounded-[5px]"
+        classList={{
+          "bg-accent": props.isChecked(),
+          "border border-input bg-background": !props.isChecked(),
+        }}
+      >
+        <If when={props.isChecked()}>
+          <UiIcon name="Check" size={10} tone="accent-foreground" strokeWidth={2.2} />
+        </If>
+      </View>
+      <UiIcon
+        name={deviceIconName(props.frame().device)}
+        size={13}
+        tone={props.isChecked() ? "icon" : "icon-muted"}
+      />
+      <Text
+        class={`min-w-0 flex-1 ${CTRL} line-clamp-1`}
+        classList={{
+          "text-foreground": props.isChecked(),
+          "text-muted-foreground": !props.isChecked(),
+        }}
+      >
+        {props.frame().title}
+      </Text>
+      <If when={props.isStart()}>
+        <View class="shrink-0 rounded bg-accent/12 px-1.5 py-0.5">
+          <Text class={`text-accent text-[10px]/[12px] font-[${token("weight-emphasis")}]`}>
+            Start
+          </Text>
+        </View>
+      </If>
+      <Text class={`shrink-0 text-muted-foreground ${CAPTION} tabular-nums`}>
+        {`${props.frame().width}×${props.frame().height}`}
+      </Text>
+    </Button>
+  );
+}
+
 function ExportFrameList(props: {
   frames: DesignFrame[];
   checkedIds: string[];
@@ -544,6 +596,7 @@ function ExportFrameList(props: {
   onSelectIds: (ids: string[]) => void;
   onToggleFrame: (frameId: string) => void;
 }) {
+  const checkedSet = computed(() => new Set(props.checkedIds));
   const matchesCanvasSelection = () =>
     props.canvasSelection.length > 0 && sameIdSet(props.checkedIds, props.canvasSelection);
   const matchesAll = () =>
@@ -590,64 +643,51 @@ function ExportFrameList(props: {
             </View>
           }
         >
-          <Scroll
-            class={props.compact ? "max-h-[144px] w-full" : "max-h-[212px] w-full"}
-            contentClass="py-1"
-          >
-            <Each of={props.frames} key={(frame) => frame.id}>
-              {(frame) => {
-                const isChecked = () => props.checkedIds.includes(frame().id);
-                const isStart = () =>
-                  props.showStartBadge &&
-                  props.checkedIds.length > 1 &&
-                  props.startFrameId === frame().id;
-                return (
-                  <Button
-                    testID={`export-frame-${frame().id}`}
-                    accessibilityLabel={`Toggle ${frame().title}`}
-                    onPress={() => props.onToggleFrame(frame().id)}
-                    class="min-h-8 w-full flex-row items-center gap-2.5 px-3 py-1.5 hover:bg-field active:opacity-85"
-                  >
-                    <View
-                      class="size-4 shrink-0 items-center justify-center rounded-[5px]"
-                      classList={{
-                        "bg-accent": isChecked(),
-                        "border border-input bg-background": !isChecked(),
-                      }}
-                    >
-                      <If when={isChecked()}>
-                        <UiIcon name="Check" size={10} tone="accent-foreground" strokeWidth={2.2} />
-                      </If>
-                    </View>
-                    <UiIcon
-                      name={deviceIconName(frame().device)}
-                      size={13}
-                      tone={isChecked() ? "icon" : "icon-muted"}
+          <If
+            when={props.frames.length > EAGER_EXPORT_FRAME_LIMIT}
+            else={
+              <Scroll
+                class={props.compact ? "max-h-[144px] w-full" : "max-h-[212px] w-full"}
+                contentClass="py-1"
+              >
+                <Each of={props.frames} key={(frame) => frame.id}>
+                  {(frame) => (
+                    <ExportFrameRow
+                      frame={frame}
+                      isChecked={() => checkedSet().has(frame().id)}
+                      isStart={() =>
+                        props.showStartBadge &&
+                        props.checkedIds.length > 1 &&
+                        props.startFrameId === frame().id
+                      }
+                      onToggleFrame={props.onToggleFrame}
                     />
-                    <Text
-                      class={`min-w-0 flex-1 ${CTRL} line-clamp-1`}
-                      classList={{
-                        "text-foreground": isChecked(),
-                        "text-muted-foreground": !isChecked(),
-                      }}
-                    >
-                      {frame().title}
-                    </Text>
-                    <If when={isStart()}>
-                      <View class="shrink-0 rounded bg-accent/12 px-1.5 py-0.5">
-                        <Text class={`text-accent text-[10px]/[12px] font-[${token("weight-emphasis")}]`}>
-                          Start
-                        </Text>
-                      </View>
-                    </If>
-                    <Text class={`shrink-0 text-muted-foreground ${CAPTION} tabular-nums`}>
-                      {`${frame().width}×${frame().height}`}
-                    </Text>
-                  </Button>
-                );
-              }}
-            </Each>
-          </Scroll>
+                  )}
+                </Each>
+              </Scroll>
+            }
+          >
+            <List
+              class={props.compact ? "h-[144px] w-full" : "h-[212px] w-full"}
+              each={props.frames}
+              keyExtractor={(frame) => frame.id}
+              estimatedItemSize={34}
+              contentClass="py-1"
+            >
+              {(frame) => (
+                <ExportFrameRow
+                  frame={frame}
+                  isChecked={() => checkedSet().has(frame().id)}
+                  isStart={() =>
+                    props.showStartBadge &&
+                    props.checkedIds.length > 1 &&
+                    props.startFrameId === frame().id
+                  }
+                  onToggleFrame={props.onToggleFrame}
+                />
+              )}
+            </List>
+          </If>
         </If>
       </View>
     </View>

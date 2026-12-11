@@ -296,7 +296,12 @@ function shouldPublishLiveZoom(prev: number, next: number): boolean {
   return Math.abs(next - prev) >= Math.max(0.01, prev * (next < prev ? 0.22 : 0.55));
 }
 
-export function createWorkspaceCamera(pageKey: () => string, pageBounds: () => CanvasBounds, isForeground: () => boolean) {
+export function createWorkspaceCamera(
+  pageKey: () => string,
+  pageBounds: () => CanvasBounds,
+  isForeground: () => boolean,
+  isMetalAccelerated?: () => boolean,
+) {
   const isDragging = signal(false);
   const isNativePanning = signal(false);
   const isGestureActive = signal(false);
@@ -320,7 +325,7 @@ export function createWorkspaceCamera(pageKey: () => string, pageBounds: () => C
   const settledChannel = createCameraChannel(panX, panY, zoom, worldOrigin, viewportSize, initialCameraReady);
   const tileChannel = createCameraChannel(panX, panY, zoom, worldOrigin, viewportSize);
   const stageChannel = createCameraChannel(panX, panY, zoom, worldOrigin, viewportSize);
-  const zoomHud = createThrottledPublisher(32, Math.round(zoom * 100), () => { if (untracked(isForeground)) syncZoomFromScroll(zoom); });
+  const zoomHud = createThrottledPublisher(64, Math.round(zoom * 100), () => { if (untracked(isForeground)) syncZoomFromScroll(zoom); });
 
   const hasNonWheelGesture = () =>
     (dragMode.kind === "native-pan" && dragMode.active) || dragMode.kind === "pointer-drag" || dragMode.kind === "external";
@@ -422,6 +427,10 @@ export function createWorkspaceCamera(pageKey: () => string, pageBounds: () => C
 
     const size = untracked(viewportSize);
     if (zoomChanged || size.width <= 0 || size.height <= 0) return;
+    // When the native Metal compositor renders all frames directly on the GPU, never trigger
+    // mid-pan DOM tile virtualization, VectorStage WKWebView syncs, or `commitSettledCamera()`
+    // header re-mounts while panning; `commitSettledCamera()` updates them cleanly on settle.
+    if (isMetalAccelerated && untracked(isMetalAccelerated)) return;
     const now = Date.now();
     stageChannel.maybePublishPan(panX, panY, zoom, 0.85, size.width, size.height, now);
     tileChannel.maybePublishPan(panX, panY, zoom, 0.28, size.width, size.height, now);
