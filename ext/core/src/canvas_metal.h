@@ -120,6 +120,7 @@ void metal_canvas_destroy(void *view);
 
 // Coordination helpers for CanvasPerfProbe & VectorStage
 void *metal_canvas_active_view(void);
+bool metal_canvas_has_active_view(void);
 void metal_canvas_invalidate_active_key(const char *snapshot_key_utf8);
 void metal_canvas_notify_active_key(const char *snapshot_key_utf8);
 void metal_canvas_set_active_marquee(bool active, double x, double y, double w, double h);

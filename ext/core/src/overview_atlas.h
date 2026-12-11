@@ -103,6 +103,13 @@ void *overview_atlas_mmap_open(
 
 void overview_atlas_mmap_close(void *base, size_t size);
 
+// Truncates a corrupt/partial tail beyond `valid_bytes` under the writer lock.
+void overview_atlas_truncate_corrupt_tail(
+    const char *cache_root_utf8,
+    const char *slug_utf8,
+    size_t valid_bytes
+);
+
 // Decompresses a record payload into `out_bgra` (must be >= `raw_len` bytes).
 bool overview_atlas_decompress_record(
     uint32_t codec,

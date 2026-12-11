@@ -1,7 +1,7 @@
 import { signal, type PinchEvent } from "nsh";
 import { expect, open, test } from "nsh/test";
 import { createCanvasFrameIndex, indexCanvasFrames } from "../components/canvas-frame-index";
-import { canDirectDragPickedElement } from "../components/canvas-pointer";
+import { canDirectDragPickedElement, createCanvasPointer } from "../components/canvas-pointer";
 import { createCanvasVectorStage } from "../components/canvas-vector-stage";
 import { PREVIEW_VIEWPORT_PRESETS, resolvePreviewStageFrame } from "../components/LivePreviewOverlay";
 import {
@@ -20,6 +20,8 @@ import {
   isChatContextDismissed,
   MIN_ZOOM,
   resolveSelectionContext,
+  selectedFrameIds,
+  setSelectedFrameIds,
   stepZoom,
   syncZoomFromScroll,
 } from "../store";
@@ -1000,4 +1002,78 @@ test("Live Preview displays dimensions, switches responsive sizes, rotates, and 
   await app.press("id:preview-viewport-menu");
   await app.press("id:preview-viewport-original");
   await app.waitFor("id:preview-viewport-menu >> text:1280 × 832");
+});
+
+test("canvas marquee matches outer device bezel bounds and stays above WebViews on normal canvases", () => {
+  const iosFrame: DesignFrame = {
+    id: "ios-home", page: "page-1", title: "iOS home", file: "pages/ios-home.html",
+    device: "ios", profile: "ios", width: 393, height: 852, x: 100, y: 100, round: 1,
+    references: [], adopted: [], status: "draft", notes: "",
+  };
+  const chromeOn = signal(true);
+  const frames = signal<DesignFrame[]>([iosFrame]);
+  const selectedRefs = signal<string[]>([]);
+  const camera = createWorkspaceCamera(
+    () => "demo:page-1",
+    () => computeCanvasBounds([iosFrame], [], []),
+    () => true,
+    () => true,
+  );
+  camera.onViewportLayout({ bounds: { origin: { x: 0, y: 0 }, size: { width: 1200, height: 900 } } });
+  camera.handleSetZoom(1);
+  const pageOrigin = camera.viewportPageOrigin;
+  // Compute bezel-only strip just past raw width (100 + 393 = 493), inside outer bezel width (100 + 393 + 24 = 517).
+  const startScreenX = pageOrigin.x + camera.worldToScreenX(camera.docToWorldX(498));
+  const startScreenY = pageOrigin.y + camera.worldToScreenY(camera.docToWorldY(200));
+  const endScreenX = pageOrigin.x + camera.worldToScreenX(camera.docToWorldX(512));
+  const endScreenY = pageOrigin.y + camera.worldToScreenY(camera.docToWorldY(260));
+
+  const pointer = createCanvasPointer({
+    slug: "demo",
+    camera,
+    webViewRefs: {},
+    mirrorVectorStage: () => {},
+    isTurnBusy: () => false,
+    useMetalCanvas: () => true,
+    currentTool: () => "select",
+    isSpaceHeld: () => false,
+    isChromeOn: chromeOn,
+    activeFrameId: () => selectedFrameIds()[0] ?? null,
+    selectedFrameIds,
+    selectedFrameIdSet: () => new Set(selectedFrameIds()),
+    selectedRefIds: selectedRefs,
+    selectedRefIdSet: () => new Set(selectedRefs()),
+    setSelectedRefIds: (ids) => selectedRefs.set(ids),
+    toggleRefInSelection: () => {},
+    framesById: () => new Map([[iosFrame.id, iosFrame]]),
+    pageFrames: frames,
+    renderablePageFrames: frames,
+    visiblePageReferences: () => [],
+    visibleRefById: () => new Map(),
+    clearPickedElement: () => {},
+    finishActiveInlineEdit: () => {},
+    isDomInlineEditing: () => false,
+    focusFrameWebView: () => {},
+    pickCanvasElementAt: () => {},
+    previewReferenceFullSize: () => {},
+    startRenameFrame: () => {},
+    isRenamingFrame: () => false,
+    dismissTransientUi: () => {},
+  });
+
+  setSelectedFrameIds([]);
+  pointer.startBackdropMarquee({ x: startScreenX, y: startScreenY });
+  pointer.onMove({ x: endScreenX, y: endScreenY });
+  // Small Metal canvas (<= 64 frames) renders DOM marquee above WebViews and hits outer bezel.
+  expect(pointer.marqueeRect()).toEqual({ x: 498, y: 200, width: 14, height: 60 });
+  expect(selectedFrameIds()).toEqual(["ios-home"]);
+  pointer.onUp({ fromViewport: true });
+
+  // With device chrome off, the same outer-bezel-only drag does not intersect the raw frame.
+  chromeOn.set(false);
+  setSelectedFrameIds([]);
+  pointer.startBackdropMarquee({ x: startScreenX, y: startScreenY });
+  pointer.onMove({ x: endScreenX, y: endScreenY });
+  expect(selectedFrameIds()).toEqual([]);
+  pointer.onUp({ fromViewport: true });
 });

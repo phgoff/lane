@@ -241,7 +241,8 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
     queueMicrotask(() => {
       if (state.kind === "idle") { dragDxAnim.set(0); dragDyAnim.set(0); }
     });
-    if (endExternal) { if (hadAutoPan) camera.commitSettledCamera(); camera.endExternalGesture(); }
+    if (hadAutoPan) camera.commitSettledCamera();
+    if (endExternal) camera.endExternalGesture();
   };
 
   const isPointerInAutoPanEdge = (pos: Point | null): boolean => {
@@ -340,10 +341,15 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
 
   const applyCanvasMarqueeSelection = (box: RectBox) => {
     const frames = deps.pageFrames();
+    const chrome = deps.isChromeOn();
     const hits: string[] = [];
     for (let i = 0; i < frames.length; i += 1) {
       const f = frames[i];
-      if (rectIntersects(f, box)) hits.push(f.id);
+      const off = chromeOffsets(f, chrome);
+      const outer = (off.padLeft || off.padRight || off.padTop || off.padBottom)
+        ? { x: f.x, y: f.y, width: f.width + off.padLeft + off.padRight, height: f.height + off.padTop + off.padBottom }
+        : f;
+      if (rectIntersects(outer, box)) hits.push(f.id);
     }
     const refs = deps.visiblePageReferences();
     const refHits: string[] = [];
@@ -362,12 +368,19 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
     }
     const vp = camera.viewportPoint(pt);
     const box = rectFromPoints(s.startWorldX, s.startWorldY, camera.screenToDocX(vp.x), camera.screenToDocY(vp.y));
-    if (deps.useMetalCanvas?.()) {
+    // Use GPU-native Metal marquee on large overview canvases (0 live WebViews in front);
+    // on normal canvases or zoomed-in vector stage, keep the DOM marquee cleanly above WebViews.
+    const useGpuMarquee = Boolean(deps.useMetalCanvas?.()) && deps.pageFrames().length > 64 && camera.zoom < 0.86;
+    if (useGpuMarquee) {
       if (untracked(visual).kind !== "marquee") visual.set({ kind: "marquee" });
       gpuMarqueeActive = true;
       s.pendingBox = box;
       nativeMetalCanvasSetMarquee(true, box.x, box.y, box.width, box.height);
       return;
+    }
+    if (gpuMarqueeActive) {
+      gpuMarqueeActive = false;
+      nativeMetalCanvasSetMarquee(false, 0, 0, 0, 0);
     }
     setMarqueeVisual(box);
     const now = nowMs();
@@ -712,7 +725,8 @@ export function createCanvasPointer(deps: CanvasPointerDeps) {
       if (deps.isTurnBusy() || deps.currentTool() !== "select" || deps.isSpaceHeld()) return;
       // Never drag a frame from its interior surface (use frame-header for moving frames):
       // close-up drags marquee-select elements inside the frame; overview drags marquee-select frames.
-      if (camera.zoom >= 0.4) {
+      const minElementZoom = frame.width * frame.height >= 2_500_000 ? 0.45 : 0.4;
+      if (camera.zoom >= minElementZoom && Boolean(deps.webViewRefs[frame.id])) {
         const x = Math.max(0, Math.min(frame.width, pos.x)), y = Math.max(0, Math.min(frame.height, pos.y));
         const off = chromeOffsets(frame, deps.isChromeOn());
         state = {

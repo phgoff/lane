@@ -295,8 +295,9 @@ export function reconcileAgentLayerDiff(
   slug: string, frameId: string, nextLayers: ReadonlyArray<LayerNode>,
   frameW: number, frameH: number, isWorkingNow: boolean, attribution?: TargetAttribution,
 ): AgentElementTarget[] {
-  const entry = getFrameEntry(slug, frameId);
-  if (!isWorkingNow && Date.now() > entry.workUntil) return [];
+  const existing = entriesByFrame.get(frameKey(slug, frameId));
+  if (!isWorkingNow && (!existing || Date.now() > existing.workUntil)) return [];
+  const entry = existing ?? getFrameEntry(slug, frameId);
   const before = entry.beforeLayers;
   entry.beforeLayers = nextLayers;
   if (!before) return [];

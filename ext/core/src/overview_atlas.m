@@ -37,6 +37,21 @@ static dispatch_queue_t atlasWriteQueue(void) {
 }
 
 static pthread_mutex_t gAtlasWriteMutex = PTHREAD_MUTEX_INITIALIZER;
+static NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *gWrittenAtlasKeys = nil;
+
+static BOOL readAllBytesFromZero(int fd, uint8_t *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t r = pread(fd, buf + off, len - off, (off_t)off);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return NO;
+        }
+        if (r == 0) return NO;
+        off += (size_t)r;
+    }
+    return YES;
+}
 
 static BOOL isSafeAtlasSlug(const char *slug) {
     if (!slug || !slug[0]) return NO;
@@ -234,46 +249,97 @@ void overview_atlas_append_bgra(
     }
 
     pthread_mutex_lock(&gAtlasWriteMutex);
-    int fd = open(filePath, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0644);
-    if (fd >= 0) {
-        if (flock(fd, LOCK_EX) == 0) {
-            struct stat st;
-            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size < OVERVIEW_ATLAS_MAX_APPEND_BYTES) {
-                off_t preSize = st.st_size;
-                BOOL headerOk = YES;
-                if (preSize == 0) {
-                    OverviewAtlasHeader fhdr;
-                    fhdr.magic = OVERVIEW_ATLAS_MAGIC;
-                    fhdr.version = OVERVIEW_ATLAS_VERSION;
-                    fhdr.tex_size = OVERVIEW_ATLAS_TEX_SIZE;
-                    fhdr.reserved = 0;
-                    headerOk = writeAllBytes(fd, (const uint8_t *)&fhdr, sizeof(fhdr));
-                } else if (preSize < (off_t)sizeof(OverviewAtlasHeader)) {
-                    headerOk = NO;
-                } else {
-                    OverviewAtlasHeader existing;
-                    ssize_t r = pread(fd, &existing, sizeof(existing), 0);
-                    headerOk = (r == (ssize_t)sizeof(existing) &&
-                                existing.magic == OVERVIEW_ATLAS_MAGIC &&
-                                existing.version == OVERVIEW_ATLAS_VERSION &&
-                                existing.tex_size == OVERVIEW_ATLAS_TEX_SIZE);
-                }
-                if (headerOk) {
-                    off_t endPos = lseek(fd, 0, SEEK_END);
-                    if (endPos >= (off_t)sizeof(OverviewAtlasHeader)) {
-                        if (!writeAllBytes(fd, recBuf, totalRecordBytes)) {
-                            (void)ftruncate(fd, preSize);
-                        }
-                    } else if (preSize == 0) {
-                        (void)ftruncate(fd, 0);
-                    }
-                } else if (preSize == 0) {
-                    (void)ftruncate(fd, 0);
-                }
-            }
-            flock(fd, LOCK_UN);
+    @autoreleasepool {
+        if (!gWrittenAtlasKeys) {
+            gWrittenAtlasKeys = [NSMutableDictionary dictionaryWithCapacity:8];
         }
-        close(fd);
+        NSString *pathKey = @(filePath);
+        NSString *snapKey = @(snapshot_key_utf8);
+        int fd = open(filePath, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0644);
+        if (fd >= 0) {
+            if (flock(fd, LOCK_EX) == 0) {
+                struct stat st;
+                if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size < OVERVIEW_ATLAS_MAX_APPEND_BYTES) {
+                    off_t preSize = st.st_size;
+                    if (preSize == 0) {
+                        [gWrittenAtlasKeys removeObjectForKey:pathKey];
+                    }
+                    NSMutableSet<NSString *> *seen = gWrittenAtlasKeys[pathKey];
+                    BOOL alreadyWritten = (preSize > 0 && seen && [seen containsObject:snapKey]);
+                    if (!alreadyWritten) {
+                        BOOL needHeader = (preSize == 0);
+                        if (preSize > 0) {
+                            if (preSize < (off_t)sizeof(OverviewAtlasHeader)) {
+                                if (ftruncate(fd, 0) == 0) {
+                                    preSize = 0;
+                                    needHeader = YES;
+                                    [gWrittenAtlasKeys removeObjectForKey:pathKey];
+                                }
+                            } else {
+                                OverviewAtlasHeader existing;
+                                ssize_t r = pread(fd, &existing, sizeof(existing), 0);
+                                if (r != (ssize_t)sizeof(existing) ||
+                                    existing.magic != OVERVIEW_ATLAS_MAGIC ||
+                                    existing.version != OVERVIEW_ATLAS_VERSION ||
+                                    existing.tex_size != OVERVIEW_ATLAS_TEX_SIZE) {
+                                    if (ftruncate(fd, 0) == 0) {
+                                        preSize = 0;
+                                        needHeader = YES;
+                                        [gWrittenAtlasKeys removeObjectForKey:pathKey];
+                                    }
+                                }
+                            }
+                        }
+
+                        BOOL wrote = NO;
+                        if (needHeader) {
+                            size_t combinedLen = sizeof(OverviewAtlasHeader) + totalRecordBytes;
+                            uint8_t *combined = (uint8_t *)malloc(combinedLen);
+                            if (combined) {
+                                OverviewAtlasHeader fhdr;
+                                fhdr.magic = OVERVIEW_ATLAS_MAGIC;
+                                fhdr.version = OVERVIEW_ATLAS_VERSION;
+                                fhdr.tex_size = OVERVIEW_ATLAS_TEX_SIZE;
+                                fhdr.reserved = 0;
+                                memcpy(combined, &fhdr, sizeof(fhdr));
+                                memcpy(combined + sizeof(fhdr), recBuf, totalRecordBytes);
+                                if (lseek(fd, 0, SEEK_SET) == 0 && writeAllBytes(fd, combined, combinedLen)) {
+                                    wrote = YES;
+                                } else {
+                                    (void)ftruncate(fd, 0);
+                                }
+                                free(combined);
+                            }
+                        } else {
+                            off_t endPos = lseek(fd, 0, SEEK_END);
+                            if (endPos >= (off_t)sizeof(OverviewAtlasHeader)) {
+                                if (writeAllBytes(fd, recBuf, totalRecordBytes)) {
+                                    wrote = YES;
+                                } else {
+                                    (void)ftruncate(fd, preSize);
+                                }
+                            }
+                        }
+
+                        if (wrote) {
+                            if (gWrittenAtlasKeys.count >= 64 && !gWrittenAtlasKeys[pathKey]) {
+                                [gWrittenAtlasKeys removeAllObjects];
+                            }
+                            NSMutableSet<NSString *> *set = gWrittenAtlasKeys[pathKey];
+                            if (!set) {
+                                set = [NSMutableSet setWithCapacity:64];
+                                gWrittenAtlasKeys[pathKey] = set;
+                            }
+                            if (set.count < 65536) {
+                                [set addObject:snapKey];
+                            }
+                        }
+                    }
+                }
+                flock(fd, LOCK_UN);
+            }
+            close(fd);
+        }
     }
     pthread_mutex_unlock(&gAtlasWriteMutex);
     free(recBuf);
@@ -350,22 +416,36 @@ void *overview_atlas_mmap_open(
     char filePath[2048];
     if (!buildAtlasPath(cache_root_utf8, slug_utf8, filePath, sizeof(filePath))) return NULL;
 
+    void *mapped = NULL;
+    size_t sz = 0;
+    pthread_mutex_lock(&gAtlasWriteMutex);
     int fd = open(filePath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) return NULL;
-
-    struct stat st;
-    if (fstat(fd, &st) != 0 ||
-        !S_ISREG(st.st_mode) ||
-        st.st_size < (off_t)sizeof(OverviewAtlasHeader) ||
-        st.st_size > OVERVIEW_ATLAS_MAX_MAP_BYTES) {
+    if (fd >= 0) {
+        if (flock(fd, LOCK_SH) == 0) {
+            struct stat st;
+            if (fstat(fd, &st) == 0 &&
+                S_ISREG(st.st_mode) &&
+                st.st_size >= (off_t)sizeof(OverviewAtlasHeader) &&
+                st.st_size <= OVERVIEW_ATLAS_MAX_MAP_BYTES) {
+                sz = (size_t)st.st_size;
+                // Copy into a private anonymous mapping under LOCK_SH so concurrent appends or
+                // cache eviction/truncation can never raise SIGBUS or expose partial records.
+                void *buf = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+                if (buf != MAP_FAILED && buf) {
+                    if (readAllBytesFromZero(fd, (uint8_t *)buf, sz)) {
+                        mapped = buf;
+                    } else {
+                        munmap(buf, sz);
+                    }
+                }
+            }
+            flock(fd, LOCK_UN);
+        }
         close(fd);
-        return NULL;
     }
-    size_t sz = (size_t)st.st_size;
-    void *mapped = mmap(NULL, sz, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (mapped == MAP_FAILED || !mapped) return NULL;
+    pthread_mutex_unlock(&gAtlasWriteMutex);
 
+    if (!mapped) return NULL;
     OverviewAtlasHeader hdr;
     memcpy(&hdr, mapped, sizeof(hdr));
     if (hdr.magic != OVERVIEW_ATLAS_MAGIC ||
@@ -375,6 +455,7 @@ void *overview_atlas_mmap_open(
         return NULL;
     }
 
+    (void)mprotect(mapped, sz, PROT_READ);
     (void)madvise(mapped, sz, MADV_SEQUENTIAL);
     if (out_size) *out_size = sz;
     return mapped;
@@ -384,6 +465,33 @@ void overview_atlas_mmap_close(void *base, size_t size) {
     if (base && size > 0) {
         munmap(base, size);
     }
+}
+
+void overview_atlas_truncate_corrupt_tail(
+    const char *cache_root_utf8,
+    const char *slug_utf8,
+    size_t valid_bytes
+) {
+    char filePath[2048];
+    if (!buildAtlasPath(cache_root_utf8, slug_utf8, filePath, sizeof(filePath))) return;
+    if (valid_bytes < sizeof(OverviewAtlasHeader)) valid_bytes = 0;
+
+    pthread_mutex_lock(&gAtlasWriteMutex);
+    int fd = open(filePath, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    if (fd >= 0) {
+        if (flock(fd, LOCK_EX) == 0) {
+            struct stat st;
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > (off_t)valid_bytes) {
+                (void)ftruncate(fd, (off_t)valid_bytes);
+                @autoreleasepool {
+                    [gWrittenAtlasKeys removeObjectForKey:@(filePath)];
+                }
+            }
+            flock(fd, LOCK_UN);
+        }
+        close(fd);
+    }
+    pthread_mutex_unlock(&gAtlasWriteMutex);
 }
 
 bool overview_atlas_decompress_record(

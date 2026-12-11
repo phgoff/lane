@@ -79,7 +79,6 @@ export const snapshotsByProject = signal<Record<string, Record<string, boolean>>
 // an 8,000-key JS object every 60ms (preventing QuickJS property-shape realloc storms).
 const snapshotKeySetsByProject = new Map<string, Set<string>>();
 // Per-key reactive signals so individual frame/race thumbnails only re-run when their own key changes.
-const keySignals = new Map<string, Signal<boolean>>();
 const keySignalsByProject = new Map<string, Map<string, Signal<boolean>>>();
 const tiledKeysByProject = new Map<string, Set<string>>();
 const tileReadySignalsByProject = new Map<string, Map<string, Signal<boolean>>>();
@@ -135,10 +134,14 @@ function markSnapshotTilesReady(slug: string, key: string): void {
     tiledSet = new Set();
     tiledKeysByProject.set(slug, tiledSet);
   }
+  const added = !tiledSet.has(key);
   tiledSet.add(key);
   const sig = tileReadySignalsByProject.get(slug)?.get(key);
   if (sig && !untracked(sig)) {
     sig.set(true);
+  }
+  if (added) {
+    getProjectEpochSignal(slug).update((n) => n + 1);
   }
 }
 
@@ -177,7 +180,6 @@ export function hasSnapshotKey(slug: string, key: string): boolean {
     const initial = snapshotKeySetsByProject.get(slug)?.has(key) === true;
     sig = signal(initial);
     byKey.set(key, sig);
-    keySignals.set(`${slug}\0${key}`, sig);
   }
   return sig();
 }
@@ -417,12 +419,17 @@ function syncSnapshotList(slug: string): string[] {
     clearPendingReadyFlush(slug);
     const { keys, tiledKeys } = nativeSnapshotIndex(slug);
     const current = snapshotKeySetsByProject.get(slug);
+    const prevTiled = tiledKeysByProject.get(slug);
     const nextTiled = new Set(tiledKeys);
+    const keysChanged = !sameSnapshotKeys(current, keys);
+    const tiledChanged = !sameSnapshotKeys(prevTiled, tiledKeys);
     tiledKeysByProject.set(slug, nextTiled);
     batch(() => {
-      if (!sameSnapshotKeys(current, keys)) {
+      if (keysChanged) {
         replaceProjectSnapshots(slug, keys);
         prefetchSnapshotKeys(slug, keys);
+      } else if (tiledChanged) {
+        getProjectEpochSignal(slug).update((n) => n + 1);
       }
       const subscribed = tileReadySignalsByProject.get(slug);
       if (subscribed) {
@@ -973,8 +980,15 @@ export function scheduleFrameSnapshotCapture(
   if (prioritize) {
     pendingCaptures.delete(entryKey);
     priorityCaptures.set(entryKey, task);
-  } else if (!priorityCaptures.has(entryKey)) {
-    pendingCaptures.set(entryKey, task);
+  } else {
+    const existingPriority = priorityCaptures.get(entryKey);
+    if (existingPriority) {
+      if (existingPriority.kind === "frame" && existingPriority.revision !== revision) {
+        priorityCaptures.set(entryKey, task);
+      }
+    } else {
+      pendingCaptures.set(entryKey, task);
+    }
   }
   scheduleDrainIfQueued();
 }

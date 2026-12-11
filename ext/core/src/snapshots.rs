@@ -1050,7 +1050,10 @@ fn walk_cache_entries(thumbs: &Path, mut on_file: impl FnMut(PathBuf, &fs::Metad
             let ft = entry.file_type()?;
             if !ft.is_dir() && is_stale_temp_snapshot_file(&entry) {
                 let _ = fs::remove_file(entry.path());
-            } else if ft.is_file() && snapshot_key_any(&entry.file_name()).is_some() {
+            } else if ft.is_file()
+                && (snapshot_key_any(&entry.file_name()).is_some()
+                    || entry.file_name() == "overview.latlas")
+            {
                 if let Ok(meta) = entry.metadata() {
                     total = total.saturating_add(meta.len());
                     on_file(entry.path(), &meta);
@@ -1457,24 +1460,27 @@ struct CapturePool {
     cv: Condvar,
     use_global_pause: bool,
     local_pause: Option<Arc<AtomicBool>>,
+    max_queue: Option<usize>,
 }
 
 impl CapturePool {
     #[cfg(test)]
     fn new(workers: usize) -> Arc<Self> {
-        Self::new_configured(workers, false, None)
+        Self::new_configured(workers, false, None, None)
     }
 
     fn new_configured(
         workers: usize,
         use_global_pause: bool,
         local_pause: Option<Arc<AtomicBool>>,
+        max_queue: Option<usize>,
     ) -> Arc<Self> {
         let pool = Arc::new(Self {
             state: Mutex::new(CapturePoolState::default()),
             cv: Condvar::new(),
             use_global_pause,
             local_pause,
+            max_queue,
         });
         for idx in 0..workers.max(1) {
             let p = Arc::clone(&pool);
@@ -1501,6 +1507,9 @@ impl CapturePool {
 
     fn enqueue(&self, dedup_key: String, job: CaptureJob) -> bool {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if self.max_queue.is_some_and(|cap| guard.queue.len() >= cap) {
+            return false;
+        }
         if !guard.in_flight.insert(dedup_key.clone()) {
             return false;
         }
@@ -1539,12 +1548,14 @@ impl CapturePool {
 static CAPTURE_POOL: OnceLock<Arc<CapturePool>> = OnceLock::new();
 static MIP_POOL: OnceLock<Arc<CapturePool>> = OnceLock::new();
 
+const MIP_POOL_MAX_QUEUE: usize = 256;
+
 fn capture_pool() -> &'static Arc<CapturePool> {
-    CAPTURE_POOL.get_or_init(|| CapturePool::new_configured(CAPTURE_WORKERS, true, None))
+    CAPTURE_POOL.get_or_init(|| CapturePool::new_configured(CAPTURE_WORKERS, true, None, None))
 }
 
 fn mip_pool() -> &'static Arc<CapturePool> {
-    MIP_POOL.get_or_init(|| CapturePool::new_configured(2, false, None))
+    MIP_POOL.get_or_init(|| CapturePool::new_configured(2, false, None, Some(MIP_POOL_MAX_QUEUE)))
 }
 
 fn frame_snapshot_key_parts(
@@ -1761,6 +1772,7 @@ fn enqueue_tiled_capture(job: TiledCaptureJob) -> Result<String, String> {
                             let mip_key = job.key.clone();
                             let mip_verify = job.verify_fresh.clone();
                             let mip_rev = job.revision.clone();
+                            let tile_indices: Vec<usize> = tiles.iter().map(|(idx, _)| *idx).collect();
                             let mip_dedup = format!("mip:{}/{}", mip_slug, mip_key);
                             mip_pool().enqueue(
                                 mip_dedup,
@@ -1777,7 +1789,20 @@ fn enqueue_tiled_capture(job: TiledCaptureJob) -> Result<String, String> {
                                     if !still_fresh || !base_exists {
                                         return;
                                     }
-                                    if let Some(m1_img) = build_m1_from_tiles(&mip_key, &tiles) {
+                                    // Read strips back on demand from disk so queued mip jobs retain
+                                    // zero encoded image buffers in RAM.
+                                    let disk_tiles: Vec<(usize, Vec<u8>)> = tile_indices
+                                        .into_iter()
+                                        .filter_map(|idx| {
+                                            let tk = format!("{mip_key}{TILE_SUFFIX}{idx}");
+                                            let p = resolve_snapshot_path_existing(&mip_root, &mip_slug, &tk)
+                                                .ok()
+                                                .flatten()?;
+                                            let bytes = fs::read(&p).ok()?;
+                                            Some((idx, bytes))
+                                        })
+                                        .collect();
+                                    if let Some(m1_img) = build_m1_from_tiles(&mip_key, &disk_tiles) {
                                         let _ = save_mipmap_pyramid(&mip_root, &mip_slug, &mip_key, &m1_img);
                                         native_ffi::invalidate_metal_key(&mip_key);
                                     }
@@ -2852,7 +2877,7 @@ mod tests {
         assert!(!is_capture_paused());
 
         let pause_flag = Arc::new(AtomicBool::new(true));
-        let pool = CapturePool::new_configured(1, false, Some(Arc::clone(&pause_flag)));
+        let pool = CapturePool::new_configured(1, false, Some(Arc::clone(&pause_flag)), None);
         let (tx, rx) = mpsc::channel();
         assert!(pool.enqueue("demo/paused-job".into(), Box::new(move || { let _ = tx.send(()); })));
         assert!(rx.recv_timeout(Duration::from_millis(60)).is_err());
@@ -2940,5 +2965,28 @@ mod tests {
             assert!(has_complete_platform_snapshot_set(root.path(), "demo", key, 852).unwrap());
             assert_eq!(CAPTURE_WORKERS, 1);
         }
+    }
+
+    #[test]
+    fn quota_accounts_for_overview_atlas_and_capture_pool_bounds_queue() {
+        let root = tempfile::tempdir().unwrap();
+        let demo_dir = root.path().join("thumbs/demo");
+        fs::create_dir_all(&demo_dir).unwrap();
+        let atlas_path = demo_dir.join("overview.latlas");
+        fs::write(&atlas_path, vec![0u8; 4096]).unwrap();
+
+        let total = walk_cache_entries(&root.path().join("thumbs"), |_, _| {}).unwrap();
+        assert_eq!(total, 4096);
+        let remaining = evict_to_fit(&root.path().join("thumbs"), 1024).unwrap();
+        assert_eq!(remaining, 0);
+        assert!(!atlas_path.exists());
+
+        let pause_flag = Arc::new(AtomicBool::new(true));
+        let bounded = CapturePool::new_configured(1, false, Some(Arc::clone(&pause_flag)), Some(2));
+        assert!(bounded.enqueue("demo/q1".into(), Box::new(|| {})));
+        assert!(bounded.enqueue("demo/q2".into(), Box::new(|| {})));
+        assert!(!bounded.enqueue("demo/q3".into(), Box::new(|| {})));
+        pause_flag.store(false, Ordering::Release);
+        bounded.notify_resume();
     }
 }

@@ -337,8 +337,7 @@ async function executeExportSubmit(params: {
   switch (params.format) {
     case "html": {
       if (!params.start || params.ids.length === 0) return false;
-      exportFramesToHtml(params.slug, params.ids, params.start, params.dest);
-      return true;
+      return exportFramesToHtml(params.slug, params.ids, params.start, params.dest).ok;
     }
     case "tokens":
       return exportTokensToFile(params.slug, params.tokenFormat, params.dest, params.preview);

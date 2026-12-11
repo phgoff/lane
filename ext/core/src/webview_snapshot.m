@@ -227,6 +227,11 @@ static const NSUInteger MAX_OFFSCREEN_HOSTS = 8;
     if (!_activeNav || n != _activeNav) return;
     [self finishNavigation:NO];
 }
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)w {
+    (void)w;
+    [self finishNavigation:NO];
+    [self teardown];
+}
 
 @end
 
@@ -383,11 +388,11 @@ bool cursor_in_view(const char *testID, double *outX, double *outY) {
     int hit = metal_canvas_lookup_cursor_in_viewport(testID, outX, outY, 0.0);
     if (hit >= 0) {
         // When Metal canvas is not active, keep non-Metal viewport rects gently refreshed async
-        if (metal_canvas_active_view() == NULL) {
+        if (!metal_canvas_has_active_view()) {
             static atomic_uint_fast64_t gLastRefreshNs = 0;
             uint64_t nowNs = (uint64_t)(nowSec() * 1e9);
             uint64_t prevNs = atomic_load_explicit(&gLastRefreshNs, memory_order_relaxed);
-            if (nowNs - prevNs > 300000000ULL &&
+            if (nowNs > prevNs && nowNs - prevNs > 300000000ULL &&
                 atomic_compare_exchange_strong(&gLastRefreshNs, &prevNs, nowNs)) {
                 [[CursorViewTracker shared] scheduleAsyncRefreshForIdentifier:@(testID)];
             }
@@ -590,7 +595,8 @@ void capture_canvas_tiled(
         dispatch_async(dispatch_get_main_queue(), ^{
             WKWebView *liveWeb = findMountedFrameWebViewOnMain(identifier);
             BOOL liveMatches = NO;
-            if (liveWeb && !liveWeb.loading && NSEqualSizes(liveWeb.bounds.size, NSMakeSize(width, height))) {
+            if (liveWeb && !liveWeb.loading && !liveWeb.isHiddenOrHasHiddenAncestor &&
+                NSEqualSizes(liveWeb.bounds.size, NSMakeSize(width, height))) {
                 NSURLComponents *parts = liveWeb.URL ? [NSURLComponents componentsWithURL:liveWeb.URL resolvingAgainstBaseURL:NO] : nil;
                 NSArray *query = parts.queryItems;
                 parts.query = nil;

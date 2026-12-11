@@ -230,7 +230,7 @@ function ArtboardThumb(props: {
 }
 
 function ProjectCardPreview(props: { item: DesignProjectSummary }) {
-  const frames = () => props.item.project.frames.slice(0, MAX_PREVIEW_FRAMES);
+  const frames = () => props.item.project.frames.filter((f) => !f.hidden).slice(0, MAX_PREVIEW_FRAMES);
   return (
     <View class="h-32 w-full flex-row items-center justify-center gap-2 overflow-hidden bg-canvas px-3 py-2.5">
       <If
@@ -749,7 +749,7 @@ export function ProjectList() {
               onLayout={(e) => {
                 const w = Math.floor(e.bounds.size.width);
                 const h = Math.floor(e.bounds.size.height);
-                if (w > 0 && w !== containerWidth()) containerWidth.set(w);
+                if (isGrid() && w > 0 && w !== containerWidth()) containerWidth.set(w);
                 if (h > 0 && h !== recentSlotHeight()) recentSlotHeight.set(h);
               }}
             >

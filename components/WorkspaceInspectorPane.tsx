@@ -735,7 +735,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                               onPick={(hex) => applyFrameBg(frame().id, hex)}
                             />
                           </UiPropRow>
-                          <ScrubNumberRow label="Radius" accessibilityLabel="Frame radius" value={frame().borderRadius ?? 0} min={0} max={128} disabled={props.agentWorking} onChange={(borderRadius) => updateFrame(props.slug, frame().id, { borderRadius })} />
+                          <ScrubNumberRow label="Radius" accessibilityLabel="Frame radius" value={frame().borderRadius ?? 0} min={0} max={128} disabled={props.agentWorking || Boolean(frame().locked)} onChange={(borderRadius) => updateFrame(props.slug, frame().id, { borderRadius })} />
                           <UiPropRow label="Font">
                             <UiSelect
                               items={FONT_FAMILY_PRESETS.map((p) => ({ value: p.value, title: p.label }))}

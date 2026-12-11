@@ -370,7 +370,7 @@ export function CanvasOverlayHeaders(props: {
     return isRefDragged(r) ? "grabbing" : "grab";
   };
 
-  const suppressOverlayPointer = () => props.camera.isGestureActive() || props.pointer.visual().kind === "marquee";
+  const suppressOverlayPointer = () => props.camera.isDragging() || props.pointer.visual().kind === "marquee";
 
   return (
     <View class="absolute inset-0" style={{ pointerEvents: suppressOverlayPointer() ? "none" : "box-none", opacity: props.isRustReady() ? 1 : 0 }}>

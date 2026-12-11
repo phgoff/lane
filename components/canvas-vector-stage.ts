@@ -698,16 +698,23 @@ export function createCanvasVectorStage(deps: CanvasVectorStageDeps) {
 
   const shouldDeferLargeCanvasStageSync = (gesturing: boolean): boolean =>
     gesturing && Boolean(deps.useMetalCanvas?.()) && deps.pageFrames().length > 24;
+  let lastStageEnvKey = "";
+  const handleStageZoomOut = (origin: string, zoom: number, envChanged: boolean) => {
+    if (warmed && envChanged) unloadStageNow(origin, false);
+    else if (zoom < 0.80) scheduleIdleUnload(origin);
+  };
 
   effect(() => {
     const origin = currentLoopbackOrigin(), cam = camera.vectorStageCamera(), vp = camera.viewportSize();
     const chrome = isDeviceChromeEnabled(), scheme = colorScheme(), pageId = deps.activePageId();
     const gesturing = isGesturing();
-    void currentPreviewRevision();
+    const envKey = `${scheme}|${chrome ? 1 : 0}|${currentPreviewRevision()}`;
     if (!canSyncStage(origin, vp) || !origin) return;
-    if (lastPageId && lastPageId !== pageId) { lastPageId = pageId; unloadStageNow(origin); return; }
+    if (lastPageId && lastPageId !== pageId) unloadStageNow(origin);
     lastPageId = pageId;
-    if (cam.zoom < 0.86) { if (cam.zoom < 0.80) scheduleIdleUnload(origin); return; }
+    const envChanged = Boolean(lastStageEnvKey && lastStageEnvKey !== envKey);
+    lastStageEnvKey = envKey;
+    if (cam.zoom < 0.86) { handleStageZoomOut(origin, cam.zoom, envChanged); return; }
     clearIdleUnload();
     // On large Metal-composited canvases (> 24 frames), skip mid-gesture 4,000-frame candidate
     // scans and WKWebView navigations — Metal renders crisp 2x Retina strips at 120Hz while moving,

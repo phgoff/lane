@@ -1868,6 +1868,7 @@ static CVReturn cvDisplayLinkCallback(
     atomic_bool _uploadWakePending;
 
     NSArray<SceneFrameItem *> *_sceneItems;
+    NSUInteger _texturedItemCount;
     NSArray<SceneLabelItem *> *_sceneLabels;
     NSMutableArray<SceneLabelItem *> *_unattachedLabels;
     NSMutableDictionary<NSString *, NSMutableArray<SceneFrameItem *> *> *_itemsByOwnerId;
@@ -1877,6 +1878,7 @@ static CVReturn cvDisplayLinkCallback(
     double _maxLabelWorldWidth;
     double _minLabelFadeStart;
     BOOL _hasForceOpaqueLabels;
+    BOOL _labelAtlasNeedsReset;
     double _lastCameraChangeSec;
     double _lastRenderSec;
     double _lastDetailUsedSec;
@@ -1922,7 +1924,7 @@ static CVReturn cvDisplayLinkCallback(
     MetalCamera _camera;
     BOOL _hasCamera;
     BOOL _darkMode;
-    BOOL _active;
+    atomic_bool _active;
     BOOL _presentsWithTransaction;
     atomic_bool _tornDown;
     BOOL _dirty;
@@ -1975,7 +1977,7 @@ static CVReturn cvDisplayLinkCallback(
         _readyUploadLock = OS_UNFAIR_LOCK_INIT;
         _readyPackets = [NSMutableArray arrayWithCapacity:32];
         atomic_init(&_uploadWakePending, false);
-        _active = YES;
+        atomic_init(&_active, true);
         _presentsWithTransaction = YES;
         _darkMode = NO;
         _canvasBgRgba = 0xF4F4F5FFu;
@@ -2215,10 +2217,14 @@ static CVReturn cvDisplayLinkCallback(
 
 - (MetalTexturePool *)ensureOverviewPoolForMinCapacity:(uint32_t)want {
     if (!_device) return nil;
-    uint32_t minNeed = MAX(want, [self targetOverviewCapacityForCount:_sceneItems.count]);
-    uint32_t targetTexSize = (minNeed > OVERVIEW_LARGE_THRESHOLD || _sceneItems.count > OVERVIEW_LARGE_THRESHOLD)
+    NSUInteger texturedCount = _texturedItemCount;
+    uint32_t minNeed = MAX(want, [self targetOverviewCapacityForCount:texturedCount]);
+    uint32_t targetTexSize = (minNeed > OVERVIEW_LARGE_THRESHOLD || texturedCount > OVERVIEW_LARGE_THRESHOLD)
         ? (uint32_t)OVERVIEW_LARGE_TEX_SIZE
         : (uint32_t)OVERVIEW_TEX_SIZE;
+    if (_overviewPool && _overviewPool.texSize != targetTexSize) {
+        _overviewPool = nil;
+    }
     if (!_overviewPool) {
         uint32_t bank0 = (minNeed <= OVERVIEW_BANK_SLICES) ? minNeed : ((minNeed > OVERVIEW_MAX_BANKS * OVERVIEW_BANK_SLICES) ? 2048u : (uint32_t)OVERVIEW_BANK_SLICES);
         _overviewPool = [[MetalTexturePool alloc] initWithDevice:_device
@@ -2235,7 +2241,7 @@ static CVReturn cvDisplayLinkCallback(
 }
 
 - (MetalTexturePool *)ensureOverviewPool {
-    return [self ensureOverviewPoolForMinCapacity:[self targetOverviewCapacityForCount:_sceneItems.count]];
+    return [self ensureOverviewPoolForMinCapacity:[self targetOverviewCapacityForCount:_texturedItemCount]];
 }
 
 // Off-main-thread Metal detail bank allocation: `MTLDevice newTextureWithDescriptor:` is
@@ -2561,6 +2567,11 @@ static CVReturn cvDisplayLinkCallback(
     // O(1) early-exit at overview zoom when no label can reach visibility threshold.
     if (!_hasForceOpaqueLabels && _maxLabelWorldWidth * z <= _minLabelFadeStart) return 0;
 
+    if (_labelAtlasNeedsReset) {
+        [_labelAtlas resetForScale:backingScale];
+        _labelAtlasNeedsReset = NO;
+    }
+
     static const CGFloat kLabelH = 17.0;
     static const CGFloat kDotSize = 6.0;
     static const NSUInteger kMaxVisibleLabels = 256;
@@ -2640,7 +2651,12 @@ static CVReturn cvDisplayLinkCallback(
                                           atlasFull:&atlasFull];
         if (didRaster) rasterCount++;
         if (!ok) {
-            if (atlasFull) { drawnLabels = kMaxVisibleLabels; return; }
+            if (atlasFull) {
+                _labelAtlasNeedsReset = YES;
+                if (outNeedsRedraw) *outNeedsRedraw = YES;
+                drawnLabels = kMaxVisibleLabels;
+                return;
+            }
             if (!allowRaster && outNeedsRedraw) *outNeedsRedraw = YES;
             return;
         }
@@ -2698,6 +2714,7 @@ static CVReturn cvDisplayLinkCallback(
         if (drawnLabels >= kMaxVisibleLabels) break;
         if (item->attachedLabel) {
             BOOL hit = _marqueeActive && !item->useWorldCoords &&
+                ![_stateWorking containsObject:item->ownerFrameId] &&
                 item->x < mx1 && item->x + item->w > mx0 &&
                 item->y < my1 && item->y + item->h > my0;
             emitLabel(item->attachedLabel, hit);
@@ -2865,7 +2882,8 @@ static CVReturn cvDisplayLinkCallback(
 // ============================================================================
 
 - (BOOL)isLiveActive {
-    return _active && !_tornDown;
+    return atomic_load_explicit(&_active, memory_order_acquire) &&
+           !atomic_load_explicit(&_tornDown, memory_order_acquire);
 }
 
 - (void)setCamera:(MetalCamera)camera {
@@ -2930,12 +2948,13 @@ static CVReturn cvDisplayLinkCallback(
     _cardBgRgba = cardBg;
     _borderRgba = border;
     _accentRgba = accent;
+    _labelAtlasNeedsReset = YES;
     [self markDirty];
 }
 
 - (void)setCanvasActive:(BOOL)active {
     if (_tornDown) return;
-    _active = active;
+    atomic_store_explicit(&_active, active ? true : false, memory_order_release);
     self.hidden = !active;
     os_unfair_lock_lock(&gActiveMetalViewLock);
     if (active) {
@@ -2943,7 +2962,7 @@ static CVReturn cvDisplayLinkCallback(
     } else if (gActiveMetalCanvasView == self && gLiveMetalViews) {
         MetalCanvasView *fallback = nil;
         for (MetalCanvasView *v in gLiveMetalViews) {
-            if (v && v != self && v->_active && !v->_tornDown) {
+            if (v && v != self && [v isLiveActive]) {
                 fallback = v;
                 break;
             }
@@ -2955,6 +2974,10 @@ static CVReturn cvDisplayLinkCallback(
         _dirty = NO;
         _marqueeActive = NO;
         [self setDisplayLinkPaused:YES];
+        os_unfair_lock_lock(&_readyUploadLock);
+        [_readyPackets removeAllObjects];
+        os_unfair_lock_unlock(&_readyUploadLock);
+        [_pendingDecodes removeAllObjects];
         // Release detail texture pool when canvas is hidden (Projects launcher / inactive tab);
         // overview pool stays warm for instant reopen while freeing ~21-85 MB of IOAccelerator RAM.
         _detailPool = nil;
@@ -3043,16 +3066,21 @@ static CVReturn cvDisplayLinkCallback(
             const uint8_t *base = (const uint8_t *)mapped;
             NSMutableDictionary<NSString *, NSNumber *> *offsetByKey = [NSMutableDictionary dictionaryWithCapacity:items.count];
             size_t off = sizeof(OverviewAtlasHeader);
+            BOOL sawCorruptTail = NO;
             while (off + sizeof(OverviewAtlasRecordHeader) <= mapSize) {
                 OverviewAtlasRecordHeader rh;
                 memcpy(&rh, base + off, sizeof(rh));
                 if (rh.rec_magic != OVERVIEW_ATLAS_REC_MAGIC ||
                     rh.raw_len != OVERVIEW_ATLAS_RAW_BYTES ||
                     rh.key_len == 0 || rh.key_len > 255) {
+                    sawCorruptTail = YES;
                     break;
                 }
                 size_t recEnd = off + sizeof(rh) + (size_t)rh.key_len + (size_t)rh.payload_len;
-                if (recEnd > mapSize) break;
+                if (recEnd > mapSize) {
+                    sawCorruptTail = YES;
+                    break;
+                }
                 NSString *k = [[NSString alloc] initWithBytes:(base + off + sizeof(rh))
                                                        length:rh.key_len
                                                      encoding:NSUTF8StringEncoding];
@@ -3060,6 +3088,9 @@ static CVReturn cvDisplayLinkCallback(
                     offsetByKey[k] = @((unsigned long long)off);
                 }
                 off = recEnd;
+            }
+            if (sawCorruptTail || off < mapSize) {
+                overview_atlas_truncate_corrupt_tail(_cacheRoot.UTF8String, _slug.UTF8String, off);
             }
 
             if (offsetByKey.count > 0) {
@@ -3080,7 +3111,7 @@ static CVReturn cvDisplayLinkCallback(
 
                 NSUInteger hitCount = matchOvKeys.count;
                 if (hitCount > 0) {
-                    MetalTexturePool *ovPool = [self ensureOverviewPoolForMinCapacity:(uint32_t)MAX(items.count, hitCount)];
+                    MetalTexturePool *ovPool = [self ensureOverviewPoolForMinCapacity:(uint32_t)MAX(_texturedItemCount, hitCount)];
                     uint32_t dstTexSize = ovPool ? ovPool.texSize : (uint32_t)OVERVIEW_TEX_SIZE;
                     size_t tileMipBytes = mipChainByteSize(dstTexSize);
                     static const NSUInteger kWarmChunkSize = 64;
@@ -3516,7 +3547,8 @@ static CVReturn cvDisplayLinkCallback(
 
     [items sortUsingComparator:^NSComparisonResult(SceneFrameItem *a, SceneFrameItem *b) {
         if (a->zOrder != b->zOrder) return a->zOrder < b->zOrder ? NSOrderedAscending : NSOrderedDescending;
-        return a->seqOrder < b->seqOrder ? NSOrderedAscending : NSOrderedDescending;
+        if (a->seqOrder != b->seqOrder) return a->seqOrder < b->seqOrder ? NSOrderedAscending : NSOrderedDescending;
+        return NSOrderedSame;
     }];
 
     // Assign monotonic paint-order index and build uniform spatial grid + overlap flag once per scene change.
@@ -3582,8 +3614,12 @@ static CVReturn cvDisplayLinkCallback(
     }
 
     [_itemsByOwnerId removeAllObjects];
+    NSUInteger texturedCount = 0;
     for (SceneFrameItem *it in items) {
         it->attachedLabel = nil;
+        if (it->snapshotKey.length > 0 || it->overviewPath.length > 0) {
+            texturedCount++;
+        }
         if (it->ownerFrameId.length > 0) {
             NSMutableArray<SceneFrameItem *> *arr = _itemsByOwnerId[it->ownerFrameId];
             if (!arr) {
@@ -3594,16 +3630,24 @@ static CVReturn cvDisplayLinkCallback(
         }
     }
 
-    // Attach each frame label directly onto its primary SceneFrameItem so mid-zoom label
-    // building iterates O(visible) spatial-grid candidates instead of scanning 4,000 labels.
+    // Attach each frame label onto its selection-receiving item (outer bezel when chrome is on,
+    // inner frame when chrome is off) so O(visible) marquee highlight matches bezel bounds 1:1.
     [_unattachedLabels removeAllObjects];
     for (SceneLabelItem *lbl in _sceneLabels) {
         NSArray<SceneFrameItem *> *ownerItems = lbl->labelId.length > 0 ? _itemsByOwnerId[lbl->labelId] : nil;
         SceneFrameItem *host = nil;
         for (SceneFrameItem *cand in ownerItems) {
-            if ([cand->frameId isEqualToString:lbl->labelId]) {
+            if (cand->receivesSelection) {
                 host = cand;
                 break;
+            }
+        }
+        if (!host) {
+            for (SceneFrameItem *cand in ownerItems) {
+                if ([cand->frameId isEqualToString:lbl->labelId]) {
+                    host = cand;
+                    break;
+                }
             }
         }
         if (!host && ownerItems.count > 0) host = ownerItems[0];
@@ -3615,6 +3659,7 @@ static CVReturn cvDisplayLinkCallback(
     }
 
     _sceneItems = items;
+    _texturedItemCount = texturedCount;
     _sceneHasOverlaps = hasOverlaps;
     if (_hasStateOverlay) {
         [self applyStateOverlayFull];
@@ -3762,9 +3807,9 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
 // ============================================================================
 
 - (void)enqueueDecodeCompletion:(DecodeCompletionPacket *)pkt {
-    if (!pkt || atomic_load_explicit(&_tornDown, memory_order_acquire)) return;
+    if (!pkt || ![self isLiveActive]) return;
     os_unfair_lock_lock(&_readyUploadLock);
-    if (atomic_load_explicit(&_tornDown, memory_order_acquire)) {
+    if (![self isLiveActive]) {
         os_unfair_lock_unlock(&_readyUploadLock);
         return;
     }
@@ -3774,7 +3819,7 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
         __weak MetalCanvasView *weakSelf = self;
         dispatch_async(dispatch_get_main_queue(), ^{
             MetalCanvasView *strong = weakSelf;
-            if (strong && !atomic_load_explicit(&strong->_tornDown, memory_order_acquire)) {
+            if (strong && [strong isLiveActive]) {
                 [strong markDirtyCoalesced];
             }
         });
@@ -3785,36 +3830,47 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
     atomic_store_explicit(&_uploadWakePending, false, memory_order_release);
     NSMutableArray<DecodeCompletionPacket *> *taken = nil;
     BOOL moreRemaining = NO;
+    BOOL waitingDetailPool = NO;
 
     // Cap heavy 512x512 detail tile uploads at 1 per vsync during active pan/zoom motion
     // (<= ~0.35ms CPU texture swizzle) and 4 when settled, while allowing up to 64 128x128 overviews.
     const BOOL inMotion = (nowSec() - _lastCameraChangeSec) < 0.12;
     const NSUInteger maxDetailTilesPerVsync = inMotion ? 1 : 4;
+    const BOOL detailPoolReady = (_detailPool != nil && !_detailBankAllocInFlight);
     os_unfair_lock_lock(&_readyUploadLock);
     if (_readyPackets.count > 0) {
         taken = [NSMutableArray arrayWithCapacity:MIN(_readyPackets.count, (NSUInteger)32)];
+        NSMutableIndexSet *takenIdx = [NSMutableIndexSet indexSet];
         NSUInteger totalTaken = 0;
         NSUInteger detailTaken = 0;
-        NSUInteger idx = 0;
-        while (idx < _readyPackets.count) {
+        for (NSUInteger idx = 0; idx < _readyPackets.count; ++idx) {
             DecodeCompletionPacket *pkt = _readyPackets[idx];
             NSUInteger n = pkt->uploads.count;
             NSUInteger detN = 0;
             for (DecodedTileUpload *u in pkt->uploads) {
                 if (u->poolId != 0) detN++;
             }
-            if (idx > 0 && (totalTaken + n > maxTiles || detailTaken + detN > maxDetailTilesPerVsync)) {
+            if (detN > 0 && !detailPoolReady) {
+                waitingDetailPool = YES;
+                continue;
+            }
+            if (taken.count > 0 && (totalTaken + n > maxTiles || detailTaken + detN > maxDetailTilesPerVsync)) {
                 break;
             }
             [taken addObject:pkt];
+            [takenIdx addIndex:idx];
             totalTaken += n;
             detailTaken += detN;
-            idx++;
         }
-        [_readyPackets removeObjectsInRange:NSMakeRange(0, idx)];
+        if (takenIdx.count > 0) {
+            [_readyPackets removeObjectsAtIndexes:takenIdx];
+        }
         moreRemaining = (_readyPackets.count > 0);
     }
     os_unfair_lock_unlock(&_readyUploadLock);
+    if (waitingDetailPool && !_detailPool) {
+        [self requestAsyncDetailBankAlloc];
+    }
 
     if (taken.count > 0) {
         NSMutableArray<DecodedTileUpload *> *batch = [NSMutableArray arrayWithCapacity:maxTiles];
@@ -3847,14 +3903,14 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
         }
     }
 
-    if (moreRemaining) {
+    if (moreRemaining && !waitingDetailPool) {
         if (inMotion) {
             [self scheduleMotionSettleWake];
         } else {
             __weak MetalCanvasView *weakSelf = self;
             dispatch_async(dispatch_get_main_queue(), ^{
                 MetalCanvasView *s = weakSelf;
-                if (s && !atomic_load_explicit(&s->_tornDown, memory_order_acquire)) {
+                if (s && [s isLiveActive]) {
                     [s markDirtyCoalesced];
                 }
             });
@@ -4043,6 +4099,10 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
             } else if (snapshotKey.length > 0) {
                 NSString *stripKey = [NSString stringWithFormat:@"%@-r%d", snapshotKey, stripIdx];
                 path = resolveDiskFile(cacheRoot, slug, stripKey, NO);
+                if (!path && stripIdx == 0) {
+                    path = resolveDiskFile(cacheRoot, slug, [snapshotKey stringByAppendingString:@"-m1"], NO)
+                        ?: resolveDiskFile(cacheRoot, slug, snapshotKey, NO);
+                }
             }
 
             DecodedTileUpload *upload = nil;
@@ -4131,6 +4191,10 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
             } else if (snapshotKey.length > 0) {
                 NSString *stripKey = [NSString stringWithFormat:@"%@-r%d", snapshotKey, stripIdx];
                 path = resolveDiskFile(cacheRoot, slug, stripKey, NO);
+                if (!path && stripIdx == 0) {
+                    path = resolveDiskFile(cacheRoot, slug, [snapshotKey stringByAppendingString:@"-m1"], NO)
+                        ?: resolveDiskFile(cacheRoot, slug, snapshotKey, NO);
+                }
             }
             if (!path && stripIdx == 0) {
                 if (explicitOverviewPath.length > 0 && access(explicitOverviewPath.fileSystemRepresentation, R_OK) == 0) {
@@ -4316,7 +4380,8 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
             }
             if (_visibleScratch.count > 1) {
                 [_visibleScratch sortUsingComparator:^NSComparisonResult(SceneFrameItem *a, SceneFrameItem *b) {
-                    return a->seqOrder < b->seqOrder ? NSOrderedAscending : NSOrderedDescending;
+                    if (a->seqOrder != b->seqOrder) return a->seqOrder < b->seqOrder ? NSOrderedAscending : NSOrderedDescending;
+                    return NSOrderedSame;
                 }];
             }
             candidates = _visibleScratch;
@@ -4349,6 +4414,8 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
         NSUInteger visCount = 0;
         for (SceneFrameItem *it in candidates) {
             if (it->hiddenByDrag) continue;
+            // Count only textured frames (ignore textureless device bezels so 33 chrome frames don't disable detail).
+            if (!it->snapshotKey.length && !it->overviewPath.length) continue;
             double wx = it->useWorldCoords ? it->x : (it->x - originX);
             double wy = it->useWorldCoords ? it->y : (it->y - originY);
             double sx = wx * z + panX, sy = wy * z + panY;
@@ -4429,7 +4496,8 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
             BOOL inMarquee = !item->useWorldCoords &&
                 item->x < mx1 && item->x + item->w > mx0 &&
                 item->y < my1 && item->y + item->h > my0;
-            if (inMarquee && !(itemFlags & METAL_FRAME_WORKING)) {
+            BOOL isWork = [_stateWorking containsObject:item->ownerFrameId];
+            if (inMarquee && !isWork && !(itemFlags & METAL_FRAME_WORKING)) {
                 itemFlags |= METAL_FRAME_SELECTED;
             } else {
                 itemFlags &= ~METAL_FRAME_SELECTED;
@@ -5204,7 +5272,7 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
                          + (_labelAtlas ? _labelAtlas.vramBytes : 0);
     outStats->gpu_ms_last = _perfLastGpuMs;
     outStats->last_presented_sec = _perfLastPresentedSec;
-    outStats->active = _active && !_tornDown;
+    outStats->active = [self isLiveActive];
     computePercentiles(_perfGpuRing, _perfGpuCount, &outStats->gpu_ms_p50, &outStats->gpu_ms_p95, NULL);
     computePercentiles(_perfDtRing, _perfDtCount, &outStats->presented_dt_p50_ms, &outStats->presented_dt_p95_ms, &outStats->presented_dt_max_ms);
     os_unfair_lock_unlock(&_perfLock);
@@ -5212,7 +5280,7 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
 
 - (void)teardown {
     if (atomic_exchange_explicit(&_tornDown, true, memory_order_acq_rel)) return;
-    _active = NO;
+    atomic_store_explicit(&_active, false, memory_order_release);
     _dirty = NO;
     [self stopDisplayLink];
     CAMetalLayer *layer = [self metalLayer];
@@ -5230,9 +5298,10 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
     if (gActiveMetalCanvasView == self) {
         MetalCanvasView *fallback = nil;
         for (MetalCanvasView *v in gLiveMetalViews) {
-            if (v && v != self && !v->_tornDown) {
-                if (v->_active || !fallback) fallback = v;
-                if (v->_active) break;
+            if (v && v != self && !atomic_load_explicit(&v->_tornDown, memory_order_acquire)) {
+                BOOL vActive = atomic_load_explicit(&v->_active, memory_order_acquire);
+                if (vActive || !fallback) fallback = v;
+                if (vActive) break;
             }
         }
         gActiveMetalCanvasView = fallback;
@@ -5251,6 +5320,7 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
     [_visibleScratch removeAllObjects];
     [_itemsByOwnerId removeAllObjects];
     [_labelsById removeAllObjects];
+    [_unattachedLabels removeAllObjects];
     _sceneItems = @[];
     _sceneLabels = @[];
     _lastSceneJson = nil;
@@ -5451,7 +5521,7 @@ void metal_canvas_destroy(void *view) {
     }
 }
 
-void *metal_canvas_active_view(void) {
+static MetalCanvasView *activeMetalCanvasViewStrong(void) {
     os_unfair_lock_lock(&gActiveMetalViewLock);
     MetalCanvasView *v = gActiveMetalCanvasView;
     if ((!v || ![v isLiveActive]) && gLiveMetalViews) {
@@ -5465,7 +5535,16 @@ void *metal_canvas_active_view(void) {
         }
     }
     os_unfair_lock_unlock(&gActiveMetalViewLock);
-    return (__bridge void *)v;
+    return v;
+}
+
+void *metal_canvas_active_view(void) {
+    // Only safe on main thread (where teardown runs); off-main callers must use metal_canvas_has_active_view().
+    return (__bridge void *)activeMetalCanvasViewStrong();
+}
+
+bool metal_canvas_has_active_view(void) {
+    return activeMetalCanvasViewStrong() != nil;
 }
 
 void metal_canvas_invalidate_active_key(const char *snapshot_key_utf8) {
@@ -5522,11 +5601,11 @@ void metal_canvas_set_active_marquee(bool active, double x, double y, double w, 
         });
         return;
     }
-    void *raw = metal_canvas_active_view();
-    if (!raw) return;
-    MetalCanvasView *v = (__bridge MetalCanvasView *)raw;
     metalOnMain(^{
-        [v setMarqueeActive:YES x:x y:y w:w h:h];
+        MetalCanvasView *v = activeMetalCanvasViewStrong();
+        if (v) {
+            [v setMarqueeActive:YES x:x y:y w:w h:h];
+        }
     });
 }
 

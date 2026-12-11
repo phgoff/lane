@@ -4,8 +4,8 @@ import {
 } from "nsh";
 import { nativeRendererMode, nativeResolveCacheRoot } from "../bridge/core";
 import {
-  copiedFramePresentations, currentPreviewRevision, fileRevisionsForProject, framePreviewUrl,
-  hasSelectedLayer, isDeviceChromeEnabled, modelsForHarness,
+  copiedFramePresentations, currentLoopbackOrigin, currentPreviewRevision, fileRevisionsForProject,
+  framePreviewUrl, hasSelectedLayer, isDeviceChromeEnabled, modelsForHarness,
 } from "../store";
 import {
   frameSnapshotKeyFor, resolveFrameSnapshotKeyFast, resolveRaceSnapshotKeyFast,
@@ -455,6 +455,7 @@ export function NativeCanvasSurface(props: {
     const chrome = isDeviceChromeEnabled();
     const theme = colorScheme();
     if (races.length > 0) void snapshotEpochForProject(props.slug);
+    void currentLoopbackOrigin();
     void currentPreviewRevision();
     void fileRevisionsForProject(props.slug);
     const labelColor = token("muted-foreground");

@@ -1290,7 +1290,7 @@ export function ProjectWorkspace(props: { slug: string }) {
                   frames={pageFrames}
                   raceLayouts={stage.visibleCanvasRaceLayouts}
                   totalRaceCount={() => canvasRaceLayouts().length}
-                  references={renderablePageReferences}
+                  references={visiblePageReferences}
                   referenceBounds={referenceBounds}
                   draggedRefIdSet={() => {
                     const v = pointer.visual();
@@ -1312,7 +1312,7 @@ export function ProjectWorkspace(props: { slug: string }) {
 
               <View
                 testID="canvas-world" class="absolute left-0 top-0 origin-top-left"
-                style={{ width: camera.worldSize().width, height: camera.worldSize().height, pointerEvents: camera.isGestureActive() || pointer.visual().kind === "marquee" ? "none" : "box-none", transform: [{ translateX: camera.panXAnim }, { translateY: camera.panYAnim }, { scale: camera.zoomAnim }] }}
+                style={{ width: camera.worldSize().width, height: camera.worldSize().height, pointerEvents: camera.isDragging() || pointer.visual().kind === "marquee" ? "none" : "box-none", transform: [{ translateX: camera.panXAnim }, { translateY: camera.panYAnim }, { scale: camera.zoomAnim }] }}
               >
                 <Each of={isRustReady() ? renderablePageFrames() : []} key={(f) => f.id}>
                   {(frame) => (

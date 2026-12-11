@@ -169,6 +169,8 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 - (instancetype)initWithOwner:(VectorStageController *)owner;
 - (void)ensureAttachedToHost:(NSView *)host force:(BOOL)force;
 - (void)ensureWebView;
+- (void)bringWebViewToFrontInHost;
+- (void)clearMissingUnderlyingCache;
 - (void)unlockKnownWebViews;
 - (void)assignFrame:(StageFrameSpec *)next;
 - (void)applyCamera;
@@ -188,6 +190,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     NSString *_missingUnderlyingId;
     StageFrameSpec *_frame;
     NSString *_loadedUrl;
+    WKNavigation *_activeNav;
     CGSize _lastHostSize, _appliedLayoutSize, _appliedViewportUnits;
     double _committedScale, _lastZoomChangeSec, _lastScaleCommitSec;
     CGPoint _committedOrigin;
@@ -374,6 +377,16 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     [ucc addUserScript:script];
 }
 
+- (void)bringWebViewToFrontInHost {
+    NSView *host = _owner.hostView;
+    if (!host || !_webView || _webView.superview != host) return;
+    [host addSubview:_webView positioned:NSWindowAbove relativeTo:nil];
+}
+
+- (void)clearMissingUnderlyingCache {
+    _missingUnderlyingId = nil;
+}
+
 - (void)parkWebView {
     [self cancelSettleTimer];
     [self restoreUnderlyingWebView];
@@ -381,6 +394,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     _revealGen++;
     _reanchorGen++;
     _frame = nil;
+    _activeNav = nil;
     _frameReady = NO;
     _layoutApplied = NO;
     _revealed = NO;
@@ -416,6 +430,7 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     _revealGen++;
     _reanchorGen++;
     _frame = nil;
+    _activeNav = nil;
     _frameReady = NO;
     _layoutApplied = NO;
     _revealed = NO;
@@ -940,12 +955,21 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
         _layoutApplied = NO;
         _committedScale = 1.0;
         _committedOrigin = CGPointZero;
-        _loadedUrl = [next->url copy];
+        _activeNav = nil;
         _loadGen++;
         [self installViewportSizeShimForSpec:next];
         [self applyPageScale:1.0 origin:CGPointZero];
         NSURL *reqUrl = [NSURL URLWithString:next->url];
-        if (reqUrl) [_webView loadRequest:[NSURLRequest requestWithURL:reqUrl]];
+        if (!reqUrl) {
+            NSString *escaped = [next->url stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.URLQueryAllowedCharacterSet];
+            if (escaped) reqUrl = [NSURL URLWithString:escaped];
+        }
+        if (reqUrl) {
+            _loadedUrl = [next->url copy];
+            _activeNav = [_webView loadRequest:[NSURLRequest requestWithURL:reqUrl]];
+        } else {
+            _loadedUrl = nil;
+        }
         return;
     }
 
@@ -968,14 +992,12 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
-    (void)navigation;
-    if (webView != _webView || !_frame) return;
+    if (webView != _webView || !_frame || !_activeNav || navigation != _activeNav) return;
     [self applyFixedLayoutForCurrentFrameForce:YES];
 }
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
-    (void)navigation;
-    if (webView != _webView || !_frame) return;
+    if (webView != _webView || !_frame || !_activeNav || navigation != _activeNav) return;
     uint64_t gen = _loadGen;
     [self applyFixedLayoutForCurrentFrameForce:NO];
 
@@ -983,6 +1005,8 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     NSString *setupJs = [self metaJsForSpec:_frame includePause:NO paused:NO];
     NSString *readyJs = [NSString stringWithFormat:
         @"%@ " JS_WAIT_RENDER_READY " return await __waitRenderReady(document, 240);", setupJs];
+    NSString *appliedTheme = [_frame->theme copy];
+    NSString *appliedSelKey = [_frame->selKey copy];
 
     __weak VectorStageSlot *weakSelf = self;
     [webView callAsyncJavaScript:readyJs arguments:nil inFrame:nil inContentWorld:WKContentWorld.pageWorld
@@ -991,21 +1015,27 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
         if (!s || s->_loadGen != gen || !s->_webView || !s->_frame) return;
         [s applyFixedLayoutForCurrentFrameForce:NO];
         s->_frameReady = YES;
+        if (![s->_frame->theme isEqualToString:appliedTheme] ||
+            ![s->_frame->selKey isEqualToString:appliedSelKey]) {
+            [s applyMetaToLoadedFrame];
+        }
         [s applyCamera];
         [s syncPauseState];
     }];
 }
 
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    (void)navigation; (void)error;
-    if (webView != _webView) return;
+    (void)error;
+    if (webView != _webView || !_activeNav || navigation != _activeNav) return;
+    _activeNav = nil;
     _frameReady = NO;
     [self hideImmediate];
 }
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
-    (void)navigation; (void)error;
-    if (webView != _webView) return;
+    (void)error;
+    if (webView != _webView || !_activeNav || navigation != _activeNav) return;
+    _activeNav = nil;
     _frameReady = NO;
     [self hideImmediate];
 }
@@ -1230,12 +1260,26 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     // Assign specs and sync camera + pause state across matched slots atomically.
     dlvsNoAnim(^{
         for (NSUInteger i = 0; i < assignSlots.count; i++) {
+            [assignSlots[i] clearMissingUnderlyingCache];
             [assignSlots[i] assignFrame:assignSpecs[i]];
+        }
+        // Keep subview z-order aligned with targetSpecs paint order when multiple slots are active.
+        if (targetCount > 1) {
+            for (NSUInteger ti = 0; ti < targetCount; ti++) {
+                StageFrameSpec *spec = targetSpecs[ti];
+                for (NSUInteger ai = 0; ai < assignSlots.count; ai++) {
+                    if (assignSpecs[ai] == spec) {
+                        [assignSlots[ai] bringWebViewToFrontInHost];
+                        break;
+                    }
+                }
+            }
         }
     });
 }
 
 - (void)updateCameraPanX:(double)panX panY:(double)panY zoom:(double)zoom vpW:(double)vpW vpH:(double)vpH active:(BOOL)active {
+    if (!isfinite(panX) || !isfinite(panY) || !isfinite(zoom) || zoom <= 0.0) return;
     double clampedZ = fmin(VS_MAX_ZOOM, zoom);
     _prevZoom = _hasCamera ? _zoom : clampedZ;
     _panX = panX;

@@ -41,7 +41,7 @@ export function CompareReferenceModal(props: { slug: string }) {
   });
 
   const entry = () => projectBySlug(props.slug);
-  const frames = computed(() => entry()?.project.frames ?? []);
+  const frames = computed(() => (entry()?.project.frames ?? []).filter((f) => !f.hidden));
   const activeFrame = computed(() => {
     const list = frames(), cur = activeFrameId();
     return (cur ? list.find((f) => f.id === cur) : undefined) ?? list[0] ?? null;
@@ -62,14 +62,13 @@ export function CompareReferenceModal(props: { slug: string }) {
     const allFrames = frames();
     const cur = activeFrame();
     const curId = cur?.id;
-    const targetId = activeCompareRefId();
-    const targetFrameId = targetId?.startsWith("frame:") ? targetId.slice(6) : null;
+    const isWindowed = allFrames.length > MAX_COMPARE_FRAME_CHOICES;
     const curIdx = cur ? Math.max(0, allFrames.indexOf(cur)) : 0;
     const half = Math.floor(MAX_COMPARE_FRAME_CHOICES / 2);
-    const start = allFrames.length > MAX_COMPARE_FRAME_CHOICES
+    const start = isWindowed
       ? Math.max(0, Math.min(allFrames.length - MAX_COMPARE_FRAME_CHOICES, curIdx - half))
       : 0;
-    const windowFrames = allFrames.slice(start, start + MAX_COMPARE_FRAME_CHOICES);
+    const windowFrames = isWindowed ? allFrames.slice(start, start + MAX_COMPARE_FRAME_CHOICES) : allFrames;
     const seen = new Set<string>();
     const appendFrameChoice = (f: (typeof allFrames)[number]) => {
       if (f.id === curId || seen.has(f.id)) return;
@@ -83,9 +82,13 @@ export function CompareReferenceModal(props: { slug: string }) {
         frameFile: f.file,
       });
     };
-    if (targetFrameId) {
-      const targetFrame = allFrames.find((f) => f.id === targetFrameId);
-      if (targetFrame) appendFrameChoice(targetFrame);
+    if (isWindowed) {
+      const targetId = activeCompareRefId();
+      const targetFrameId = targetId?.startsWith("frame:") ? targetId.slice(6) : null;
+      if (targetFrameId && !windowFrames.some((f) => f.id === targetFrameId)) {
+        const targetFrame = allFrames.find((f) => f.id === targetFrameId);
+        if (targetFrame) appendFrameChoice(targetFrame);
+      }
     }
     for (const f of windowFrames) appendFrameChoice(f);
     return list;
