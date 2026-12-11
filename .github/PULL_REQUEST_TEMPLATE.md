@@ -1,12 +1,16 @@
-## Summary
-- What changed and why?
+<!-- Write a Conventional Commit title in plain language.
+Example: fix(canvas): keep zoom smooth on large projects -->
 
-## Before and After (UI changes)
-| Before | After |
-| --- | --- |
-| <!-- Paste screenshot or recording, or remove this section for non-UI PRs --> | <!-- Paste screenshot or recording --> |
+## Problem
+
+<!-- Describe what users experienced or why this change is needed. -->
+
+## Change
+
+<!-- Describe what changes for users and how the fix addresses the problem. -->
+
+<!-- For UI changes, include before/after screenshots or a recording. -->
 
 ## Verification
-- [ ] `sh scripts/verify.sh` passes locally
-- [ ] Cross-platform impact checked (macOS, Windows, Linux)
-- [ ] Before and After screenshots or recordings attached for UI changes
+
+<!-- List the checks you ran and their results. Note any affected platforms you could not verify. -->
