@@ -96,7 +96,12 @@ test("TitleBar update pill and Settings Updates flow through available, ready, i
         shellInfo: PACKAGED_SHELL_INFO,
         checkForUpdate: () => ({
           version: "1.2.0",
-          notes: "Signed desktop builds and faster canvas.",
+          notes: [
+            "## What's new",
+            "",
+            "- **Faster canvas.** Pan and zoom large projects more smoothly.",
+            "- **Inline text editing.** Double-click text in a frame to start typing.",
+          ].join("\n"),
           url: "https://github.com/phgoff/lane/releases/tag/v1.2.0",
           canInstall: true,
           shell: false,
@@ -132,6 +137,9 @@ test("TitleBar update pill and Settings Updates flow through available, ready, i
   await app.press("id:titlebar-update-pill");
   await app.waitFor("id:updates-notes-popover");
   expect(app.shows("text:Update ready to download")).toBe(true);
+  expect(app.texts().some((text) => text.includes("Pan and zoom large projects more smoothly."))).toBe(true);
+  expect(app.texts().some((text) => text.includes("Double-click text in a frame to start typing."))).toBe(true);
+  expect(app.shows("text:View full release notes")).toBe(true);
   expect(app.shows("id:updates-popover-download-btn")).toBe(true);
   await app.press("id:updates-popover-settings-btn");
   await app.waitFor("id:settings-updates-tab");
@@ -541,6 +549,16 @@ test("Settings Updates shows v0.1.0 and friendly copy instead of raw release URL
   expect(app.shows("id:updates-retry-btn")).toBe(true);
   expect(app.texts().some((text) => text.includes("https://") || text.includes("HTTP 404"))).toBe(false);
   expect(app.texts().some((text) => text.includes("NSH runtime"))).toBe(false);
+});
+
+test("Release highlights show seven items before linking to the full notes", () => {
+  const detail = "Pan and zoom a large project with less memory and smoother frame updates on macOS.";
+  const highlights = Array.from({ length: 8 }, (_, index) => `- **Canvas improvement ${index + 1}.** ${detail}`);
+  expect(formatReleaseNotesPreview(`## What's new\n\n${highlights.join("\n")}`)).toEqual({
+    markdown: highlights.slice(0, 7).join("\n"),
+    truncated: true,
+    remainingCount: 1,
+  });
 });
 
 test("Long release notes stay in a popover, truncate excess bullets, and link to GitHub release page", async () => {
