@@ -1,0 +1,25 @@
+name: Pull request title
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  title:
+    name: PR title
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check Conventional Commit format
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9][a-z0-9._/-]*(,[a-z0-9][a-z0-9._/-]*)*\))?!?: [^[:space:]].*$'
+          if [[ ! $PR_TITLE =~ $pattern ]]; then
+            echo '::error::Use type(scope): describe the outcome. Example: fix(canvas): keep zoom smooth on large projects'
+            exit 1
+          fi

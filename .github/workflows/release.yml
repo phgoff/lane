@@ -656,20 +656,19 @@ jobs:
         run: |
           set -euo pipefail
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          NOTES_ARGS=(-f tag_name="$TAG")
           if [ "$IS_NIGHTLY" = "true" ]; then
-            {
-              echo "# Lane Nightly (${VER})"
-              echo ""
-              echo "Automated rolling prerelease built from \`main\` (\`${GITHUB_SHA}\`)."
-            } > "$NOTES_FILE"
+            # The rolling nightly tag can point at a different build.
+            NOTES_ARGS=(-f tag_name="$GITHUB_SHA" -f target_commitish="$GITHUB_SHA")
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            "${NOTES_ARGS[@]}" \
+            --jq '.body // empty' > "$NOTES_FILE" 2>/dev/null && [ -s "$NOTES_FILE" ]; then
+            echo "Generated GitHub release notes for ${TAG}."
+          elif [ "$IS_NIGHTLY" = "true" ]; then
+            printf '# Lane Nightly (%s)\n\nRolling prerelease built from `%s`.\n' "$VER" "$GITHUB_SHA" > "$NOTES_FILE"
           else
-            if gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
-              -f tag_name="$TAG" \
-              --jq '.body' > "$NOTES_FILE" 2>/dev/null && [ -s "$NOTES_FILE" ]; then
-              echo "Generated GitHub release notes for ${TAG}."
-            else
-              printf '# Lane %s\n\nRelease %s.\n' "$TAG" "$VER" > "$NOTES_FILE"
-            fi
+            printf '# Lane %s\n\nRelease %s.\n' "$TAG" "$VER" > "$NOTES_FILE"
           fi
 
       - name: Generate signed update manifest & delta patches

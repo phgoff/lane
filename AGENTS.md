@@ -7,3 +7,4 @@ Native desktop (macOS, Windows, Linux) visual design IDE built with Native Shell
 - **Isolated test realm**: `open("../App.tsx", ...)` in `tests/` runs in its own JS realm. Assert against rendered `app.texts()`, `app.shows(...)`, and `app.value(...)`, not imported store signals.
 - **Channel safety**: Never kill or overwrite `/Applications/Lane.app` or use broad `pkill -f`. Use `sh scripts/dev-app.sh` (dev) or `sh scripts/nightly-app.sh` (Nightly).
 - **Design conventions**: Read [DESIGN_RULES.md](DESIGN_RULES.md) before UI changes.
+- **Pull requests**: Use Conventional Commit titles in plain language, such as `fix(canvas): keep zoom smooth on large projects`. Describe the problem, the change, and what you verified. GitHub uses the PR title in release notes and as the squash commit subject.
