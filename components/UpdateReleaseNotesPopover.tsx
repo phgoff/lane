@@ -138,7 +138,6 @@ export function UpdateReleaseNotesPopover(props: {
   const preview = () => formatReleaseNotesPreview(props.update.notes);
   const heading = () => (props.phase === "ready" ? "Update ready to install" : "Update ready to download");
   const channelLabel = () => (props.channel === "nightly" ? "Nightly" : "Stable");
-  const linkLabel = () => (preview()?.truncated ? "View full release notes" : "View release on GitHub");
 
   return (
     <UiPopover
@@ -202,12 +201,12 @@ export function UpdateReleaseNotesPopover(props: {
 
             <Button
               testID="updates-notes-github-link"
-              accessibilityLabel={linkLabel()}
+              accessibilityLabel="View full release notes"
               onPress={() => void openUpdateReleaseNotes(props.update.version, props.channel)}
               class="self-start flex-row items-center gap-1.5 rounded-md py-0.5 pl-0 pr-1.5 hover:opacity-80 active:scale-[0.96] transition-transform duration-150"
             >
               <Text class="text-muted-foreground text-(--type-caption-size)/(--type-caption-leading)">
-                {linkLabel()}
+                View full release notes
               </Text>
               <UiIcon name="ExternalLink" size={11.5} tone="icon-muted" />
             </Button>

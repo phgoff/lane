@@ -602,6 +602,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -670,6 +671,8 @@ jobs:
           else
             printf '# Lane %s\n\nRelease %s.\n' "$TAG" "$VER" > "$NOTES_FILE"
           fi
+          python3 scripts/render-update-highlights.py "$GITHUB_REPOSITORY" \
+            < "$NOTES_FILE" > "$RUNNER_TEMP/update-highlights.md"
 
       - name: Generate signed update manifest & delta patches
         env:
@@ -717,11 +720,16 @@ jobs:
             done
           fi
 
+          NOTES_ARGS=()
+          if [ -s "$RUNNER_TEMP/update-highlights.md" ]; then
+            NOTES_ARGS=(--notes "$RUNNER_TEMP/update-highlights.md")
+          fi
+
           nsh update-manifest \
             --entry . \
             --key "$RUNNER_TEMP/update.secret" \
             --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" \
-            --notes "$RUNNER_TEMP/release-notes.md" \
+            "${NOTES_ARGS[@]}" \
             "${PREV_ARGS[@]}" \
             -o manifest \
             "${ARCHIVES[@]}"

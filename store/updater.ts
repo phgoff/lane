@@ -61,6 +61,8 @@ const LANE_RELEASES_BASE_URL = "https://github.com/phgoff/lane/releases";
 const MAX_PREVIEW_BULLETS = 3;
 const MAX_PREVIEW_LINES = 8;
 const MAX_PREVIEW_CHARS = 460;
+const MAX_UPDATE_HIGHLIGHTS = 7;
+const UPDATE_HIGHLIGHTS_HEADING = "## What's new\n";
 
 export interface FormattedReleaseNotes {
   markdown: string;
@@ -159,6 +161,15 @@ function truncateProseNotes(normalized: string, lines: string[]): FormattedRelea
 export function formatReleaseNotesPreview(raw?: string | null): FormattedReleaseNotes | null {
   if (!raw || !raw.trim()) return null;
   const normalized = normalizeReleaseNotesMarkdown(raw) || raw.trim();
+  if (normalized.startsWith(UPDATE_HIGHLIGHTS_HEADING)) {
+    const highlights = normalized.slice(UPDATE_HIGHLIGHTS_HEADING.length).split("\n").filter((line) => line.trim());
+    const remainingCount = Math.max(0, highlights.length - MAX_UPDATE_HIGHLIGHTS);
+    return {
+      markdown: highlights.slice(0, MAX_UPDATE_HIGHLIGHTS).join("\n"),
+      truncated: remainingCount > 0,
+      remainingCount,
+    };
+  }
   const lines = normalized.split("\n");
   const totalBullets = lines.filter((line) => /^\s*[-*+]\s+/.test(line)).length;
   if (totalBullets > 0) {
