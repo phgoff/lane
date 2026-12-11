@@ -606,6 +606,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           filter: blob:none
+          fetch-depth: 0
 
       - name: Check update signing key secret
         env:
@@ -652,25 +653,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.meta.outputs.tag }}
           VER: ${{ needs.meta.outputs.version }}
-          IS_NIGHTLY: ${{ needs.meta.outputs.is_nightly }}
         run: |
           set -euo pipefail
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
-          if [ "$IS_NIGHTLY" = "true" ]; then
-            {
-              echo "# Lane Nightly (${VER})"
-              echo ""
-              echo "Automated rolling prerelease built from \`main\` (\`${GITHUB_SHA}\`)."
-            } > "$NOTES_FILE"
-          else
-            if gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
-              -f tag_name="$TAG" \
-              --jq '.body' > "$NOTES_FILE" 2>/dev/null && [ -s "$NOTES_FILE" ]; then
-              echo "Generated GitHub release notes for ${TAG}."
-            else
-              printf '# Lane %s\n\nRelease %s.\n' "$TAG" "$VER" > "$NOTES_FILE"
-            fi
+          BUILD_SHA=$(git rev-parse "${GITHUB_SHA}^{commit}")
+          if ! STABLE_TAGS=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'); then
+            echo "::warning::Could not list stable releases. Release notes will show recent changes."
+            STABLE_TAGS=""
           fi
+          python3 scripts/render-release-notes.py "$VER" "$TAG" "$GITHUB_REPOSITORY" "$BUILD_SHA" \
+            <<< "$STABLE_TAGS" > "$NOTES_FILE"
 
       - name: Generate signed update manifest & delta patches
         env:
