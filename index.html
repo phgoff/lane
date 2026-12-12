@@ -4035,9 +4035,35 @@ const systems = [
   ['windows','Windows','x64','windows-x86_64-setup.exe'],
   ['linux','Linux','x64','linux-x86_64.tar.gz'],
 ];
-const release = '0.1.1';
-function fileUrl(system) {
-  return `${repo}/releases/download/v${release}/Lane-${release}-${system[3]}`;
+const latestRelease = repo + '/releases/latest';
+let refreshing = false;
+let refreshAfter = 0;
+async function refreshDownloads() {
+  if (refreshing || Date.now() < refreshAfter) return;
+  refreshing = true;
+  const links = dialog.querySelectorAll('.install-row');
+  for (const link of links) link.href = latestRelease;
+  try {
+    const response = await fetch('https://api.github.com/repos/phgoff/lane/releases/latest', {
+      cache: 'no-cache', signal: AbortSignal.timeout(5000)
+    });
+    if (!response.ok) return;
+    const release = await response.json();
+    if (release.draft || release.prerelease || !Array.isArray(release.assets)) return;
+    const version = release.tag_name.replace(/^v/, '');
+    links.forEach((link, index) => {
+      const filename = `Lane-${version}-${systems[index][3]}`;
+      const asset = release.assets.find(item => item.name === filename);
+      if (asset?.browser_download_url?.startsWith(repo + '/releases/download/')) {
+        link.href = asset.browser_download_url;
+      }
+    });
+    refreshAfter = Date.now() + 300000;
+  } catch {
+    return;
+  } finally {
+    refreshing = false;
+  }
 }
 function externalLink(path, text, styles='') {
   return `<a href="${repo}${path}" target="_blank" rel="noopener" class="${styles}">${text}</a>`;
@@ -4045,7 +4071,7 @@ function externalLink(path, text, styles='') {
 const dialog = document.querySelector('#download');
 dialog.querySelector('button').innerHTML = icon('plus');
 dialog.querySelector('.release-link').insertAdjacentHTML('beforeend', icon('external'));
-dialog.querySelector('#platforms').innerHTML = systems.map(system => `<a class="install-row" href="${fileUrl(system)}">${icon(system[0])}<span>${system[1]}<small>${system[2]} · ${system[3].split('-').pop().split('.').slice(1).join('.')}</small></span>${icon('download')}</a>`).join('');
+dialog.querySelector('#platforms').innerHTML = systems.map(system => `<a class="install-row" href="${latestRelease}">${icon(system[0])}<span>${system[1]}<small>${system[2]} · ${system[3].split('-').pop().split('.').slice(1).join('.')}</small></span>${icon('download')}</a>`).join('');
 dialog.querySelector('button').onclick = () => dialog.close();
 dialog.addEventListener('click', event => {
   const bounds = dialog.getBoundingClientRect();
@@ -4347,6 +4373,7 @@ document.querySelector('#stage').addEventListener('click',event=>{
   const button=event.target.closest('button');
   if (!button) return;
   if (button.hasAttribute('data-install')) {
+    refreshDownloads();
     dialog.showModal();
     syncPlayback();
   }
