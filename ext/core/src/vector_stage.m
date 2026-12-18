@@ -1,4 +1,5 @@
 #import <QuartzCore/QuartzCore.h>
+#import <malloc/malloc.h>
 #import <math.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -310,6 +311,10 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     hostView.layer.masksToBounds = YES;
 
     WKWebViewConfiguration *cfg = [WKWebViewConfiguration new];
+    static WKWebsiteDataStore *sSharedStageDataStore = nil;
+    static dispatch_once_t sStageStoreOnce;
+    dispatch_once(&sStageStoreOnce, ^{ sSharedStageDataStore = [WKWebsiteDataStore nonPersistentDataStore]; });
+    cfg.websiteDataStore = sSharedStageDataStore;
     dlvsDisable60FpsCap(cfg.preferences);
 
     NSRect b = hostView.bounds;
@@ -449,8 +454,10 @@ static NSString *dlvsUnderlyingWebViewId(NSString *frameId) {
     if (_webView) {
         _webView.navigationDelegate = nil;
         [_webView stopLoading];
+        [_webView loadHTMLString:@"" baseURL:nil];
         [_webView removeFromSuperview];
         _webView = nil;
+        malloc_zone_pressure_relief(NULL, 0);
     }
 }
 

@@ -1,9 +1,11 @@
 import {
-  Canvas, cleanup, Clipboard, colorScheme, computed, effect, type InputRef, keymap, List, type ListRef,
-  reduceMotion, Scroll, signal, Text, token, untracked, View, type ViewProps, type ViewRef,
+  Animated, AnimatedValue, Canvas, cleanup, Clipboard, colorScheme, computed, effect, type CompositeAnimation,
+  type InputRef, keymap, List, type ListRef, reduceMotion, Scroll, signal, Text, token, untracked, View,
+  type ViewProps, type ViewRef,
 } from "nsh";
 import {
   Button, Input, Switch, TextView, type MarkdownExtension, type MarkdownOptions, type TextViewClasses,
+  type TextViewCodeAction, type TextViewMenuItem,
 } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import type { PermissionDecision } from "../bridge/acp";
@@ -11,7 +13,7 @@ import { nativeCommandKeyHeld, nativePickOpenFiles, nativeStyleComposerNode, nat
 import {
   activeAcpHarness, activeAcpTurnStatus, activeAgentModel, activeChatSession, activeChatSessionId, activeFrameId,
   activePageId, activeReasoningEffort, activeSquadPlayers, agentHarnessLabel, attachFrameReference, buildContinuePrompt, cancelActiveTurn, canSteerActiveChat, canUndo,
-  canvasSelectionRevision, cardThumbnailUrl, chatForProject, clearDismissedChatContext, compactChatSession,
+  canvasSelectionRevision, cardThumbnailUrl, chatForProject, clearActiveChatTextSelection, clearDismissedChatContext, compactChatSession,
   compactionBlockedReason, configuredSquadSlots, consumeComposerInsert, continueInNewChatSession, createNewChatSession,
   currentFollowUpMode, currentPickedElement, customHarnessBadge, dismissChatContextTarget, dismissChatContextTargets,
   effortsForHarness, filterRedundantSystemErrors, filterSkills, formatCompactTokens, formatTurnCost, harnessIconId, isAgentBusy, isAutoCompactEnabled,
@@ -20,7 +22,7 @@ import {
   pendingQuestionForProject, pickedElements, prepareChatSubmissionWithSkills, prependSelectionContexts,
   prewarmHarnessCatalogs, projectBySlug, queuedChatMessages, referencesForProject,
   removeQueuedChatMessage, replaceComposerSkillTrigger, resolveSelectionContext, respondAcpPermission, respondAcpQuestion, runningTurnDurationMs,
-  selectedFrameIds, sessionContextSnapshot, setAutoCompactEnabled, shouldOfferContinueForMessage, showToast, skillsForProject,
+  selectedFrameIds, sessionContextSnapshot, setActiveChatTextSelection, setAutoCompactEnabled, shouldOfferContinueForMessage, showToast, skillsForProject,
   streamingAssistantText, submitAcpChatMessage, toggleFrameInSelection, toggleTurnUndo, topRedoTurnId, topUndoTurnId,
   type ContextMeterLevel, type SelectionContextChip, type SessionContextSnapshot,
 } from "../store";
@@ -59,6 +61,13 @@ const EMPTY_ACTIVITY: AgentActivityStep[] = [];
 const chatCaption = "text-(--type-caption-size)/(--type-caption-leading)";
 const chatBody = "text-(--type-body-size)/(--type-body-leading)";
 const chatControl = "text-(--type-control-size)/(--type-control-leading)";
+const CHAT_TEXT_CONTEXT_MENU: TextViewMenuItem[] = [
+  { id: "copy" },
+  { id: "openLink" },
+  { id: "copyLink" },
+];
+const CHAT_CODE_BLOCK_ACTIONS: TextViewCodeAction[] = [{ id: "copy", label: "Copy code" }];
+const COPY_FEEDBACK_MS = 1600;
 const TURN_STATUS_LABELS: Record<string, string> = { waitingAnswer: "Waiting for answer", waitingPermission: "Waiting", queued: "Queued" };
 
 type SkillTrigger = NonNullable<ReturnType<typeof parseComposerSkillTrigger>>;
@@ -80,6 +89,8 @@ function chatMessageClasses() {
     paragraph: `${chatControl} my-0`,
     strong: emphasis,
     code: `${chatCaption} font-mono bg-muted`,
+    codeBlock: "bg-card border border-hairline",
+    codeBlockCode: chatCaption,
     custom: `${chatControl} ${emphasis} text-accent`,
   };
   const assistant: TextViewClasses = {
@@ -90,7 +101,7 @@ function chatMessageClasses() {
     blockquote: `${chatControl} text-muted-foreground`, code: `${chatCaption} font-mono bg-field`, codeBlock: "bg-field border border-hairline",
     codeBlockCode: chatCaption, tableCell: chatCaption, tableHeaderCell: `${chatCaption} ${emphasis}`,
   };
-  const system: TextViewClasses = { root: `flex-1 ${chatControl} ${regular} text-muted-foreground`, paragraph: `${chatControl} my-0`, strong: `${emphasis} text-foreground`, code: `${chatCaption} font-mono bg-muted` };
+  const system: TextViewClasses = { root: `flex-1 ${chatControl} ${regular} text-muted-foreground`, paragraph: `${chatControl} my-0`, strong: `${emphasis} text-foreground`, code: `${chatCaption} font-mono bg-muted`, codeBlock: "bg-card border border-hairline", codeBlockCode: chatCaption };
   return { user, assistant, system };
 }
 
@@ -152,6 +163,108 @@ function collectSelectionContexts(
 
 function copyText(text: string): void {
   try { void Clipboard.writeText(text); } catch {}
+}
+
+function ChatCopyButton(props: {
+  text: string;
+  label: string;
+  testID?: string;
+  labelSide?: "left" | "right";
+  onCopiedChange?: (copied: boolean) => void;
+}) {
+  const copied = signal(false);
+  const copyOpacity = new AnimatedValue(1);
+  const checkOpacity = new AnimatedValue(0);
+  const checkScale = new AnimatedValue(0.7);
+  const labelOpacity = new AnimatedValue(0);
+  let activeAnim: CompositeAnimation | null = null;
+  let resetTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const stopAnim = () => {
+    activeAnim?.stop();
+    activeAnim = null;
+  };
+  const clearTimer = () => {
+    if (resetTimer !== null) {
+      clearTimeout(resetTimer);
+      resetTimer = null;
+    }
+  };
+  cleanup(() => {
+    clearTimer();
+    stopAnim();
+  });
+
+  const animateTo = (isCopied: boolean) => {
+    stopAnim();
+    if (reduceMotion()) {
+      copyOpacity.set(isCopied ? 0 : 1);
+      checkOpacity.set(isCopied ? 1 : 0);
+      checkScale.set(isCopied ? 1 : 0.7);
+      labelOpacity.set(isCopied ? 1 : 0);
+      return;
+    }
+    const anim = Animated.parallel([
+      Animated.timing(copyOpacity, { toValue: isCopied ? 0 : 1, duration: 120 }),
+      Animated.timing(checkOpacity, { toValue: isCopied ? 1 : 0, duration: 120 }),
+      isCopied
+        ? Animated.spring(checkScale, { toValue: 1, stiffness: 420, damping: 24, mass: 0.8 })
+        : Animated.timing(checkScale, { toValue: 0.7, duration: 120 }),
+      Animated.timing(labelOpacity, { toValue: isCopied ? 1 : 0, duration: 120 }),
+    ]);
+    activeAnim = anim;
+    void anim.start(() => {
+      if (activeAnim === anim) activeAnim = null;
+    });
+  };
+
+  const handlePress = () => {
+    copyText(props.text);
+    clearTimer();
+    copied.set(true);
+    props.onCopiedChange?.(true);
+    animateTo(true);
+    resetTimer = setTimeout(() => {
+      resetTimer = null;
+      copied.set(false);
+      props.onCopiedChange?.(false);
+      animateTo(false);
+    }, COPY_FEEDBACK_MS);
+  };
+
+  const labelEl = () => (
+    <If when={copied()}>
+      <View style={{ opacity: labelOpacity, pointerEvents: "none" }}>
+        <Text class={`text-live ${chatCaption} font-[${token("weight-emphasis")}]`}>Copied</Text>
+      </View>
+    </If>
+  );
+
+  return (
+    <View class="flex-row items-center gap-1">
+      <If when={props.labelSide === "left"}>{labelEl()}</If>
+      <Button
+        testID={props.testID}
+        accessibilityLabel={props.label}
+        tooltip={toolTooltip(copied() ? "Copied" : props.label)}
+        onPress={handlePress}
+        class={`size-5 shrink-0 items-center justify-center rounded-md ${SQUIRCLE} hover:bg-field active:scale-[0.94] transition-transform duration-75`}
+      >
+        <View class="relative size-3.5 items-center justify-center">
+          <View class="absolute inset-0 items-center justify-center" style={{ opacity: copyOpacity }}>
+            <UiIcon name="Copy" size={11.5} tone="icon-muted" />
+          </View>
+          <View
+            class="absolute inset-0 items-center justify-center"
+            style={{ opacity: checkOpacity, transform: [{ scale: checkScale }] }}
+          >
+            <UiIcon name="Check" size={11.5} tone="live" />
+          </View>
+        </View>
+      </Button>
+      <If when={props.labelSide !== "left"}>{labelEl()}</If>
+    </View>
+  );
 }
 
 function sendButtonTone(canSend: boolean, queue: boolean): IconTone {
@@ -824,6 +937,8 @@ function ChatMessageRow(props: {
     isSystem() && !props.msg.compaction && !hasSteps() ? parseInterruptedSystemNotice(props.msg.content) : null,
   );
   const hovered = signal(false);
+  const userCopied = signal(false);
+  const showUserActions = () => hovered() || userCopied();
   const pillsExpanded = signal(false);
   const userParsed = computed(() => (isUser() ? parseUserMessagePills(props.msg.content, props.slug) : { pills: [], text: props.msg.content }));
   const elementPills = computed(() => userParsed().pills.filter((p) => p.kind === "element"));
@@ -914,12 +1029,20 @@ function ChatMessageRow(props: {
                 options={USER_MESSAGE_MARKDOWN_OPTIONS}
                 extensions={USER_MESSAGE_SKILL_EXTENSIONS}
                 selectable
+                contextMenu={CHAT_TEXT_CONTEXT_MENU}
+                codeBlockActions={CHAT_CODE_BLOCK_ACTIONS}
                 classes={props.classes.user}
               />
             </If>
           </View>
-          <View class="flex-row items-center gap-1 pr-0.5 transition-opacity duration-150" classList={{ "opacity-100": hovered(), "opacity-0": !hovered() }} style={{ pointerEvents: hovered() ? "auto" : "none" }}>
-            <UiIconButton icon="Copy" size={11.5} accessibilityLabel="Copy message" tooltip="Copy message" onPress={() => copyText(props.msg.content)} class="size-5" />
+          <View class="flex-row items-center gap-1 pr-0.5 transition-opacity duration-150" classList={{ "opacity-100": showUserActions(), "opacity-0": !showUserActions() }} style={{ pointerEvents: showUserActions() ? "auto" : "none" }}>
+            <ChatCopyButton
+              testID={`chat-copy-user-${props.msg.id}`}
+              text={props.msg.content}
+              label="Copy message"
+              labelSide="left"
+              onCopiedChange={(value) => userCopied.set(value)}
+            />
           </View>
         </View>
       </If>
@@ -942,7 +1065,7 @@ function ChatMessageRow(props: {
             <View class="gap-1">
               <If
                 when={isTurnRunning()}
-                else={<TextView markdown={props.msg.content} selectable links="open" classes={props.classes.assistant} />}
+                else={<TextView markdown={props.msg.content} selectable links="open" contextMenu={CHAT_TEXT_CONTEXT_MENU} codeBlockActions={CHAT_CODE_BLOCK_ACTIONS} classes={props.classes.assistant} />}
               >
                 <Text class={`flex-1 ${chatControl} text-foreground`}>{assistantContent()}</Text>
               </If>
@@ -950,7 +1073,11 @@ function ChatMessageRow(props: {
           </If>
           <If when={!isTurnRunning() && Boolean(props.msg.content.trim())}>
             <View class="flex-row items-center gap-1.5">
-              <UiIconButton icon="Copy" size={11.5} accessibilityLabel="Copy reply" tooltip="Copy reply" onPress={() => copyText(props.msg.content)} class="size-5" />
+              <ChatCopyButton
+                testID={`chat-copy-reply-${props.msg.id}`}
+                text={props.msg.content}
+                label="Copy reply"
+              />
             </View>
           </If>
           <If when={!isTurnRunning() && Boolean(props.msg.turnCheckpointId) && changes().length > 0}>
@@ -982,7 +1109,7 @@ function ChatMessageRow(props: {
       <If when={isSystem() && !props.msg.compaction && !interruptedNotice()}>
         <View class={`gap-1.5 rounded-lg ${SQUIRCLE}`} classList={{ "bg-field p-2.5": !hasSteps(), "px-1 py-1": hasSteps() }}>
           <If when={hasSteps()}><CollapsibleTraceCard steps={props.msg.steps ?? []} durationMs={props.msg.stepDurationMs} /></If>
-          <If when={Boolean(props.msg.content.trim())}><TextView markdown={props.msg.content} selectable links="open" classes={props.classes.system} /></If>
+          <If when={Boolean(props.msg.content.trim())}><TextView markdown={props.msg.content} selectable links="open" contextMenu={CHAT_TEXT_CONTEXT_MENU} codeBlockActions={CHAT_CODE_BLOCK_ACTIONS} classes={props.classes.system} /></If>
         </View>
       </If>
     </View>
@@ -1329,7 +1456,8 @@ export function ChatDrawer(props: {
     return () => cancelAnimationFrame(frame);
   });
 
-  const handleNewChat = () => { createNewChatSession(props.slug); historyOpen.set(false); };
+  cleanup(() => clearActiveChatTextSelection());
+  const handleNewChat = () => { clearActiveChatTextSelection(); createNewChatSession(props.slug); historyOpen.set(false); };
   const skillAc = () => { const ac = activeAutocomplete(); return ac?.kind === "skill" ? ac : null; };
   const mentionAc = () => { const ac = activeAutocomplete(); return ac?.kind === "mention" ? ac : null; };
 
@@ -1357,20 +1485,26 @@ export function ChatDrawer(props: {
                     </View>
                   }
                 >
-                  <List
-                    ref={(node) => { chatList = node; }} testID="chat-message-list" each={visibleMessages()} keyExtractor={(m) => m.id}
-                    estimatedItemSize={CHAT_ESTIMATED_ITEM_SIZE} initialScrollAtEnd maintainVisibleContentPosition={CHAT_SCROLL_ANCHOR}
-                    onScroll={({ contentSize, offset, size }) => { scrolledUp.set(contentSize.height - size.height - offset.y > CHAT_BOTTOM_THRESHOLD); }}
-                    scrollbar={SUBTLE_SCROLLBAR_THEME} contentClass="px-3 pt-3 pb-1" class="flex-1 min-h-0 px-0"
-                    footer={() => <If when={handoff()}>{(change) => <ChatHandoffDivider handoff={change()} pending />}</If>}
+                  <View
+                    selectable
+                    onSelectionChange={(e) => setActiveChatTextSelection(e.text)}
+                    class="flex-1 min-h-0"
                   >
-                    {(msg) => (
-                      <ChatMessageRow
-                        slug={props.slug} msg={msg()} classes={messageClasses()} busy={isBusy()}
-                        onAttachPrompt={handleAttachPrompt} onAttachFrame={handleAttachFrame} onPreviewCard={handlePreviewCard}
-                      />
-                    )}
-                  </List>
+                    <List
+                      ref={(node) => { chatList = node; }} testID="chat-message-list" each={visibleMessages()} keyExtractor={(m) => m.id}
+                      estimatedItemSize={CHAT_ESTIMATED_ITEM_SIZE} initialScrollAtEnd maintainVisibleContentPosition={CHAT_SCROLL_ANCHOR}
+                      onScroll={({ contentSize, offset, size }) => { scrolledUp.set(contentSize.height - size.height - offset.y > CHAT_BOTTOM_THRESHOLD); }}
+                      scrollbar={SUBTLE_SCROLLBAR_THEME} contentClass="px-3 pt-3 pb-1" class="flex-1 min-h-0 px-0"
+                      footer={() => <If when={handoff()}>{(change) => <ChatHandoffDivider handoff={change()} pending />}</If>}
+                    >
+                      {(msg) => (
+                        <ChatMessageRow
+                          slug={props.slug} msg={msg()} classes={messageClasses()} busy={isBusy()}
+                          onAttachPrompt={handleAttachPrompt} onAttachFrame={handleAttachFrame} onPreviewCard={handlePreviewCard}
+                        />
+                      )}
+                    </List>
+                  </View>
                 </If>
                 <If when={scrolledUp() && hasMessages()}>
                   <Button testID="chat-scroll-to-end" accessibilityLabel="Scroll to latest" onPress={() => scrollToLatest()} class="absolute bottom-1 self-center z-10 flex-row items-center gap-1 rounded-full border border-hairline bg-card px-2.5 py-1 hover:bg-muted">

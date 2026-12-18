@@ -494,3 +494,10 @@ export const setSaveStatus = (status: string, toastTone?: WorkspaceToast["tone"]
   saveStatus.set(status);
   if (toastTone) showToast(status, toastTone);
 };
+
+const chatTextSelectionSignal = signal("");
+export const activeChatTextSelection = () => chatTextSelectionSignal();
+export const setActiveChatTextSelection = (text: string) => chatTextSelectionSignal.set(text);
+export const clearActiveChatTextSelection = () => {
+  if (chatTextSelectionSignal()) chatTextSelectionSignal.set("");
+};

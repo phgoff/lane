@@ -87,34 +87,62 @@ fn shade(uv: vec2f) -> vec4f {
   let rel = p - center;
   let d = sd_rounded_box(rel, half_size, uniforms.radius);
 
-  // Strict ~1.25px outer hairline only: zero tint over frame pixels, zero outer blur halo.
-  if (d < -0.4 || d > 2.2) {
+  // Strictly outside the frame perimeter (zero tint over frame pixels), with room for a crisp rim + soft outer glow.
+  if (d < -0.4 || d > 8.5) {
     return vec4f(0.0);
   }
 
-  // Aspect-normalized orbit angle so the highlight glides evenly across short and tall edges.
-  let norm = rel / max(half_size, vec2f(1.0));
-  let angle = atan2(norm.y, norm.x);
-  let base_phase = angle / 6.2831853 - nsh.time * 0.34;
+  // True constant-speed clockwise perimeter progress [0, 1) across all 4 edges (top -> right -> bottom -> left).
+  let clamped = clamp(rel, -half_size, half_size);
+  let perim = max(4.0 * (half_size.x + half_size.y), 1.0);
+  let ex = abs(rel.x) - half_size.x;
+  let ey = abs(rel.y) - half_size.y;
+  var dist_along = 0.0;
+  if (ey >= ex) {
+    if (rel.y < 0.0) {
+      dist_along = clamped.x + half_size.x;
+    } else {
+      dist_along = 2.0 * half_size.x + 2.0 * half_size.y + (half_size.x - clamped.x);
+    }
+  } else {
+    if (rel.x >= 0.0) {
+      dist_along = 2.0 * half_size.x + (clamped.y + half_size.y);
+    } else {
+      dist_along = 4.0 * half_size.x + 2.0 * half_size.y + (half_size.y - clamped.y);
+    }
+  }
+
+  let base_phase = dist_along / perim - nsh.time * 0.36;
   let primary_u = fract(base_phase);
   let echo_u = fract(base_phase + 0.5);
 
-  let primary_arc = smoothstep(0.48, 0.94, primary_u) * (1.0 - smoothstep(0.96, 1.0, primary_u));
-  let primary_head = smoothstep(0.84, 0.95, primary_u) * (1.0 - smoothstep(0.96, 1.0, primary_u));
-  let echo_arc = smoothstep(0.68, 0.95, echo_u) * (1.0 - smoothstep(0.965, 1.0, echo_u)) * 0.28;
+  let primary_arc = smoothstep(0.32, 0.93, primary_u) * (1.0 - smoothstep(0.955, 1.0, primary_u));
+  let primary_head = smoothstep(0.82, 0.945, primary_u) * (1.0 - smoothstep(0.96, 1.0, primary_u));
+  let echo_arc = smoothstep(0.46, 0.93, echo_u) * (1.0 - smoothstep(0.96, 1.0, echo_u)) * 0.58;
+  let echo_head = smoothstep(0.84, 0.945, echo_u) * (1.0 - smoothstep(0.96, 1.0, echo_u)) * 0.45;
 
-  let beam = mix(0.36, clamp(primary_arc + echo_arc, 0.0, 1.0), uniforms.motion);
-  let head = primary_head * uniforms.motion;
+  let beam = mix(0.48, clamp(primary_arc + echo_arc, 0.0, 1.0), uniforms.motion);
+  let head = clamp(primary_head + echo_head, 0.0, 1.0) * uniforms.motion;
+  let tail_mix = clamp((primary_arc - primary_head) + (echo_arc - echo_head) * 0.7, 0.0, 1.0) * uniforms.motion;
 
-  // Razor-crisp ~1.25px zoom-invariant perimeter hairline with restrained opacity.
-  let hairline = smoothstep(-0.35, 0.15, d) * (1.0 - smoothstep(0.95, 1.55, d));
-  let base_alpha = mix(0.20, 0.26, uniforms.dark);
-  let peak_boost = mix(0.54, 0.60, uniforms.dark);
-  let alpha = clamp(hairline * (base_alpha + beam * peak_boost), 0.0, 0.86);
+  // Crisp ~2.0pt outer stroke + controlled outer bloom strictly outside the artboard.
+  let stroke = smoothstep(-0.35, 0.15, d) * (1.0 - smoothstep(1.65, 2.35, d));
+  let outer_glow = exp(-pow(max(d - 0.85, 0.0) / 2.7, 2.0)) * smoothstep(-0.2, 0.25, d) * (1.0 - smoothstep(6.2, 8.2, d));
+
+  let base_alpha = mix(0.34, 0.38, uniforms.dark);
+  let peak_boost = mix(0.64, 0.62, uniforms.dark);
+  let stroke_alpha = stroke * (base_alpha + beam * peak_boost);
+  let glow_strength = mix(0.28, 0.42, uniforms.dark);
+  let glow_alpha = outer_glow * (0.06 + beam * glow_strength + head * 0.18);
+  let alpha = clamp(max(stroke_alpha, glow_alpha), 0.0, 0.98);
 
   let base_col = uniforms.ink.rgb;
-  let head_col = mix(base_col, vec3f(0.82, 0.92, 1.0), 0.48);
-  let col = mix(base_col, head_col, head);
+  let tail_col = mix(base_col, vec3f(0.35, 0.33, 0.95), mix(0.34, 0.28, uniforms.dark));
+  // Light mode deepens/saturates the comet head so it pops on white/light-gray; dark mode gleams bright cyan-white.
+  let light_head = mix(base_col, vec3f(0.08, 0.30, 0.96), 0.58);
+  let dark_head = mix(base_col, vec3f(0.84, 0.95, 1.0), 0.64);
+  let head_col = mix(light_head, dark_head, uniforms.dark);
+  let col = mix(mix(base_col, tail_col, tail_mix * 0.55), head_col, head);
 
   return vec4f(col, uniforms.ink.a * alpha);
 }
@@ -127,6 +155,7 @@ export function FrameWorkingBeam(props: {
   boxW: number | AnimatedNode;
   boxH: number | AnimatedNode;
   radius: number | AnimatedNode;
+  nativeMetal?: boolean;
   label?: string;
   color?: string;
   testID?: string;
@@ -145,22 +174,27 @@ export function FrameWorkingBeam(props: {
         accessibilityLabel={props.label ?? "Agent working"}
         class="absolute inset-0 pointer-events-none"
       >
-        <Shader
-          testID="frame-working-beam"
-          source={FRAME_WORKING_BEAM_WGSL}
-          paused={staticMotion()}
-          uniforms={{
-            ink: ink(),
-            box_x: props.boxX,
-            box_y: props.boxY,
-            box_w: props.boxW,
-            box_h: props.boxH,
-            radius: props.radius,
-            motion: staticMotion() ? 0 : 1,
-            dark: colorScheme() === "dark" ? 1 : 0,
-          }}
-          class="absolute inset-0 pointer-events-none"
-        />
+        <If
+          when={!props.nativeMetal}
+          else={<View testID="frame-working-beam" class="absolute inset-0 pointer-events-none" />}
+        >
+          <Shader
+            testID="frame-working-beam"
+            source={FRAME_WORKING_BEAM_WGSL}
+            paused={staticMotion()}
+            uniforms={{
+              ink: ink(),
+              box_x: props.boxX,
+              box_y: props.boxY,
+              box_w: props.boxW,
+              box_h: props.boxH,
+              radius: props.radius,
+              motion: staticMotion() ? 0 : 1,
+              dark: colorScheme() === "dark" ? 1 : 0,
+            }}
+            class="absolute inset-0 pointer-events-none"
+          />
+        </If>
       </View>
     </If>
   );

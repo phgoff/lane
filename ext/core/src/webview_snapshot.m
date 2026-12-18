@@ -2,6 +2,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
 #import <ImageIO/ImageIO.h>
+#import <malloc/malloc.h>
 #import <math.h>
 #import <stdatomic.h>
 #import <stdbool.h>
@@ -109,7 +110,7 @@ static CGImageRef downscaleOverviewIfNeeded(CGImageRef src, int cssW, int cssH) 
 @property (nonatomic, assign) BOOL busy;
 @end
 
-static const NSUInteger MAX_OFFSCREEN_HOSTS = 8;
+static const NSUInteger MAX_OFFSCREEN_HOSTS = 3;
 
 @implementation OffscreenCaptureHost {
     void (^_pendingFinish)(BOOL ok);
@@ -154,7 +155,7 @@ static const NSUInteger MAX_OFFSCREEN_HOSTS = 8;
 }
 
 - (void)scheduleIdleTeardown {
-    [self scheduleIdleTeardownAfter:4.5];
+    [self scheduleIdleTeardownAfter:1.5];
 }
 
 - (void)teardown {
@@ -164,7 +165,17 @@ static const NSUInteger MAX_OFFSCREEN_HOSTS = 8;
         [self.webView loadHTMLString:@"" baseURL:nil];
         self.webView = nil;
     }
-    if (self.window) { self.window.contentView = nil; [self.window orderOut:nil]; self.window = nil; }
+    if (self.window) {
+        self.window.contentView = nil;
+        [self.window orderOut:nil];
+        [self.window close];
+        self.window = nil;
+    }
+    NSMutableArray<OffscreenCaptureHost *> *hosts = [OffscreenCaptureHost pool];
+    if (hosts.count > 1 && !self.busy) {
+        [hosts removeObjectIdenticalTo:self];
+    }
+    malloc_zone_pressure_relief(NULL, 0);
 }
 
 - (void)ensureWebViewForSize:(NSSize)size {

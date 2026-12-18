@@ -1,10 +1,10 @@
 import type { PixelSize, Point } from "nsh";
 import { isAvailable as isDesktopMenuAvailable, Menu, type MenuItem } from "nsh/desktop";
 import {
-  copyFramesToClipboard, deleteFrame, duplicateFrame, exportFrameToHtml, exportFrameToPng,
-  isChatDrawerOpen, openCompareModal, queueComposerInsert, removeCanvasReference,
-  setActiveFrameId, toggleCanvasReferenceHidden, toggleCanvasReferenceLocked,
-  toggleChatDrawer, toggleFrameHidden, toggleFrameLocked,
+  copyFramesToClipboard, deleteFrames, duplicateFrames, exportFrameToHtml, exportFrameToPng,
+  isChatDrawerOpen, openCompareModal, projectBySlug, queueComposerInsert, removeCanvasReference,
+  selectedFrameIds, setActiveFrameId, setFramesHidden, setFramesLocked,
+  toggleCanvasReferenceHidden, toggleCanvasReferenceLocked, toggleChatDrawer,
 } from "../store";
 import { canvasClipboard } from "../store/clipboard";
 import type { CanvasReference, DesignFrame } from "../types";
@@ -33,21 +33,36 @@ const act = (
   extra?: Partial<Omit<Extract<CanvasActionEntry, { kind: "item" }>, "kind" | "id" | "label" | "icon" | "run">>,
 ): CanvasActionEntry => ({ kind: "item", id, label, icon, run, ...extra });
 
+function resolveTargetFrames(frame: DesignFrame, slug: string): DesignFrame[] {
+  const selected = selectedFrameIds();
+  if (selected.length <= 1 || !selected.includes(frame.id)) return [frame];
+  const all = projectBySlug(slug)?.project.frames ?? [];
+  const selectedSet = new Set(selected);
+  const matched = all.filter((f) => selectedSet.has(f.id));
+  return matched.length > 0 ? matched : [frame];
+}
+
 export function buildFrameActions(frame: DesignFrame, host: CanvasActionHost): CanvasActionEntry[] {
   const busy = host.agentWorking;
+  const targets = resolveTargetFrames(frame, host.slug);
+  const targetIds = targets.map((f) => f.id);
+  const multi = targets.length > 1;
+  const countSuffix = multi ? ` ${targets.length} frames` : "";
+  const shouldHide = targets.some((f) => !f.hidden);
+  const shouldLock = targets.some((f) => !f.locked);
   const canPasteEl = !busy && canvasClipboard()?.kind === "element" && !frame.locked;
   return [
     act("focus", "Focus frame", "Frame", () => { setActiveFrameId(frame.id); host.focusFrame(frame); }),
     act("compare", "Compare reference", "SplitView", () => { setActiveFrameId(frame.id); openCompareModal(); }),
     act("paste-el", "Paste element", "Copy", () => host.pasteElementIntoFrame?.(frame), { surface: "context", disabled: !canPasteEl }),
-    act("copy", "Copy", "Copy", () => copyFramesToClipboard(host.slug, [frame.id]), { surface: "context" }),
-    act("duplicate", "Duplicate", "Copy", () => duplicateFrame(host.slug, frame.id), { disabled: busy }),
+    act("copy", `Copy${countSuffix}`, "Copy", () => copyFramesToClipboard(host.slug, targetIds), { surface: "context" }),
+    act("duplicate", `Duplicate${countSuffix}`, "Copy", () => duplicateFrames(host.slug, targetIds), { disabled: busy }),
     act("export-html", "Export HTML", "Download", () => exportFrameToHtml(host.slug, frame.id)),
     act("export-png", "Export PNG", "Download", () => exportFrameToPng(host.slug, frame.id)),
-    act("hide", frame.hidden ? "Show" : "Hide", frame.hidden ? "Eye" : "EyeOff", () => toggleFrameHidden(host.slug, frame.id), { disabled: busy }),
-    act("lock", frame.locked ? "Unlock" : "Lock", frame.locked ? "Unlock" : "Lock", () => toggleFrameLocked(host.slug, frame.id), { disabled: busy }),
+    act("hide", `${shouldHide ? "Hide" : "Show"}${countSuffix}`, shouldHide ? "EyeOff" : "Eye", () => setFramesHidden(host.slug, targetIds, shouldHide), { disabled: busy }),
+    act("lock", `${shouldLock ? "Lock" : "Unlock"}${countSuffix}`, shouldLock ? "Lock" : "Unlock", () => setFramesLocked(host.slug, targetIds, shouldLock), { disabled: busy }),
     SEP,
-    act("delete", "Delete frame", "Trash2", () => { if (!busy) { deleteFrame(host.slug, frame.id); host.fitCanvas(); } }, { destructive: true, disabled: busy }),
+    act("delete", multi ? `Delete ${targets.length} frames` : "Delete frame", "Trash2", () => { if (!busy) { deleteFrames(host.slug, targetIds); host.fitCanvas(); } }, { destructive: true, disabled: busy }),
   ];
 }
 

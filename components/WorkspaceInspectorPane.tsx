@@ -561,7 +561,7 @@ export function WorkspaceInspectorPane(props: WorkspaceInspectorPaneProps) {
                             </Button>
                             <Button
                               onPress={() => {
-                                const add = frameRowAdditive !== null ? frameRowAdditive : Boolean(nativeShiftKeyHeld() || nativeCommandKeyHeld());
+                                const add = Boolean(frameRowAdditive || nativeShiftKeyHeld() || nativeCommandKeyHeld());
                                 frameRowAdditive = null;
                                 if (add) toggleFrameInSelection(fid);
                                 else setActiveFrameId(fid);

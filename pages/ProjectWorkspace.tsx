@@ -1,6 +1,6 @@
 import { readFile } from "fs/promises";
 import {
-  batch, cleanup as onCleanup, colorScheme, computed, effect, keymap,
+  batch, cleanup as onCleanup, Clipboard, colorScheme, computed, effect, keymap,
   setColorScheme, signal, Text, token, untracked, View, WebView,
   type JSX, type PixelSize, type Point, type Signal, type ViewProps, type WebViewRef,
 } from "nsh";
@@ -35,10 +35,10 @@ import { WorkspaceInspectorPane, type WorkspaceCommentFilter } from "../componen
 import { WorkspaceToastBanner } from "../components/WorkspaceToast";
 import { nav } from "../nav";
 import {
-  activeAcpHarness, activeAgentCanvasActivity, activeAgentModelLabel, activeCommentId, activeFrameId as currentFrameId,
+  activeAcpHarness, activeAgentCanvasActivity, activeAgentModelLabel, activeChatTextSelection, activeCommentId, activeFrameId as currentFrameId,
   activeInspectorTab, activePageId as currentPageId, activeReferencePreview, activeWorkingFrameIds,
   addCanvasPage, addComment, addFrame, beginLayerSelection, canRedo, canUndo,
-  canvasReferenceDropPath, canvasSelectionRevision, clearWorkspaceDialogRequest, closeCompareModal, closeRaceBoard,
+  canvasReferenceDropPath, canvasSelectionRevision, clearActiveChatTextSelection, clearWorkspaceDialogRequest, closeCompareModal, closeRaceBoard,
   closeReferencePreview, closeSettingsDialog, commentsForProject, copiedFramePresentations,
   copyFramesToClipboard, createMultiDropPlacer, currentCanvasTool as selectedTool, currentPickedElement, currentToast,
   currentZoom, cutFramesToClipboard, DEFAULT_REFERENCE_SIZE, deleteCanvasPage, deleteFrame,
@@ -47,7 +47,7 @@ import {
   isChatDrawerOpen, isCommandPaletteOpen, isCompareModalOpen, isDeviceChromeEnabled,
   isDomInlineEditing, isInlineEditing, isLeftSidebarOpen, isRaceBoardOpen, isRaceRunning,
   isReferenceImageFile, isResolvingLayerSelection, isRightInspectorOpen, isSettingsOpen,
-  isSpaceHeld, leftSidebarWidth, loadChatHistory, moveFramesByDelta, openReferencePreview,
+  isSpaceHeld, leftSidebarWidth, loadChatHistory, moveFramesByDelta, openProjectFolder, openReferencePreview,
   openSettingsDialog, pasteFramesFromClipboard, pendingCommentPin, pickedElements, projectBySlug,
   queueComposerInsert, racesForProject, redoProject, referenceAssetUrl, referencesForPage,
   refreshRacesForProject, removeCanvasReference, renameCanvasPage, rightInspectorWidth,
@@ -59,6 +59,7 @@ import {
 } from "../store";
 import { canvasClipboard } from "../store/clipboard";
 import { refreshSnapshotsForProject } from "../store/index";
+import { releaseProjectSnapshotSignals } from "../store/snapshots";
 import { isFrameInPaddedViewport } from "../store/snapshots";
 import type { CanvasReference, DesignFrame } from "../types";
 import {
@@ -291,13 +292,23 @@ function WorkspaceTransferMenu(props: { onOpenImport: () => void; onOpenExportHt
 }
 
 function WorkspaceHeader(props: { slug: string; leftWidth: number; onOpenImport: () => void; onOpenExportHtml: () => void; onDismissOverlays: () => void; pageControl: JSX.Element }) {
+  const projectDir = () => (projectBySlug(props.slug)?.projectDir ?? "").trim();
   return (
     <View onPressDown={props.onDismissOverlays} class="h-9 shrink-0 flex-row items-center border-b border-hairline bg-background">
       <If when={isChatDrawerOpen()}>
-        <View testID="workspace-title" class="h-full shrink-0 flex-row items-center gap-2 border-r border-hairline bg-sidebar px-3" style={{ width: props.leftWidth }}>
+        <View testID="workspace-title" class="h-full shrink-0 flex-row items-center gap-1 border-r border-hairline bg-sidebar px-3" style={{ width: props.leftWidth }}>
           <Text class={`flex-1 min-w-0 text-foreground text-(--type-body-size)/(--type-body-leading) line-clamp-1 font-[${token("weight-emphasis")}]`}>
             {projectBySlug(props.slug)?.project.name ?? props.slug}
           </Text>
+          <If when={Boolean(projectDir())}>
+            <UiIconButton
+              testID="open-project-folder-btn"
+              icon="ExternalLink"
+              accessibilityLabel="Open project folder"
+              tooltip={`Open folder · ${projectDir()}`}
+              onPress={() => openProjectFolder(props.slug)}
+            />
+          </If>
           <UiIconButton icon="PanelLeft" accessibilityLabel="Toggle chat sidebar" tooltip={`Collapse chat (${formatShortcut("mod+\\")})`} onPress={toggleChatDrawer} />
         </View>
       </If>
@@ -584,7 +595,10 @@ export function ProjectWorkspace(props: { slug: string }) {
     batch(() => { syncProjectRevision(props.slug); refreshRacesForProject(props.slug); refreshSnapshotsForProject(props.slug); });
     chatHydrateRaf = requestAnimationFrame(() => { chatHydrateRaf = undefined; loadChatHistory(props.slug); });
   };
-  onCleanup(() => { if (chatHydrateRaf !== undefined) cancelAnimationFrame(chatHydrateRaf); });
+  onCleanup(() => {
+    if (chatHydrateRaf !== undefined) cancelAnimationFrame(chatHydrateRaf);
+    releaseProjectSnapshotSignals(props.slug);
+  });
   if (untracked(foreground)) hydrate();
   effect(() => { if (foreground() && !initialized) hydrate(); });
 
@@ -610,7 +624,7 @@ export function ProjectWorkspace(props: { slug: string }) {
   const exportDialog = createWorkspaceExportDialog(() => props.slug);
   const importDialog = createWorkspaceImportDialog(() => props.slug, activePageId);
   effect(() => {
-    if (!foreground()) return;
+    if (!foreground()) { clearActiveChatTextSelection(); return; }
     const req = workspaceDialogRequest();
     if (!req) return;
     clearWorkspaceDialogRequest(req.seq);
@@ -808,7 +822,7 @@ export function ProjectWorkspace(props: { slug: string }) {
   });
 
   const stage = createCanvasVectorStage({
-    slug: props.slug, camera, webViewRefs, foreground, retainWarm, isRustSource, useMetalCanvas, activePageId, currentTool: currentCanvasTool,
+    slug: props.slug, camera, webViewRefs, foreground, retainWarm: () => (useMetalCanvas() ? foreground() : retainWarm()), isRustSource, useMetalCanvas, activePageId, currentTool: currentCanvasTool,
     activeFrameId, selectedFrameIds, selectedFrameIdSet, workingFrameIdSet, pageFrames, canvasRaceLayouts,
     isDraggingAny: () => { const k = pointer.visual().kind; return k === "frame-drag" || k === "race-drag" || k === "ref-drag" || k === "ref-resize"; },
     clearHoverIfActive: () => pointer.clearHoverIfActive(),
@@ -1041,7 +1055,7 @@ export function ProjectWorkspace(props: { slug: string }) {
   };
 
   effect(() => {
-    if (!foreground()) return;
+    if (!foreground()) { clearActiveChatTextSelection(); return; }
     try {
       const unbindEsc = keymap.bind({ escape: handleEscape }, { when: "always" });
       const unbind = keymap.bind({
@@ -1053,7 +1067,16 @@ export function ProjectWorkspace(props: { slug: string }) {
           "alt+shift+3": () => stage.runPerfGesture("pinch-in", "pinch-in", 200, 0.024),
           "alt+shift+4": () => stage.runPerfGesture("pinch-overview", "pinch-rt", 120, 0.042, [0.62, 0.58]),
         } : {}),
-        "mod+c": () => { if (currentPickedElement()) { copySelectedElement(); return; } const ids = selectedOrActiveFrameIds(); if (ids.length > 0) copyFramesToClipboard(props.slug, ids); },
+        "mod+c": () => {
+          const chatText = activeChatTextSelection();
+          if (chatText) {
+            try { void Clipboard.writeText(chatText); } catch {}
+            return;
+          }
+          if (currentPickedElement()) { copySelectedElement(); return; }
+          const ids = selectedOrActiveFrameIds();
+          if (ids.length > 0) copyFramesToClipboard(props.slug, ids);
+        },
         "mod+x": () => { if (isTurnBusy()) return; if (currentPickedElement()) { copySelectedElement(true); return; } const ids = selectedOrActiveFrameIds(); if (ids.length > 0) cutFramesToClipboard(props.slug, ids); },
         "mod+v": handlePaste, "mod+d": handleDuplicate, backspace: deleteCanvasSelection, delete: deleteCanvasSelection,
         left: () => nudgeSelection(-1, 0), right: () => nudgeSelection(1, 0), up: () => nudgeSelection(0, -1), down: () => nudgeSelection(0, 1),
@@ -1270,6 +1293,7 @@ export function ProjectWorkspace(props: { slug: string }) {
                   } else if (currentCanvasTool() !== "hand" && !isSpaceHeld()) {
                     if (hit) {
                       lastBackdropHitFrameId = hit.frame.id;
+                      stage.wakeLiveWebView(hit.frame.id);
                       pointer.startFrameSurfacePressDown(hit.frame, e.pagePosition, hit.local, e.modifiers);
                     } else {
                       camera.focusViewport(); clearPickedElement(); setActiveFrameId(null); setActiveCommentId(null); setUiInputFocused(false);
@@ -1356,6 +1380,38 @@ export function ProjectWorkspace(props: { slug: string }) {
                     />
                   )}
                 </Each>
+              </View>
+
+              <If when={!useMetalCanvas()}>
+                <View testID={stage.vectorStageId} class="absolute inset-0 pointer-events-none" style={{ pointerEvents: "none" }} />
+              </If>
+
+              <CanvasOverlayHeaders
+                slug={props.slug} camera={camera} pointer={pointer} isTurnBusy={isTurnBusy} isRustReady={isRustReady}
+                nativeFrameTitles={() => useMetalCanvas() && currentCanvasTool() !== "play"}
+                nativeMetalBeam={useMetalCanvas}
+                currentTool={currentCanvasTool} isSpaceHeld={isSpaceHeld} activeAgentLabel={activeAgentLabel}
+                visibleHeaderFrames={visibleHeaderFrames} visibleHeaderReferences={visibleHeaderReferences}
+                visibleCanvasRaceLayouts={stage.visibleCanvasRaceLayouts} totalRaceCount={() => canvasRaceLayouts().length}
+                selectedFrameIdSet={selectedFrameIdSet} workingFrameIdSet={workingFrameIdSet}
+                selectedRefIds={selectedRefIds} selectedRefIdSet={selectedRefIdSet} visibleRefById={visibleRefById}
+                referenceBounds={referenceBounds} renamingFrameId={renamingFrameId} renameFrameDraft={renameFrameDraft}
+                onRenameDraftChange={(draft) => { const id = renamingFrameId(); if (id) inlineEdit.set({ kind: "rename-frame", frameId: id, draft }); }}
+                onCommitFrameRename={(id) => commitInlineRename("rename-frame", id)}
+                showGhostBuildingFrame={showGhostBuildingFrame} ghostWidth={GHOST_W} ghostHeight={GHOST_H}
+                onFrameContextMenu={showFrameMenu} onPreviewReference={previewReferenceFullSize} onClearPickedElement={clearPickedElement}
+              />
+
+              <View
+                class="absolute left-0 top-0 origin-top-left pointer-events-none"
+                style={{
+                  width: camera.worldSize().width,
+                  height: camera.worldSize().height,
+                  pointerEvents: "none",
+                  zIndex: 35,
+                  transform: [{ translateX: camera.panXAnim }, { translateY: camera.panYAnim }, { scale: camera.zoomAnim }],
+                }}
+              >
                 <CanvasAgentCursorLayer
                   slug={props.slug}
                   frames={() => (isRustReady() ? renderablePageFrames() : [])}
@@ -1368,25 +1424,6 @@ export function ProjectWorkspace(props: { slug: string }) {
                   agentActivity={agentCanvasActivity}
                 />
               </View>
-
-              <If when={!useMetalCanvas()}>
-                <View testID={stage.vectorStageId} class="absolute inset-0 pointer-events-none" style={{ pointerEvents: "none" }} />
-              </If>
-
-              <CanvasOverlayHeaders
-                slug={props.slug} camera={camera} pointer={pointer} isTurnBusy={isTurnBusy} isRustReady={isRustReady}
-                nativeFrameTitles={() => useMetalCanvas() && currentCanvasTool() !== "play"}
-                currentTool={currentCanvasTool} isSpaceHeld={isSpaceHeld} activeAgentLabel={activeAgentLabel}
-                visibleHeaderFrames={visibleHeaderFrames} visibleHeaderReferences={visibleHeaderReferences}
-                visibleCanvasRaceLayouts={stage.visibleCanvasRaceLayouts} totalRaceCount={() => canvasRaceLayouts().length}
-                selectedFrameIdSet={selectedFrameIdSet} workingFrameIdSet={workingFrameIdSet}
-                selectedRefIds={selectedRefIds} selectedRefIdSet={selectedRefIdSet} visibleRefById={visibleRefById}
-                referenceBounds={referenceBounds} renamingFrameId={renamingFrameId} renameFrameDraft={renameFrameDraft}
-                onRenameDraftChange={(draft) => { const id = renamingFrameId(); if (id) inlineEdit.set({ kind: "rename-frame", frameId: id, draft }); }}
-                onCommitFrameRename={(id) => commitInlineRename("rename-frame", id)}
-                showGhostBuildingFrame={showGhostBuildingFrame} ghostWidth={GHOST_W} ghostHeight={GHOST_H}
-                onFrameContextMenu={showFrameMenu} onPreviewReference={previewReferenceFullSize} onClearPickedElement={clearPickedElement}
-              />
 
               <If when={!isInlineEditing() && (currentCanvasTool() === "hand" || isSpaceHeld())}>
                 <View

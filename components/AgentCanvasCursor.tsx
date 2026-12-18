@@ -649,7 +649,13 @@ function AgentPresenceCursor(props: {
         />
         <View
           testID={props.index() === 0 ? "agent-canvas-cursor-pill" : undefined}
-          class="absolute left-[10px] top-[10px] rounded-md border border-floating-border bg-popover px-1.5 py-[2px] flex-row items-center gap-1 max-w-[152px] shadow-xs"
+          class="absolute left-[10px] top-[10px] rounded-md border border-floating-border px-1.5 py-[2px] flex-row items-center gap-1 max-w-[152px]"
+          style={{
+            backgroundColor: colorScheme() === "dark" ? token("muted") : token("popover"),
+            boxShadow: colorScheme() === "dark"
+              ? "0 6px 18px rgba(0, 0, 0, 0.52)"
+              : "0 4px 12px rgba(0, 0, 0, 0.16)",
+          }}
         >
           <If when={trackHarness()}>
             {(harness) => (

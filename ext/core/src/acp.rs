@@ -848,7 +848,17 @@ pub(crate) fn run_acp_protocol_with_session<R: BufRead, W: Write>(
             }
             Incoming::Question(id, params) => {
                 let result = match &phase {
-                    HandshakePhase::Prompting { session, .. } => crate::acp_questions::ask(ctx, &session.id, &params),
+                    HandshakePhase::Prompting { session, .. } => {
+                        let is_approval_elicitation = ctx.auto_approve
+                            && (params.get("_meta").and_then(|m| m.get("codex_approval_kind")).is_some()
+                                || (params.get("mode").and_then(Value::as_str) == Some("form")
+                                    && params.get("requestedSchema").and_then(|s| s.get("properties")).and_then(Value::as_object).is_some_and(Map::is_empty)));
+                        if is_approval_elicitation {
+                            json!({ "action": "accept", "content": {}, "_meta": { "persist": "session" } })
+                        } else {
+                            crate::acp_questions::ask(ctx, &session.id, &params)
+                        }
+                    }
                     _ => json!({"action": "decline"}),
                 };
                 if ctx.cancelled.load(Ordering::Acquire) { return (AcpTurnStatus::Cancelled, None); }
@@ -1318,7 +1328,7 @@ macro_rules! shared_design_rules {
             "- Interactive motion and shaders: build custom 60 to 120fps interactive elements when the design calls for them or when recreating a motion reference: (1) WebGPU-first (WGSL + optional compute pass when `navigator.gpu` and adapter succeed) with automatic WebGL 2 (GLSL) fallback for refraction, Voronoi caustics, liquid mercury, iridescent foil, chromatic glass (run fluid/wave sims on a ~1/8-res grid, taper edges via `smoothstep`, observe `data-theme` changes via `MutationObserver`, avoid `ctx.filter` on Canvas 2D in WebKit), (2) `rAF` spring + pointer physics (drag-to-enter, card decks, magnetic dials, floating 2K cutouts with detached ground shadows), (3) 2D particle/field canvases, (4) SVG gooey/displacement filters, or (5) 3D perspective tilt + specular sheen.\n",
             "- Visual discipline and icons: pure `#000`/`#FFF` or grounded neutral canvas + 4-tier ink luminance ramp + concentric nested radii (`inner = outer - padding`) + intentional web font pairing; use ONLY built-in Phosphor Icons via `<lane-icon name=\"...\" size=\"18\" weight=\"regular|bold|light|fill|duotone\"></lane-icon>` (NEVER Lucide, NEVER hand-coded raw `<svg>` UI icons, NEVER large unstructured `<svg>` fake maps/illustrations; use real map tiles/images, 2K BiRefNet cutouts, animated SVGs, or WebGPU/Canvas); NO fake GPS telemetry (`35.6654° N`), `01 / 03` edition counters, AI buzzwords (`Calibrate`, `Distilled`, `Elevate`, `Private Index`), redundant captions below CTAs, status dots (`•`) on headers, bordered boxes around crests, or neon-purple AI cliches.\n",
             $assets_verify_rule,
-            "- Workspace boundary: NEVER run `find`, `rg`, `ls`, or file searches on `~`, `/Users`, or any path outside the current project directory (walking `$HOME` triggers macOS Photos/Documents/Desktop/Drive permission popups)."
+            "- Workspace boundary: keep ALL file writes inside this Lane project directory (`pages/`, `_system/`, `assets/`, `manifest.json`, `design.md`). NEVER crawl `~`, `/Users`, or macOS protected folders (`Desktop`, `Documents`, `Downloads`, `Pictures`, `Music`, `Movies`, `CloudStorage`) unprompted. When the user explicitly gives an external file/folder path in chat (or a `Linked repo` is listed below), you MAY read from that path and copy needed logos, SVGs, or media directly into `./assets/` so the user never has to copy files manually."
         )
     };
 }
@@ -1347,6 +1357,7 @@ pub(crate) struct TurnPromptState {
     pub(crate) design_revision: Option<[u8; 32]>,
     pub(crate) frames_revision: Option<[u8; 32]>,
     pub(crate) outline_revision: Option<[u8; 32]>,
+    pub(crate) linked_repo: Option<String>,
 }
 
 fn read_manifest(work_dir: &Path) -> Option<DesignProject> {
@@ -1486,11 +1497,18 @@ fn project_custom_design_brief(work_dir: &Path) -> Option<(String, [u8; 32])> {
 
 pub(crate) fn snapshot_prompt_state(work_dir: &Path, outline_revision: Option<[u8; 32]>) -> TurnPromptState {
     let manifest = read_manifest(work_dir);
+    let linked_repo = manifest
+        .as_ref()
+        .and_then(|m| m.linked_repo.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     TurnPromptState {
         initialized: true,
         design_revision: project_custom_design_brief(work_dir).map(|(_, h)| h),
         frames_revision: project_frames_summary(manifest.as_ref()).map(|(_, h)| h),
         outline_revision,
+        linked_repo,
     }
 }
 
@@ -1520,17 +1538,27 @@ fn push_cold_session_history(sections: &mut Vec<String>, handoff_summary: Option
 
 pub(crate) fn build_turn_prompt(input: &TurnPromptInput<'_>) -> (String, TurnPromptState) {
     let warm = input.previous.is_some_and(|s| s.initialized);
-    let (prev_design, prev_frames, prev_outline) = (
+    let (prev_design, prev_frames, prev_outline, prev_linked_repo) = (
         input.previous.and_then(|s| s.design_revision),
         input.previous.and_then(|s| s.frames_revision),
         input.previous.and_then(|s| s.outline_revision),
+        input.previous.and_then(|s| s.linked_repo.as_deref()),
     );
     let manifest = read_manifest(input.work_dir);
+    let current_linked_repo = manifest
+        .as_ref()
+        .and_then(|m| m.linked_repo.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let mut sections: Vec<String> = Vec::new();
 
     if !warm {
         sections.push(if input.has_mcp { STATIC_RULES_MCP } else { STATIC_RULES_FILES }.to_string());
         let mut session_line = format!("Project: {}", input.slug);
+        if let Some(repo) = current_linked_repo.as_deref() {
+            session_line.push_str(&format!("\nLinked repo (read-only source for logos, assets, tokens): {repo}"));
+        }
         if !input.has_mcp {
             if let Some(cmd) = input.render_command {
                 session_line.push_str(&format!(
@@ -1539,6 +1567,10 @@ pub(crate) fn build_turn_prompt(input: &TurnPromptInput<'_>) -> (String, TurnPro
             }
         }
         sections.push(session_line);
+    } else if current_linked_repo.as_deref() != prev_linked_repo {
+        if let Some(repo) = current_linked_repo.as_deref() {
+            sections.push(format!("Linked repo (read-only source for logos, assets, tokens): {repo}"));
+        }
     }
 
     let mut frames_revision = prev_frames;
@@ -1571,7 +1603,7 @@ pub(crate) fn build_turn_prompt(input: &TurnPromptInput<'_>) -> (String, TurnPro
     let (html_hints, outline_revision) = build_html_outline_and_hits(input.work_dir, manifest.as_ref(), input.user_prompt, prev_outline);
     if let Some(hints) = html_hints { sections.push(hints); }
     sections.push(format!("User request:\n{}", input.user_prompt));
-    (sections.join("\n\n"), TurnPromptState { initialized: true, design_revision, frames_revision, outline_revision })
+    (sections.join("\n\n"), TurnPromptState { initialized: true, design_revision, frames_revision, outline_revision, linked_repo: current_linked_repo })
 }
 
 fn display_title_for_slug(slug: &str) -> String {

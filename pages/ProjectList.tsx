@@ -30,6 +30,7 @@ import {
   duplicateProject,
   isLoadingProjects,
   isSettingsOpen,
+  openProjectFolder,
   openSettingsDialog,
   refreshProjectsFromCore,
   renameProject,
@@ -67,6 +68,7 @@ interface ProjectGridRow {
 interface ProjectItemHandlers {
   item: DesignProjectSummary;
   onOpen: (slug: string) => void;
+  onOpenFolder: (item: DesignProjectSummary) => void;
   onHover?: (item: DesignProjectSummary) => void;
   onContextMenu: (item: DesignProjectSummary, position: Point) => void;
   onRename: (item: DesignProjectSummary) => void;
@@ -254,12 +256,14 @@ function ProjectCardPreview(props: { item: DesignProjectSummary }) {
 function ProjectActionsPopover(props: {
   item: DesignProjectSummary;
   onOpen: (slug: string) => void;
+  onOpenFolder: (item: DesignProjectSummary) => void;
   onRename: (item: DesignProjectSummary) => void;
   onDuplicate: (item: DesignProjectSummary) => void;
   onToggleArchive: (item: DesignProjectSummary) => void;
 }) {
   const menuOpen = signal(false);
   const isArchived = () => Boolean(props.item.project.archived);
+  const projectDir = () => (props.item.projectDir ?? "").trim();
 
   return (
     <UiPopover
@@ -267,7 +271,7 @@ function ProjectActionsPopover(props: {
       onOpenChange={(e) => menuOpen.set(e.open)}
       placement="bottom"
       align="end"
-      popupClass={`w-40 gap-0.5 border p-1 rounded-[10px] ${SQUIRCLE} shadow-md`}
+      popupClass={`w-44 gap-0.5 border p-1 rounded-[10px] ${SQUIRCLE} shadow-md`}
       trigger={
         <Button
           testID={`project-actions-${props.item.slug}`}
@@ -292,6 +296,22 @@ function ProjectActionsPopover(props: {
             <UiIcon name="ChevronRight" size={12} tone="muted-foreground" />
             <Text class="text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">
               Open
+            </Text>
+          </Button>
+          <Button
+            testID={`project-open-folder-${props.item.slug}`}
+            accessibilityLabel={`Open folder for ${props.item.project.name}`}
+            tooltip={projectDir() ? toolTooltip(projectDir()) : undefined}
+            disabled={!projectDir()}
+            onPress={() => {
+              menuOpen.set(false);
+              props.onOpenFolder(props.item);
+            }}
+            class="h-7 flex-row items-center gap-2 rounded-md px-2 hover:bg-muted disabled:opacity-40"
+          >
+            <UiIcon name="ExternalLink" size={12} tone="muted-foreground" />
+            <Text class="text-foreground text-(--type-control-size)/(--type-control-leading) line-clamp-1">
+              Open folder
             </Text>
           </Button>
           <Button
@@ -373,6 +393,7 @@ function ProjectGridCard(props: ProjectItemHandlers) {
         <ProjectActionsPopover
           item={props.item}
           onOpen={props.onOpen}
+          onOpenFolder={props.onOpenFolder}
           onRename={props.onRename}
           onDuplicate={props.onDuplicate}
           onToggleArchive={props.onToggleArchive}
@@ -411,6 +432,7 @@ function ProjectRow(props: ProjectItemHandlers & { separated: boolean }) {
       <ProjectActionsPopover
         item={props.item}
         onOpen={props.onOpen}
+        onOpenFolder={props.onOpenFolder}
         onRename={props.onRename}
         onDuplicate={props.onDuplicate}
         onToggleArchive={props.onToggleArchive}
@@ -569,11 +591,17 @@ export function ProjectList() {
     }
   };
 
+  const handleOpenFolder = (item: DesignProjectSummary) => {
+    openProjectFolder(item.slug);
+  };
+
   const showProjectContextMenu = (item: DesignProjectSummary, position: Point) => {
     if (!isDesktopMenuAvailable) return;
     const isArchived = Boolean(item.project.archived);
+    const hasDir = Boolean(item.projectDir?.trim());
     const items: MenuItem[] = [
       { label: "Open", onSelect: () => openProjectWorkspace(item.slug) },
+      { label: "Open project folder", disabled: !hasDir, onSelect: () => handleOpenFolder(item) },
       { label: "Rename…", onSelect: () => beginRename(item) },
       { label: "Duplicate", onSelect: () => handleDuplicate(item) },
       { type: "separator" },
@@ -801,6 +829,7 @@ export function ProjectList() {
                                   separated={index() > 0}
                                   onHover={prewarmProject}
                                   onOpen={openProjectWorkspace}
+                                  onOpenFolder={handleOpenFolder}
                                   onContextMenu={showProjectContextMenu}
                                   onRename={beginRename}
                                   onDuplicate={handleDuplicate}
@@ -847,6 +876,7 @@ export function ProjectList() {
                                   item={item()}
                                   onHover={prewarmProject}
                                   onOpen={openProjectWorkspace}
+                                  onOpenFolder={handleOpenFolder}
                                   onContextMenu={showProjectContextMenu}
                                   onRename={beginRename}
                                   onDuplicate={handleDuplicate}

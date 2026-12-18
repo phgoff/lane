@@ -7,8 +7,8 @@ import { Button, Input } from "nsh/base";
 import {
   activeFrameId, activePageId, activePreviewRaceCandidate, canPreviewGoBack, canPromoteRaceCandidate,
   clearPreviewTransition, customHarnessBadge, framePreviewUrl, goBackInPreview, handleWebViewBridgeMessage, harnessIconId,
-  isDeviceChromeEnabled, localFrameHtml, modelsForHarness, pendingPreviewTransition, playRaceCandidate,
-  previewFrameStates, projectBySlug, promoteRaceWinnerForProject, raceCandidatePreviewUrl, racesForProject,
+  isDeviceChromeEnabled, invalidateProjectCaches, localFrameHtml, modelsForHarness, pendingPreviewTransition, playRaceCandidate,
+  previewFrameStates, projectBySlug, promoteRaceWinnerForProject, raceCandidatePreviewUrl, racesForProject, refreshRacesForProject,
   selectPreviewFrame, setCanvasTool, setPreviewFrameStates, setUiInputFocused, toggleDeviceChrome, type PreviewTransition,
 } from "../store";
 import { frameThumbnailUrl, latestFrameThumbnailUrl, snapshotRevisionForPreview } from "../store/index";
@@ -468,6 +468,7 @@ function PreviewFrameLayer(props: {
   previewTileCamera: () => ViewportCamera;
   candidate: () => { status: string; summary?: string | null; revision?: number } | undefined;
   webViewConfig: () => { allowScroll: boolean; pick: boolean; theme: string };
+  reloadNonce: Signal<number>;
 }) {
   const frameId = props.frame.id;
   cleanup(() => { props.previewRefs.delete(frameId); });
@@ -477,10 +478,24 @@ function PreviewFrameLayer(props: {
 
   const liveUrl = computed<string | null>((prev) => {
     if (!props.isRust()) return null;
+    const nonce = props.reloadNonce();
+    const prevBase = prev ? prev.replace(/&reload=\d+$/, "") : prev;
     const rc = activePreviewRaceCandidate();
-    if (!rc) return framePreviewUrl(props.slug, props.frame.file, prev);
-    const c = props.candidate();
-    return raceCandidatePreviewUrl(props.slug, rc.raceId, rc.candidateId, props.frame.file, prev, c ? `r${c.revision ?? 0}-${c.status}-${hashSummary(c.summary)}` : null);
+    const base = !rc
+      ? framePreviewUrl(props.slug, props.frame.file, prevBase)
+      : (() => {
+          const c = props.candidate();
+          return raceCandidatePreviewUrl(
+            props.slug,
+            rc.raceId,
+            rc.candidateId,
+            props.frame.file,
+            prevBase,
+            c ? `r${c.revision ?? 0}-${c.status}-${hashSummary(c.summary)}` : null,
+          );
+        })();
+    if (!base || nonce <= 0) return base;
+    return `${base}${base.includes("?") ? "&" : "?"}reload=${nonce}`;
   });
   const thumbUrl = () => {
     const rc = activePreviewRaceCandidate(), theme = colorScheme();
@@ -920,6 +935,7 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
   const viewportOverride = signal<PreviewViewportOverride | null>(null);
   const customSizeOpen = signal(false);
   const promoting = signal(false);
+  const reloadNonce = signal(0);
   const stageSize = signal<StageSize>({ width: 0, height: 0 });
   const visitedFrameIds = signal<string[]>([]);
   const displayedFrame = signal<string | null>(null);
@@ -1062,6 +1078,7 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
       const unbind = keymap.bind({
         "mod+plus": () => cam.stepZoom(1), "mod+shift+plus": () => cam.stepZoom(1),
         "mod+minus": () => cam.stepZoom(-1), "mod+0": () => cam.setFit(), "mod+1": () => cam.setCustom(1),
+        "mod+shift+r": () => reloadPreview(),
         h: () => { if (cam.pannable()) cam.panTool.update((v) => !v); }, v: () => cam.panTool.set(false),
       }, { when: "notEditing" });
       return () => { unbind(); };
@@ -1082,9 +1099,18 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
     if (info) setPreviewFrameStates(props.slug, cur.id, info.states, s);
     previewRefs.get(cur.id)?.injectJavaScript(`(window.__laneBridge?.setState ?? window.__laneSetState)?.(${JSON.stringify(s)});`);
   };
-  const replayMotion = () => {
+  const reloadPreview = () => {
+    invalidateProjectCaches(props.slug);
+    if (activePreviewRaceCandidate()) refreshRacesForProject(props.slug);
+    reloadNonce.update((n) => n + 1);
     const cur = currentFrame();
-    if (cur) previewRefs.get(cur.id)?.injectJavaScript("(window.__laneBridge?.replayMotion ?? window.__laneReplayMotion)?.();");
+    if (!cur) return;
+    const ref = previewRefs.get(cur.id);
+    if (!ref) return;
+    if (!isRust()) {
+      ref.reload();
+      ref.injectJavaScript("(window.__laneBridge?.replayMotion ?? window.__laneReplayMotion)?.();");
+    }
   };
   const stageCursor = () => {
     if (cam.dragging()) return "grabbing";
@@ -1190,7 +1216,7 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
             />
             <UiIconButton testID="preview-pan-toggle" icon="Hand" accessibilityLabel="Pan zoomed preview" tooltip="Pan preview (H)" active={cam.panTool() || cam.spaceHeld()} disabled={!cam.pannable()} onPress={() => cam.panTool.update((v) => !v)} />
             <UiDivider vertical />
-            <UiIconButton testID="preview-replay-motion" icon="RefreshCw" accessibilityLabel="Replay motion" tooltip="Replay motion" onPress={replayMotion} />
+            <UiIconButton testID="preview-refresh" icon="RefreshCw" accessibilityLabel="Reload preview" tooltip={`Reload preview (${formatShortcut("mod+shift+r")})`} onPress={reloadPreview} />
             <UiIconButton icon="Smartphone" accessibilityLabel="Toggle device chrome" tooltip="Device chrome" active={isDeviceChromeEnabled()} onPress={toggleDeviceChrome} />
             <UiIconButton icon={colorScheme() === "dark" ? "Sun" : "Moon"} accessibilityLabel={colorScheme() === "dark" ? "Light" : "Dark"} tooltip={colorScheme() === "dark" ? "Switch to Light" : "Switch to Dark"} onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")} />
             <UiDivider vertical />
@@ -1274,7 +1300,7 @@ export function LivePreviewOverlay(props: { slug: string; visible?: boolean; sam
                             isActive={() => currentFrame()?.id === frame().id} popoverOpen={() => openPopover() !== "none" || customSizeOpen()} sampleWebViewAvailable={props.sampleWebViewAvailable}
                             stageSize={stageSize} visitedFrameIds={visitedFrameIds} displayedFrame={displayedFrame}
                             previewRefs={previewRefs} transitions={transitions} cam={cam}
-                            previewTileCamera={previewTileCamera} candidate={candidate} webViewConfig={webViewConfig}
+                            previewTileCamera={previewTileCamera} candidate={candidate} webViewConfig={webViewConfig} reloadNonce={reloadNonce}
                           />
                         )}
                       </Each>

@@ -15,13 +15,14 @@ use crate::claude_cli::{
 };
 use crate::codex_app_server::{run_codex_protocol_with_session, CodexSession};
 use crate::paths::{
-    augmented_path_env, resolve_binary_in_paths, CustomAcpHarness, LaneSettings,
+    augmented_path_env, expand_home, resolve_binary_in_paths, user_home, CustomAcpHarness,
+    LaneSettings,
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
@@ -112,6 +113,12 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "get_design_screenshot", "compile_asset_prompt", "extract_reference_palette",
 ];
 
+const READ_ONLY_FS_TOOLS: &[&str] = &[
+    "read_file", "read", "view_file", "view_file_outline", "view_code_item",
+    "list_dir", "list_files", "find_by_name", "grep_search", "grep", "glob",
+    "search_files", "ls", "cat",
+];
+
 fn bare_mcp_tool_name<'a>(tool_name: &'a str, known: &[&'static str]) -> &'a str {
     let t = tool_name.trim();
     if known.contains(&t) { return t; }
@@ -121,6 +128,150 @@ fn bare_mcp_tool_name<'a>(tool_name: &'a str, known: &[&'static str]) -> &'a str
         }
     }
     known.iter().copied().find(|&k| t.strip_suffix(k).is_some_and(|p| p.ends_with('_') && p.len() > 1)).unwrap_or(t)
+}
+
+fn is_read_only_tool(tool_name: &str) -> bool {
+    let trimmed = tool_name.trim();
+    if READ_ONLY_TOOLS.contains(&bare_mcp_tool_name(trimmed, READ_ONLY_TOOLS)) {
+        return true;
+    }
+    let head = trimmed
+        .split(|c: char| c.is_whitespace() || c == '(')
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    READ_ONLY_FS_TOOLS.contains(&bare_mcp_tool_name(&head, READ_ONLY_FS_TOOLS))
+}
+
+fn has_parent_traversal(path: &Path) -> bool {
+    path.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+fn is_too_broad_external_root(path: &Path, home: &Path) -> bool {
+    if path == Path::new("/") || path == home {
+        return true;
+    }
+    let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let trimmed = lower.trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "/users" || trimmed == "/home" {
+        return true;
+    }
+    for prefix in ["/users/", "/home/"] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            // Require at least one subdirectory under /Users/<name> or /home/<name>.
+            if !rest.contains('/') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn push_allowed_root(out: &mut Vec<PathBuf>, candidate: PathBuf, home: &Path) {
+    if has_parent_traversal(&candidate) || is_too_broad_external_root(&candidate, home) {
+        return;
+    }
+    if !out.iter().any(|p| p == &candidate) {
+        out.push(candidate.clone());
+    }
+    if let Ok(canon) = fs::canonicalize(&candidate) {
+        if !is_too_broad_external_root(&canon, home) && !out.iter().any(|p| p == &canon) {
+            out.push(canon);
+        }
+    }
+}
+
+fn clean_path_token(raw: &str) -> &str {
+    raw.trim_matches(|c: char| {
+        matches!(c, '"' | '\'' | '`' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | ';')
+    })
+    .trim_end_matches(['.', ':'])
+}
+
+fn looks_like_external_path(tok: &str) -> bool {
+    if tok.starts_with("~/") || tok.starts_with("~\\") {
+        return true;
+    }
+    if tok.starts_with('/') && !tok.starts_with("//") {
+        let lower = tok.to_ascii_lowercase();
+        return ["/users/", "/home/", "/volumes/", "/opt/", "/tmp/", "/var/", "/private/"]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix));
+    }
+    let bytes = tok.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+}
+
+pub(crate) fn extract_prompt_external_paths(text: &str, home: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for raw_tok in text.split_whitespace() {
+        let cleaned = clean_path_token(raw_tok);
+        let candidate_str = cleaned.strip_prefix("file://").unwrap_or(cleaned);
+        if !looks_like_external_path(candidate_str) {
+            continue;
+        }
+        let expanded = expand_home(candidate_str, home);
+        if has_parent_traversal(&expanded) {
+            continue;
+        }
+        let is_file = expanded.is_file()
+            || (expanded.extension().is_some() && !expanded.is_dir());
+        push_allowed_root(&mut out, expanded.clone(), home);
+        if is_file {
+            if let Some(parent) = expanded.parent() {
+                push_allowed_root(&mut out, parent.to_path_buf(), home);
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn collect_allowed_read_roots(
+    work_dir: &Path,
+    user_prompt: &str,
+    transcript: Option<&str>,
+) -> Vec<PathBuf> {
+    let home = user_home();
+    let mut roots = Vec::new();
+    if let Ok(raw) = fs::read(work_dir.join("manifest.json")) {
+        if let Ok(manifest) = serde_json::from_slice::<crate::schema::DesignProject>(&raw) {
+            if let Some(repo) = manifest.linked_repo.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                push_allowed_root(&mut roots, expand_home(repo, &home), &home);
+            }
+        }
+    }
+    for path in extract_prompt_external_paths(user_prompt, &home) {
+        push_allowed_root(&mut roots, path, &home);
+    }
+    if let Some(history) = transcript {
+        for path in extract_prompt_external_paths(history, &home) {
+            push_allowed_root(&mut roots, path, &home);
+        }
+    }
+    roots
+}
+
+fn is_under_allowed_read_root(raw_path: &str, allowed_read_roots: &[PathBuf]) -> bool {
+    if allowed_read_roots.is_empty() {
+        return false;
+    }
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let expanded = expand_home(trimmed, &user_home());
+    if has_parent_traversal(&expanded) {
+        return false;
+    }
+    if allowed_read_roots.iter().any(|root| expanded.starts_with(root)) {
+        return true;
+    }
+    fs::canonicalize(&expanded)
+        .ok()
+        .is_some_and(|canon| allowed_read_roots.iter().any(|root| canon.starts_with(root)))
 }
 
 fn is_protected_home_scan(tool_name: &str) -> bool {
@@ -142,6 +293,25 @@ fn is_protected_home_scan(tool_name: &str) -> bool {
     })
 }
 
+fn is_protected_home_scan_with_roots(tool_name: &str, allowed_read_roots: &[PathBuf]) -> bool {
+    if !is_protected_home_scan(tool_name) {
+        return false;
+    }
+    if allowed_read_roots.is_empty() {
+        return true;
+    }
+    let lower = tool_name.to_ascii_lowercase();
+    if lower.contains("$home") || lower.contains("${home}") || lower.split_whitespace().any(|t| t == "~" || t == "~/") {
+        return true;
+    }
+    let home = user_home();
+    let referenced = extract_prompt_external_paths(tool_name, &home);
+    referenced.is_empty()
+        || !referenced
+            .iter()
+            .all(|p| allowed_read_roots.iter().any(|root| p.starts_with(root)))
+}
+
 fn is_absolute_or_unsafe_rel(rel: &str) -> bool {
     let bytes = rel.as_bytes();
     let has_windows_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
@@ -152,14 +322,31 @@ fn is_absolute_or_unsafe_rel(rel: &str) -> bool {
         || Path::new(rel).is_absolute()
 }
 
-pub fn evaluate_permission(tool_name: &str, target_rel_path: Option<&str>, auto_approve: bool) -> Option<PermissionDecision> {
-    if target_rel_path.is_some_and(is_absolute_or_unsafe_rel) || is_protected_home_scan(tool_name) {
+pub fn evaluate_permission_with_roots(
+    tool_name: &str,
+    target_rel_path: Option<&str>,
+    auto_approve: bool,
+    allowed_read_roots: &[PathBuf],
+) -> Option<PermissionDecision> {
+    if is_protected_home_scan_with_roots(tool_name, allowed_read_roots) {
         return Some(PermissionDecision::Deny);
+    }
+    if let Some(target) = target_rel_path {
+        if is_absolute_or_unsafe_rel(target) {
+            if is_read_only_tool(tool_name) && is_under_allowed_read_root(target, allowed_read_roots) {
+                return Some(PermissionDecision::AllowOnce);
+            }
+            return Some(PermissionDecision::Deny);
+        }
     }
     if READ_ONLY_TOOLS.contains(&bare_mcp_tool_name(tool_name, READ_ONLY_TOOLS)) {
         return Some(PermissionDecision::AllowOnce);
     }
     auto_approve.then_some(PermissionDecision::AllowOnce)
+}
+
+pub fn evaluate_permission(tool_name: &str, target_rel_path: Option<&str>, auto_approve: bool) -> Option<PermissionDecision> {
+    evaluate_permission_with_roots(tool_name, target_rel_path, auto_approve, &[])
 }
 
 #[derive(Clone)]
@@ -296,6 +483,7 @@ pub struct TurnRuntime {
     pub permission_waiters: HashMap<String, PermissionWaiter>,
     pub question: Option<Arc<crate::acp_questions::PendingQuestion>>,
     pub(crate) steering: Option<SteeringChannel>,
+    pub(crate) allowed_read_roots: Vec<PathBuf>,
     pub cancelled: Arc<AtomicBool>,
     pub child: Arc<Mutex<Option<Child>>>,
 }
@@ -305,7 +493,8 @@ impl TurnRuntime {
         Self {
             slug, harness, prompt, started_ms: now_ms(), status: AcpTurnStatus::Running,
             events: Vec::new(), changed: event_listener::Event::new(),
-            permission_waiters: HashMap::new(), question: None, steering: None, cancelled, child,
+            permission_waiters: HashMap::new(), question: None, steering: None,
+            allowed_read_roots: Vec::new(), cancelled, child,
         }
     }
 
@@ -1067,7 +1256,13 @@ fn wait_for_approval(turns: &Mutex<HashMap<String, TurnRuntime>>, turn_id: &str,
 }
 
 pub(crate) fn request_permission(ctx: &AcpProtocolContext<'_>, request_id: &Id, tool_name: &str, target_path: Option<&str>) -> Result<PermissionDecision, AcpTurnStatus> {
-    if let Some(decision) = evaluate_permission(tool_name, target_path, ctx.auto_approve) {
+    let allowed_read_roots = ctx
+        .turns
+        .lock()
+        .ok()
+        .and_then(|guard| guard.get(ctx.turn_id).map(|rt| rt.allowed_read_roots.clone()))
+        .unwrap_or_default();
+    if let Some(decision) = evaluate_permission_with_roots(tool_name, target_path, ctx.auto_approve, &allowed_read_roots) {
         with_turn(ctx.turns, ctx.turn_id, |rt| rt.emit(ctx.turn_id, TurnEvent::PolicyDecision { tool_name: tool_name.to_string(), decision }));
         return Ok(decision);
     }
@@ -1153,6 +1348,14 @@ struct SessionAttempt<'a> {
 impl TurnExecution {
     fn execute_session_attempt(&self, mut attempt: SessionAttempt<'_>) -> AcpTurnStatus {
         install_child(&self.child_slot, &self.cancelled, attempt.child);
+        let allowed_read_roots = collect_allowed_read_roots(
+            &self.cfg.project_dir,
+            &self.cfg.prompt,
+            self.cfg.transcript.as_deref(),
+        );
+        with_turn(&self.turns, &self.cfg.turn_id, |rt| {
+            rt.allowed_read_roots = allowed_read_roots;
+        });
         let (enriched_prompt, pre_turn_state) = build_turn_prompt(&TurnPromptInput {
             work_dir: &self.cfg.project_dir,
             slug: &self.cfg.slug,
@@ -2087,6 +2290,72 @@ for line in sys.stdin:
         assert_eq!(evaluate_permission("bash: find /Users/example -maxdepth 4", None, true), Some(PermissionDecision::Deny));
         assert_eq!(evaluate_permission("bash: ls ~/Documents", None, true), Some(PermissionDecision::Deny));
         assert_eq!(evaluate_permission("bash: find ./pages -name '*.html'", None, true), Some(PermissionDecision::AllowOnce));
+    }
+
+    #[test]
+    fn allows_read_only_access_to_user_mentioned_paths_and_linked_repo_while_blocking_external_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let linked = tempfile::tempdir().unwrap();
+        let logo_dir = linked.path().join("Marketing").join("logos");
+        fs::create_dir_all(&logo_dir).unwrap();
+        let logo_file = logo_dir.join("brand.svg");
+        fs::write(&logo_file, "<svg/>").unwrap();
+
+        let manifest = serde_json::json!({
+            "name": "Stub",
+            "pages": [{"id": "page-1", "title": "Page 1"}],
+            "frames": [],
+            "linked_repo": linked.path().to_string_lossy(),
+        });
+        fs::write(dir.path().join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+        let prompt = "Use logos from /Users/example/Projects/savery/assets/logos";
+        let roots = collect_allowed_read_roots(dir.path(), prompt, None);
+
+        // Read-only tools inside linked repo or explicitly mentioned path are allowed.
+        assert_eq!(
+            evaluate_permission_with_roots("read_file", Some(&logo_file.to_string_lossy()), true, &roots),
+            Some(PermissionDecision::AllowOnce)
+        );
+        assert_eq!(
+            evaluate_permission_with_roots("list_dir", Some("/Users/example/Projects/savery/assets/logos"), true, &roots),
+            Some(PermissionDecision::AllowOnce)
+        );
+
+        // Writes outside the Lane project remain strictly denied even inside allowed read roots.
+        assert_eq!(
+            evaluate_permission_with_roots("write_file", Some(&logo_file.to_string_lossy()), true, &roots),
+            Some(PermissionDecision::Deny)
+        );
+        assert_eq!(
+            evaluate_permission_with_roots("fileChange", Some("/Users/example/Projects/savery/assets/logos/new.svg"), true, &roots),
+            Some(PermissionDecision::Deny)
+        );
+
+        // Unrelated external paths and broad $HOME scans remain strictly denied.
+        assert_eq!(
+            evaluate_permission_with_roots("read_file", Some("/Users/example/OtherSecret/keys.txt"), true, &roots),
+            Some(PermissionDecision::Deny)
+        );
+        assert_eq!(
+            evaluate_permission_with_roots("bash: find ~ -name '*.svg'", None, true, &roots),
+            Some(PermissionDecision::Deny)
+        );
+
+        // Prompt includes the linked repo read-only context.
+        let (built, state) = build_turn_prompt(&TurnPromptInput {
+            work_dir: dir.path(),
+            slug: "stub",
+            user_prompt: prompt,
+            previous: None,
+            has_mcp: true,
+            transcript: None,
+            handoff_summary: None,
+            render_command: None,
+        });
+        assert!(built.contains("Linked repo (read-only source for logos, assets, tokens):"));
+        assert!(built.contains(&*linked.path().to_string_lossy()));
+        assert_eq!(state.linked_repo.as_deref(), Some(&*linked.path().to_string_lossy()));
     }
 
     #[cfg(unix)]

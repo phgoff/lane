@@ -5,8 +5,8 @@ use crate::acp::{
     ThinkStreamFilter, TurnEvent, TurnUpdateState,
 };
 use crate::acp_process::{
-    normalize_prefixed_model, record_error, request_permission, with_turn, SteeringChannel,
-    SteeringProtocol,
+    evaluate_permission, normalize_prefixed_model, record_error, request_permission, with_turn,
+    SteeringChannel, SteeringProtocol,
 };
 use crate::acp_wire::{Id, Location, ToolUpdate};
 use serde_json::{json, Map, Value};
@@ -811,6 +811,138 @@ fn emit_codex_item_event(
     }
 }
 
+fn is_codex_approval_elicitation(params: &Value) -> bool {
+    if params
+        .get("_meta")
+        .and_then(|m| m.get("codex_approval_kind"))
+        .is_some()
+    {
+        return true;
+    }
+    params.get("mode").and_then(Value::as_str) == Some("form")
+        && params
+            .get("requestedSchema")
+            .and_then(|s| s.get("properties"))
+            .and_then(Value::as_object)
+            .is_some_and(Map::is_empty)
+}
+
+fn codex_elicitation_tool_name(params: &Value) -> String {
+    let server = params
+        .get("serverName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let tool = params
+        .get("_meta")
+        .and_then(|m| m.get("tool_name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (server, tool) {
+        (Some(s), Some(t)) => format!("{s}:{t}"),
+        (None, Some(t)) => t.to_string(),
+        (Some(s), None) => s.to_string(),
+        (None, None) => "mcp_tool_call".to_string(),
+    }
+}
+
+fn pick_codex_approval_option(options: &[Value], allow: bool) -> Option<String> {
+    let labels: Vec<&str> = options
+        .iter()
+        .filter_map(|opt| opt.get("label").and_then(Value::as_str))
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    if labels.is_empty() {
+        return None;
+    }
+    if allow {
+        let is_deny = |l: &str| {
+            let lower = l.to_ascii_lowercase();
+            lower.contains("deny")
+                || lower.contains("decline")
+                || lower.contains("cancel")
+                || lower.contains("reject")
+        };
+        labels
+            .iter()
+            .copied()
+            .find(|l| {
+                let lower = l.to_ascii_lowercase();
+                !is_deny(l)
+                    && (lower.contains("session")
+                        || lower.contains("don't ask")
+                        || lower.contains("always"))
+            })
+            .or_else(|| {
+                labels.iter().copied().find(|l| {
+                    let lower = l.to_ascii_lowercase();
+                    !is_deny(l) && (lower.contains("approve") || lower.contains("allow"))
+                })
+            })
+            .or_else(|| labels.iter().copied().find(|l| !is_deny(l)))
+            .map(str::to_string)
+    } else {
+        labels
+            .iter()
+            .copied()
+            .find(|l| {
+                let lower = l.to_ascii_lowercase();
+                lower.contains("deny")
+                    || lower.contains("decline")
+                    || lower.contains("cancel")
+                    || lower.contains("reject")
+            })
+            .map(str::to_string)
+    }
+}
+
+fn try_auto_approve_user_input(ctx: &AcpProtocolContext<'_>, params: &Value) -> Option<Value> {
+    let questions = params.get("questions")?.as_array()?;
+    if questions.is_empty()
+        || !questions.iter().all(|q| {
+            q.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("mcp_tool_call_approval"))
+        })
+    {
+        return None;
+    }
+    let tool_name = questions
+        .first()
+        .and_then(|q| q.get("header").or_else(|| q.get("question")))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("mcp_tool_call");
+    let decision = evaluate_permission(tool_name, None, ctx.auto_approve)?;
+    with_turn(ctx.turns, ctx.turn_id, |rt| {
+        rt.emit(
+            ctx.turn_id,
+            TurnEvent::PolicyDecision {
+                tool_name: tool_name.to_string(),
+                decision,
+            },
+        );
+    });
+    let allow = matches!(
+        decision,
+        PermissionDecision::AllowOnce | PermissionDecision::AllowAlways
+    );
+    let mut answers = Map::new();
+    for q in questions {
+        let Some(qid) = q.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let chosen = q
+            .get("options")
+            .and_then(Value::as_array)
+            .and_then(|opts| pick_codex_approval_option(opts, allow))
+            .unwrap_or_else(|| if allow { "Approve Once" } else { "Decline" }.to_string());
+        answers.insert(qid.to_string(), json!({ "answers": [chosen] }));
+    }
+    Some(json!({ "answers": answers }))
+}
+
 fn handle_codex_server_request<W: Write>(
     writer: &mut W,
     ctx: &AcpProtocolContext<'_>,
@@ -900,8 +1032,9 @@ fn handle_codex_server_request<W: Write>(
                 })
         }
         "item/tool/requestUserInput" => {
-            let response = if let Some((form, ids)) = build_user_input_form_request(thread_id, params)
-            {
+            let response = if let Some(auto_reply) = try_auto_approve_user_input(ctx, params) {
+                auto_reply
+            } else if let Some((form, ids)) = build_user_input_form_request(thread_id, params) {
                 let answer = crate::acp_questions::ask(ctx, thread_id, &form);
                 if ctx.cancelled.load(Ordering::Acquire) {
                     return Err(AcpTurnStatus::Cancelled);
@@ -916,12 +1049,44 @@ fn handle_codex_server_request<W: Write>(
             })
         }
         "mcpServer/elicitation/request" => {
-            let mut patched = params.clone();
-            if let Some(obj) = patched.as_object_mut() {
-                obj.entry("sessionId".to_string())
-                    .or_insert_with(|| Value::String(thread_id.to_string()));
-            }
-            let answer = crate::acp_questions::ask(ctx, thread_id, &patched);
+            let answer = if is_codex_approval_elicitation(params) {
+                let tool_name = codex_elicitation_tool_name(params);
+                if let Some(decision) = evaluate_permission(&tool_name, None, ctx.auto_approve) {
+                    with_turn(ctx.turns, ctx.turn_id, |rt| {
+                        rt.emit(
+                            ctx.turn_id,
+                            TurnEvent::PolicyDecision {
+                                tool_name,
+                                decision,
+                            },
+                        );
+                    });
+                    match decision {
+                        PermissionDecision::AllowOnce | PermissionDecision::AllowAlways => {
+                            json!({
+                                "action": "accept",
+                                "content": {},
+                                "_meta": { "persist": "session" }
+                            })
+                        }
+                        PermissionDecision::Deny => json!({ "action": "decline" }),
+                    }
+                } else {
+                    let mut patched = params.clone();
+                    if let Some(obj) = patched.as_object_mut() {
+                        obj.entry("sessionId".to_string())
+                            .or_insert_with(|| Value::String(thread_id.to_string()));
+                    }
+                    crate::acp_questions::ask(ctx, thread_id, &patched)
+                }
+            } else {
+                let mut patched = params.clone();
+                if let Some(obj) = patched.as_object_mut() {
+                    obj.entry("sessionId".to_string())
+                        .or_insert_with(|| Value::String(thread_id.to_string()));
+                }
+                crate::acp_questions::ask(ctx, thread_id, &patched)
+            };
             if ctx.cancelled.load(Ordering::Acquire) {
                 return Err(AcpTurnStatus::Cancelled);
             }
@@ -1448,5 +1613,68 @@ mod tests {
             .collect();
         assert_eq!(sent[1]["id"], 7);
         assert_eq!(sent[1]["result"]["decision"], "decline");
+    }
+
+    #[test]
+    fn auto_approves_codex_mcp_elicitation_and_tool_approval_user_input_when_auto_approve_is_on() {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let turns = Arc::new(Mutex::new(HashMap::from([(
+            "turn-codex-mcp-auto".to_string(),
+            test_runtime("Build", Arc::clone(&cancelled)),
+        )])));
+        let stdout = concat!(
+            r#"{"id":3,"result":{"turn":{"id":"ct-3","status":"inProgress","items":[]}}}"#, "\n",
+            r#"{"method":"mcpServer/elicitation/request","id":11,"params":{"threadId":"thr-1","serverName":"lane","mode":"form","message":"Allow lane to run apply_changes?","requestedSchema":{"type":"object","properties":{}},"_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"apply_changes"}}}"#, "\n",
+            r#"{"method":"item/tool/requestUserInput","id":12,"params":{"threadId":"thr-1","questions":[{"id":"mcp_tool_call_approval_1","header":"lane","question":"Allow apply_changes?","options":[{"label":"Approve Once"},{"label":"Approve this session"},{"label":"Cancel"}]}]}}"#, "\n",
+            r#"{"method":"turn/completed","params":{"threadId":"thr-1","turn":{"id":"ct-3","status":"completed","items":[]}}}"#, "\n",
+        );
+        let empty = json!([]);
+        let selection = AcpSelection::default();
+        let ctx = AcpProtocolContext {
+            turns: &turns,
+            turn_id: "turn-codex-mcp-auto",
+            mcp_servers: &empty,
+            configured_model: None,
+            allow_unadvertised_model: true,
+            model_prefix: None,
+            cwd: "/work",
+            prompt: "Build",
+            selection: &selection,
+            interactive: true,
+            steering_stdin: None,
+            auto_approve: true,
+            cancelled: &cancelled,
+        };
+        let mut reader = Cursor::new(stdout.as_bytes());
+        let mut written = Vec::new();
+        let (status, _) = run_codex_protocol_with_session(
+            &mut reader,
+            &mut written,
+            &ctx,
+            Some(CodexSession {
+                thread_id: "thr-1".into(),
+                next_rpc_id: 3,
+            }),
+        );
+        assert_eq!(status, AcpTurnStatus::Completed);
+        let sent: Vec<Value> = String::from_utf8(written)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(sent[1]["id"], 11);
+        assert_eq!(sent[1]["result"]["action"], "accept");
+        assert_eq!(sent[1]["result"]["_meta"]["persist"], "session");
+        assert_eq!(sent[2]["id"], 12);
+        assert_eq!(
+            sent[2]["result"]["answers"]["mcp_tool_call_approval_1"]["answers"],
+            json!(["Approve this session"])
+        );
+        let rt = turns.lock().unwrap();
+        let events = &rt["turn-codex-mcp-auto"].events;
+        assert!(
+            !events.iter().any(|ev| ev.kind == crate::acp::AcpEventKind::Question),
+            "auto-approved MCP requests must not emit interactive questions"
+        );
     }
 }

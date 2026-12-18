@@ -12,6 +12,7 @@ import {
   checkForAppUpdates,
   isUpdaterSupported,
   refreshProjectsFromCore,
+  syncAgentSettingsFromDisk,
 } from "./store";
 import { isDesktopOs, isMacOs } from "./ui";
 
@@ -70,6 +71,14 @@ function App() {
       });
       win.center();
     });
+    try {
+      const stopFocusSync = win.on("focusChange", ({ focused }) => {
+        if (focused) syncAgentSettingsFromDisk();
+      });
+      cleanup(stopFocusSync);
+    } catch (err) {
+      console.warn("Could not register window focus settings sync", err);
+    }
   }
   if (isDesktopAvailable) {
     try {

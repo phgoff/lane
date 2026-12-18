@@ -6,7 +6,7 @@ import {
   type ReusableComponentSummary,
 } from "lane/core";
 import { signal } from "nsh";
-import { invalidateProjectCaches, syncHistoryFlags } from "./projects";
+import { invalidateProjectCaches, projectBySlug, syncHistoryFlags } from "./projects";
 import { invalidateStudioCaches } from "./studio";
 import { bumpPreviewRevision, showToast } from "./ui";
 
@@ -50,6 +50,17 @@ export function openExportedInBrowser(path: string): boolean {
   }
   const res = runAction("Could not open in browser", () => DesignCore.openInBrowser(target));
   if (res.ok && !res.data) showToast("Could not open file in browser", "error");
+  return res.ok && res.data;
+}
+
+export function openProjectFolder(slug: string): boolean {
+  const target = (projectBySlug(slug)?.projectDir ?? "").trim();
+  if (!target) {
+    showToast("This project has no local folder on disk.", "info");
+    return false;
+  }
+  const res = runAction("Could not open project folder", () => DesignCore.openInBrowser(target));
+  if (res.ok && !res.data) showToast("Could not open project folder", "error");
   return res.ok && res.data;
 }
 

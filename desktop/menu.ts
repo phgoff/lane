@@ -4,6 +4,8 @@ import { closeProjectTab, nav, openProjectsHome } from "../nav";
 import {
   checkForAppUpdates,
   INSPECTOR_SHORTCUTS,
+  invalidateProjectCaches,
+  openProjectFolder,
   openSettingsDialog,
   refreshProjectsFromCore,
   requestExportDialog,
@@ -61,9 +63,25 @@ function buildFileMenu(mac: boolean): MenuItem {
         },
       },
       {
+        label: "Open Project Folder",
+        onSelect: () => {
+          const route = nav.routes().at(-1);
+          if (route?.name === "workspace") {
+            openProjectFolder(route.slug);
+          }
+        },
+      },
+      {
         label: "Reload Projects",
         shortcut: "mod+shift+r",
-        onSelect: () => refreshProjectsFromCore(),
+        onSelect: () => {
+          const route = nav.routes().at(-1);
+          if (route?.name === "workspace") {
+            invalidateProjectCaches(route.slug);
+          } else {
+            refreshProjectsFromCore();
+          }
+        },
       },
       { type: "separator" },
       {
