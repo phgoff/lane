@@ -12,6 +12,7 @@ import {
   currentThemePreviewMode,
   deriveStudioPalette,
   openChatDrawer,
+  openProjectFolder,
   redoProject,
   refreshProjectsFromCore,
   openSettingsDialog,
@@ -180,6 +181,13 @@ export function CommandPalette(props: { slug: string }) {
       disabled: !activeFrameId(),
     },
     {
+      id: "open-project-folder",
+      label: "Open project folder",
+      group: "Project",
+      disabled: !(projectBySlug(props.slug)?.projectDir ?? "").trim(),
+      keywords: ["folder", "finder", "directory", "path", "reveal", "explorer"],
+    },
+    {
       id: "reload-projects",
       label: "Reload projects",
       group: "Project",
@@ -243,6 +251,7 @@ export function CommandPalette(props: { slug: string }) {
     "toggle-sidebar": () => toggleLeftSidebar(),
     "toggle-inspector": () => toggleRightInspector(),
     "toggle-appearance": () => setColorScheme(colorScheme() === "dark" ? "light" : "dark"),
+    "open-project-folder": () => openProjectFolder(props.slug),
     "reload-projects": () => refreshProjectsFromCore(),
     "back-projects": () => openProjectsHome(),
   };

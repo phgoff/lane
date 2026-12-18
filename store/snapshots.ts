@@ -248,9 +248,21 @@ function replaceProjectSnapshots(slug: string, keys: readonly string[]): void {
     snapshotsByProject.update((projects) => ({ ...projects, [slug]: snapshots }));
     const byKey = keySignalsByProject.get(slug);
     if (byKey) {
+      const shouldPrune = byKey.size > 128;
       for (const [key, sig] of byKey) {
         const present = nextSet.has(key);
         if (untracked(sig) !== present) sig.set(present);
+        if (shouldPrune && !present) byKey.delete(key);
+      }
+    }
+    const byTile = tileReadySignalsByProject.get(slug);
+    if (byTile && byTile.size > 128) {
+      const tiledNow = tiledKeysByProject.get(slug);
+      for (const [key, sig] of byTile) {
+        if (!tiledNow?.has(key) && !nextSet.has(key)) {
+          if (untracked(sig)) sig.set(false);
+          byTile.delete(key);
+        }
       }
     }
     const bySlot = latestSignalsByProject.get(slug);
@@ -442,6 +454,30 @@ function syncSnapshotList(slug: string): string[] {
     return keys;
   } catch {
     return [];
+  }
+}
+
+export function releaseProjectSnapshotSignals(slug: string): void {
+  const timers = startupRefreshTimers.get(slug);
+  if (timers) {
+    for (const timer of timers) clearTimeout(timer);
+    startupRefreshTimers.delete(slug);
+  }
+  const byKey = keySignalsByProject.get(slug);
+  if (byKey && byKey.size > 0) {
+    const active = snapshotKeySetsByProject.get(slug);
+    for (const key of byKey.keys()) {
+      if (!active?.has(key)) byKey.delete(key);
+    }
+    if (byKey.size === 0) keySignalsByProject.delete(slug);
+  }
+  const byTile = tileReadySignalsByProject.get(slug);
+  if (byTile && byTile.size > 0) {
+    const tiled = tiledKeysByProject.get(slug);
+    for (const key of byTile.keys()) {
+      if (!tiled?.has(key)) byTile.delete(key);
+    }
+    if (byTile.size === 0) tileReadySignalsByProject.delete(slug);
   }
 }
 

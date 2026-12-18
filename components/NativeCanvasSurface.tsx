@@ -5,7 +5,7 @@ import {
 import { nativeRendererMode, nativeResolveCacheRoot } from "../bridge/core";
 import {
   copiedFramePresentations, currentLoopbackOrigin, currentPreviewRevision, fileRevisionsForProject,
-  framePreviewUrl, hasSelectedLayer, isDeviceChromeEnabled, modelsForHarness,
+  framePreviewUrl, hasSelectedLayer, isDeviceChromeEnabled, modelsForHarness, squadPlayerForFrame,
 } from "../store";
 import {
   frameSnapshotKeyFor, resolveFrameSnapshotKeyFast, resolveRaceSnapshotKeyFast,
@@ -416,6 +416,8 @@ function appendPageFrameMetalEntries(
       w: f.width + off.padLeft + off.padRight,
       insetX: 2,
       yOffset: FRAME_HEADER_HEIGHT,
+      trailingFadeStart: 96,
+      trailingReserve: 26,
       accent: false,
       pageFrame: true,
     });
@@ -517,7 +519,12 @@ export function NativeCanvasSurface(props: {
       });
     }
     const labelAccent: string[] = [];
-    for (const id of working) labelAccent.push(id);
+    const workingColors: Record<string, string> = {};
+    for (const id of working) {
+      labelAccent.push(id);
+      const customColor = squadPlayerForFrame(props.slug, id)?.color;
+      if (customColor) workingColors[id] = customColor;
+    }
     for (const id of selected) {
       if (!working.has(id) && !(id === singleSelectedId && suppressSingleAccent)) {
         labelAccent.push(id);
@@ -526,6 +533,7 @@ export function NativeCanvasSurface(props: {
     return JSON.stringify({
       selected: [...selected],
       working: [...working],
+      workingColors: Object.keys(workingColors).length > 0 ? workingColors : undefined,
       dragged: [...dragged],
       renaming,
       busy,

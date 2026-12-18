@@ -6,7 +6,7 @@ import { Button, Input } from "nsh/base";
 import {
   archiveRaceForProject, customHarnessBadge, exportRaceCardForProject, harnessIconId, hasSelectedLayer, isDeviceChromeEnabled,
   modelsForHarness, openCompareModal, queueComposerInsert, removeCanvasReference, setActiveCommentId, setActiveFrameId,
-  setRaceBlindModeForProject, setUiInputFocused, squadPlayerForFrame,
+  setCanvasTool, setRaceBlindModeForProject, setUiInputFocused, squadPlayerForFrame,
 } from "../store";
 import type { CanvasReference, DesignFrame } from "../types";
 import { HarnessBadgeIcon, UiIcon, UiIconButton, SQUIRCLE } from "../ui";
@@ -115,7 +115,7 @@ function makeZoomOpacity(zoomAnim: AnimatedNode, docW: number, fadeStart: number
 
 function ScreenTrackedBeam(props: {
   camera: WorkspaceCamera; docX: number; docY: number; width: number; height: number;
-  radius: number; active: boolean; color?: string; testID?: string;
+  radius: number; active: boolean; nativeMetal?: boolean; color?: string; testID?: string;
 }) {
   const g = computed(() => {
     const o = props.camera.worldOrigin();
@@ -128,7 +128,7 @@ function ScreenTrackedBeam(props: {
       radius: props.camera.zoomAnim.mul(props.radius),
     };
   });
-  return <FrameWorkingBeam active={props.active} boxX={g().boxX} boxY={g().boxY} boxW={g().boxW} boxH={g().boxH} radius={g().radius} color={props.color} testID={props.testID} />;
+  return <FrameWorkingBeam active={props.active} nativeMetal={props.nativeMetal} boxX={g().boxX} boxY={g().boxY} boxW={g().boxW} boxH={g().boxH} radius={g().radius} color={props.color} testID={props.testID} />;
 }
 
 /**
@@ -340,6 +340,7 @@ export function FrameMeasureGuideLayer(props: { guides: () => FrameMeasureGuide[
 export function CanvasOverlayHeaders(props: {
   slug: string; camera: WorkspaceCamera; pointer: CanvasPointerController;
   isTurnBusy: () => boolean; isRustReady: () => boolean; nativeFrameTitles?: () => boolean;
+  nativeMetalBeam?: () => boolean;
   currentTool: () => string;
   isSpaceHeld: () => boolean; activeAgentLabel: () => string;
   visibleHeaderFrames: () => DesignFrame[]; visibleHeaderReferences: () => CanvasReference[];
@@ -468,7 +469,7 @@ export function CanvasOverlayHeaders(props: {
           const off = () => chromeOffsets(f(), isDeviceChromeEnabled());
           return (
             <ScreenTrackedBeam
-              camera={props.camera} active docX={f().x} docY={f().y}
+              camera={props.camera} active nativeMetal={props.nativeMetalBeam?.()} docX={f().x} docY={f().y}
               width={f().width + off().padLeft + off().padRight} height={f().height + off().padTop + off().padBottom}
               radius={isDeviceChromeEnabled() ? off().outerRadius : (f().borderRadius ?? 2)}
               color={squadPlayerForFrame(props.slug, f().id)?.color}
@@ -493,6 +494,30 @@ export function CanvasOverlayHeaders(props: {
               drag={drag() ? dragAnim : undefined} cursor={drag() ? "grabbing" : "default"}
               testID={`frame-header-${f().id}`} accessibilityLabel={`Frame ${f().title}`}
               class="px-0.5"
+              trailingFadeStart={96}
+              trailingReserve={26}
+              trailingSlotW={28}
+              renderTrailing={() => (
+                <If when={!ren() && props.currentTool() !== "play"}>
+                  <UiIconButton
+                    testID={`frame-preview-${f().id}`}
+                    icon="Play"
+                    size={11}
+                    variant="ghost"
+                    accessibilityLabel={`Play preview for ${f().title}`}
+                    onMouseEnter={(e) => tooltip.show("Preview (P)", e, 20)}
+                    onMouseLeave={tooltip.hide}
+                    onPress={() => {
+                      tooltip.hide();
+                      props.onClearPickedElement();
+                      setActiveFrameId(f().id);
+                      setActiveCommentId(null);
+                      setCanvasTool("play");
+                    }}
+                    class="size-5 rounded hover:bg-field"
+                  />
+                </If>
+              )}
               onContextMenu={(e) => props.onFrameContextMenu(f(), e.pagePosition)}
               onPressDown={(e) => props.pointer.startFrameHeaderPressDown(f(), e.pagePosition, e.modifiers)}
               onPress={() => {
@@ -540,7 +565,7 @@ export function CanvasOverlayHeaders(props: {
       </Each>
 
       <If when={props.showGhostBuildingFrame()}>
-        <ScreenTrackedBeam camera={props.camera} active docX={0} docY={0} width={props.ghostWidth} height={props.ghostHeight} radius={2} testID="ghost-frame-working-beam" />
+        <ScreenTrackedBeam camera={props.camera} active docX={0} docY={0} width={props.ghostWidth} height={props.ghostHeight} radius={24} testID="ghost-frame-working-beam" />
         <ScreenTrackedHeader
           camera={props.camera} docX={0} docY={0} docW={props.ghostWidth} yOffset={FRAME_HEADER_HEIGHT} height={FRAME_HEADER_HEIGHT}
           fadeStart={20} fadeSpan={20} testID="ghost-frame-header"

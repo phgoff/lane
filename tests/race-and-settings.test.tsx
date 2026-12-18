@@ -624,3 +624,56 @@ test("Settings custom agent and MCP server delete buttons require inline confirm
   await app.press("id:settings-mcp-confirm-delete-sample-mcp");
   await app.waitFor("id:settings-mcp-delete-sample-mcp", { state: "gone" });
 });
+
+test("Settings custom agent duplicate clones command, args, env, and model into a new entry", async () => {
+  let savedSettings: Record<string, unknown> | null = null;
+  const app = await open("../App.tsx", {
+    ...DESKTOP_OPTS,
+    modules: {
+      "lane/core": {
+        ...CORE_MODULE_STUBS,
+        "DesignCore.getSettings": {
+          ...CORE_MODULE_STUBS["DesignCore.getSettings"],
+          customHarnesses: [
+            {
+              id: "custom-alpha",
+              label: "Alpha Agent",
+              command: "alpha-acp",
+              args: ["acp", "--profile", "/tmp/alpha"],
+              env: { ALPHA_MODE: "1" },
+              injectMcp: false,
+              enabled: true,
+              defaultModel: "alpha/model-mini",
+              icon: "antigravity",
+              modelPrefix: "alpha/",
+            },
+          ],
+        },
+        "DesignCore.saveSettings": (next: Record<string, unknown>) => {
+          savedSettings = next;
+          return next;
+        },
+      },
+    },
+  });
+
+  await app.press("id:open-settings-btn");
+  await app.press("id:settings-tab-agents");
+  await app.waitFor("id:settings-custom-agent-duplicate-custom-alpha");
+  await app.press("id:settings-custom-agent-duplicate-custom-alpha");
+  expect(app.value("label:Agent name")).toBe("Alpha Agent Copy");
+  expect(app.value("label:Command")).toBe("alpha-acp");
+  expect(app.value("label:Default model")).toBe("alpha/model-mini");
+  await app.press("role:button[Done]");
+  await app.waitFor("Alpha Agent Copy");
+  await app.press("role:button[Save settings]");
+  await app.waitFor("id:settings-dialog", { state: "gone" });
+  const customList = ((savedSettings as { customHarnesses?: Array<Record<string, unknown>> } | null)?.customHarnesses) ?? [];
+  expect(customList.length).toBe(2);
+  expect(customList[1]?.label).toBe("Alpha Agent Copy");
+  expect(customList[1]?.command).toBe("alpha-acp");
+  expect(customList[1]?.args).toEqual(["acp", "--profile", "/tmp/alpha"]);
+  expect(customList[1]?.env).toEqual({ ALPHA_MODE: "1" });
+  expect(customList[1]?.icon).toBe("antigravity");
+  expect(customList[1]?.injectMcp).toBe(false);
+});

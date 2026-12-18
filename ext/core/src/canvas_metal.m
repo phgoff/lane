@@ -299,7 +299,7 @@ typedef struct {
     float accentR, accentG, accentB, accentA;
     float timeSec;
     uint32_t darkMode;
-    float _pad0;
+    float motion;
     float _pad1;
 } GpuUniforms;
 
@@ -310,7 +310,7 @@ typedef struct {
     float radius;
     uint32_t flags;
     float shadowPad;
-    float _pad;
+    uint32_t workingRgba;
 } GpuFrameInstance;
 
 typedef struct {
@@ -348,7 +348,8 @@ static NSString *const kMetalShaderSource = @""
 "    float4 accentLinear;\n"
 "    float timeSec;\n"
 "    uint darkMode;\n"
-"    float2 _pad;\n"
+"    float motion;\n"
+"    float _pad1;\n"
 "};\n"
 "\n"
 "struct FrameInstance {\n"
@@ -358,7 +359,7 @@ static NSString *const kMetalShaderSource = @""
 "    float radius;\n"
 "    uint flags;\n"
 "    float shadowPad;\n"
-"    float _pad;\n"
+"    uint workingRgba;\n"
 "};\n"
 "\n"
 "struct TileInstance {\n"
@@ -388,6 +389,7 @@ static NSString *const kMetalShaderSource = @""
 "    float radius;\n"
 "    float shadowPad;\n"
 "    uint flags [[flat]];\n"
+"    uint workingRgba [[flat]];\n"
 "};\n"
 "\n"
 "struct TileVSOut {\n"
@@ -425,6 +427,20 @@ static NSString *const kMetalShaderSource = @""
 "    return src + dst * (1.0 - src.a);\n"
 "}\n"
 "\n"
+"static inline float3 srgb3ToLinear(float3 c) {\n"
+"    float3 cl = clamp(c, float3(0.0), float3(1.0));\n"
+"    return select(pow((cl + 0.055) / 1.055, float3(2.4)), cl / 12.92, cl <= 0.04045);\n"
+"}\n"
+"\n"
+"static inline float4 unpackRgbaLinearShader(uint rgba) {\n"
+"    float3 srgb = float3(\n"
+"        float((rgba >> 24) & 0xFFu) / 255.0,\n"
+"        float((rgba >> 16) & 0xFFu) / 255.0,\n"
+"        float((rgba >> 8)  & 0xFFu) / 255.0\n"
+"    );\n"
+"    return float4(srgb3ToLinear(srgb), float(rgba & 0xFFu) / 255.0);\n"
+"}\n"
+"\n"
 "vertex FrameVSOut vs_frame_chrome(\n"
 "    uint vid [[vertex_id]],\n"
 "    uint iid [[instance_id]],\n"
@@ -448,6 +464,7 @@ static NSString *const kMetalShaderSource = @""
 "    out.radius = inst.radius;\n"
 "    out.shadowPad = pad;\n"
 "    out.flags = inst.flags;\n"
+"    out.workingRgba = inst.workingRgba;\n"
 "    return out;\n"
 "}\n"
 "\n"
@@ -507,19 +524,64 @@ static NSString *const kMetalShaderSource = @""
 "        outCol = premulOver(float4(in.borderLinear.rgb * ba, ba), outCol);\n"
 "    }\n"
 "\n"
-"    // Selection / Hover / Working outer accent ring\n"
-"    if ((in.flags & (FLAG_SELECTED | FLAG_HOVERED | FLAG_WORKING)) != 0u) {\n"
+"    // Working perimeter beam (single instanced pass: zero extra CAMetalLayers or full-viewport overdraw)\n"
+"    if ((in.flags & FLAG_WORKING) != 0u) {\n"
+"        if (d >= -0.4 && d <= 8.5) {\n"
+"            float2 rel = in.localPos;\n"
+"            float2 hs = max(in.halfSize, float2(1.0));\n"
+"            float2 clamped = clamp(rel, -hs, hs);\n"
+"            float perim = max(4.0 * (hs.x + hs.y), 1.0);\n"
+"            float ex = abs(rel.x) - hs.x;\n"
+"            float ey = abs(rel.y) - hs.y;\n"
+"            float distAlong = 0.0;\n"
+"            if (ey >= ex) {\n"
+"                distAlong = (rel.y < 0.0)\n"
+"                    ? (clamped.x + hs.x)\n"
+"                    : (2.0 * hs.x + 2.0 * hs.y + (hs.x - clamped.x));\n"
+"            } else {\n"
+"                distAlong = (rel.x >= 0.0)\n"
+"                    ? (2.0 * hs.x + (clamped.y + hs.y))\n"
+"                    : (4.0 * hs.x + 2.0 * hs.y + (hs.y - clamped.y));\n"
+"            }\n"
+"            float basePhase = distAlong / perim - u.timeSec * 0.36;\n"
+"            float primaryU = fract(basePhase);\n"
+"            float echoU = fract(basePhase + 0.5);\n"
+"            float primaryArc = smoothstep(0.32, 0.93, primaryU) * (1.0 - smoothstep(0.955, 1.0, primaryU));\n"
+"            float primaryHead = smoothstep(0.82, 0.945, primaryU) * (1.0 - smoothstep(0.96, 1.0, primaryU));\n"
+"            float echoArc = smoothstep(0.46, 0.93, echoU) * (1.0 - smoothstep(0.96, 1.0, echoU)) * 0.58;\n"
+"            float echoHead = smoothstep(0.84, 0.945, echoU) * (1.0 - smoothstep(0.96, 1.0, echoU)) * 0.45;\n"
+"            float motion = u.motion;\n"
+"            float dark = (u.darkMode != 0u) ? 1.0 : 0.0;\n"
+"            float beam = mix(0.48, clamp(primaryArc + echoArc, 0.0, 1.0), motion);\n"
+"            float head = clamp(primaryHead + echoHead, 0.0, 1.0) * motion;\n"
+"            float tailMix = clamp((primaryArc - primaryHead) + (echoArc - echoHead) * 0.7, 0.0, 1.0) * motion;\n"
+"            float stroke = smoothstep(-0.35, 0.15, d) * (1.0 - smoothstep(1.65, 2.35, d));\n"
+"            float outerGlow = exp(-pow(max(d - 0.85, 0.0) / 2.7, 2.0)) * smoothstep(-0.2, 0.25, d) * (1.0 - smoothstep(6.2, 8.2, d));\n"
+"            float baseAlpha = mix(0.34, 0.38, dark);\n"
+"            float peakBoost = mix(0.64, 0.62, dark);\n"
+"            float strokeAlpha = stroke * (baseAlpha + beam * peakBoost);\n"
+"            float glowStrength = mix(0.28, 0.42, dark);\n"
+"            float glowAlpha = outerGlow * (0.06 + beam * glowStrength + head * 0.18);\n"
+"            float4 inkLin = (in.workingRgba != 0u) ? unpackRgbaLinearShader(in.workingRgba) : u.accentLinear;\n"
+"            float ba = clamp(max(strokeAlpha, glowAlpha), 0.0, 0.98) * inkLin.a;\n"
+"            if (ba > 0.001) {\n"
+"                float3 tailCol = mix(inkLin.rgb, srgb3ToLinear(float3(0.35, 0.33, 0.95)), mix(0.34, 0.28, dark));\n"
+"                float3 lightHead = mix(inkLin.rgb, srgb3ToLinear(float3(0.08, 0.30, 0.96)), 0.58);\n"
+"                float3 darkHead = mix(inkLin.rgb, srgb3ToLinear(float3(0.84, 0.95, 1.0)), 0.64);\n"
+"                float3 headCol = mix(lightHead, darkHead, dark);\n"
+"                float3 col = mix(mix(inkLin.rgb, tailCol, tailMix * 0.55), headCol, head);\n"
+"                outCol = premulOver(float4(col * ba, ba), outCol);\n"
+"            }\n"
+"        }\n"
+"    } else if ((in.flags & (FLAG_SELECTED | FLAG_HOVERED)) != 0u) {\n"
+"        // Selection / Hover outer accent ring\n"
 "        float ringW = (in.flags & FLAG_SELECTED) ? max(1.5, 2.0 * px) : max(1.0, 1.5 * px);\n"
 "        float ringD = abs(d - 0.5 * ringW) - 0.5 * ringW;\n"
 "        float ringCov = clamp(0.5 - ringD * scale, 0.0, 1.0);\n"
 "        if (ringCov > 0.001) {\n"
 "            float ringAlpha = u.accentLinear.a;\n"
 "            if ((in.flags & FLAG_SELECTED) == 0u) {\n"
-"                if ((in.flags & FLAG_WORKING) != 0u) {\n"
-"                    ringAlpha *= (0.45 + 0.35 * sin(u.timeSec * 3.5));\n"
-"                } else {\n"
-"                    ringAlpha *= 0.65;\n"
-"                }\n"
+"                ringAlpha *= 0.65;\n"
 "            }\n"
 "            float ra = ringAlpha * ringCov;\n"
 "            outCol = premulOver(float4(u.accentLinear.rgb * ra, ra), outCol);\n"
@@ -642,6 +704,7 @@ static NSString *const kMetalShaderSource = @""
     uint32_t seqOrder;
     uint32_t bgRgba;
     uint32_t borderRgba;
+    uint32_t workingRgba;
     uint32_t flags;
     uint64_t lastVisitedSeq;
     BOOL useWorldCoords;
@@ -1902,6 +1965,7 @@ static CVReturn cvDisplayLinkCallback(
     BOOL _hasStateOverlay;
     NSSet<NSString *> *_stateSelected;
     NSSet<NSString *> *_stateWorking;
+    NSDictionary<NSString *, NSNumber *> *_stateWorkingColors;
     NSSet<NSString *> *_stateDragged;
     NSSet<NSString *> *_stateLabelAccent;
     NSString *_stateRenamingId;
@@ -2978,10 +3042,13 @@ static CVReturn cvDisplayLinkCallback(
         [_readyPackets removeAllObjects];
         os_unfair_lock_unlock(&_readyUploadLock);
         [_pendingDecodes removeAllObjects];
-        // Release detail texture pool when canvas is hidden (Projects launcher / inactive tab);
-        // overview pool stays warm for instant reopen while freeing ~21-85 MB of IOAccelerator RAM.
+        // Release detail texture pool and shrink inactive CAMetalLayer drawables when canvas
+        // is hidden (Play mode / Projects launcher / inactive tab), freeing ~80-165 MB of GPU RAM.
         _detailPool = nil;
         [_stripMetaCache removeAllObjects];
+        if ([self.layer isKindOfClass:CAMetalLayer.class]) {
+            ((CAMetalLayer *)self.layer).drawableSize = CGSizeMake(1.0, 1.0);
+        }
         malloc_zone_pressure_relief(NULL, 0);
     } else {
         if (_hostTestId.length > 0 && (!self.superview || !self.window)) {
@@ -3692,6 +3759,7 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
     BOOL isAcc = [_stateLabelAccent containsObject:ownerId];
 
     NSArray<SceneFrameItem *> *ownerItems = _itemsByOwnerId[ownerId];
+    uint32_t workColor = _stateWorkingColors[ownerId].unsignedIntValue;
     for (SceneFrameItem *it in ownerItems) {
         if (it->flags & (METAL_FRAME_IS_RACE | METAL_FRAME_IS_REFERENCE)) continue;
         it->hiddenByDrag = isDrag;
@@ -3700,8 +3768,13 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
         } else {
             it->flags &= ~METAL_FRAME_SELECTED;
         }
-        // Keep working flag synced cleanly with structural selection ring rules
-        it->flags &= ~METAL_FRAME_WORKING;
+        if (it->receivesSelection && isWork) {
+            it->flags |= METAL_FRAME_WORKING;
+            it->workingRgba = workColor;
+        } else {
+            it->flags &= ~METAL_FRAME_WORKING;
+            it->workingRgba = 0u;
+        }
     }
 
     SceneLabelItem *lbl = _labelsById[ownerId];
@@ -3725,7 +3798,13 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
         } else {
             it->flags &= ~METAL_FRAME_SELECTED;
         }
-        it->flags &= ~METAL_FRAME_WORKING;
+        if (it->receivesSelection && isWork) {
+            it->flags |= METAL_FRAME_WORKING;
+            it->workingRgba = _stateWorkingColors[oid].unsignedIntValue;
+        } else {
+            it->flags &= ~METAL_FRAME_WORKING;
+            it->workingRgba = 0u;
+        }
     }
     for (SceneLabelItem *lbl in _sceneLabels) {
         if (!lbl->isPageFrameLabel) continue;
@@ -3749,6 +3828,7 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
 
     NSSet<NSString *> *prevSel = _stateSelected;
     NSSet<NSString *> *prevWork = _stateWorking;
+    NSDictionary<NSString *, NSNumber *> *prevWorkColors = _stateWorkingColors;
     NSSet<NSString *> *prevDrag = _stateDragged;
     NSSet<NSString *> *prevAcc = _stateLabelAccent;
     NSString *prevRename = _stateRenamingId;
@@ -3757,6 +3837,18 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
 
     _stateSelected = parseStringIdSet(d[@"selected"]);
     _stateWorking = parseStringIdSet(d[@"working"]);
+    NSDictionary *rawWorkColors = [d[@"workingColors"] isKindOfClass:NSDictionary.class] ? d[@"workingColors"] : nil;
+    if (rawWorkColors.count > 0) {
+        NSMutableDictionary<NSString *, NSNumber *> *parsedCols = [NSMutableDictionary dictionaryWithCapacity:rawWorkColors.count];
+        for (id key in rawWorkColors) {
+            if (![key isKindOfClass:NSString.class]) continue;
+            uint32_t rgba = parseColorValue(rawWorkColors[key], 0u);
+            if (rgba != 0u) parsedCols[(NSString *)key] = @(rgba);
+        }
+        _stateWorkingColors = parsedCols;
+    } else {
+        _stateWorkingColors = nil;
+    }
     _stateDragged = parseStringIdSet(d[@"dragged"]);
     _stateLabelAccent = [d[@"labelAccentSameAsSelected"] boolValue]
         ? _stateSelected
@@ -3782,6 +3874,10 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
         };
         addSymDiff(prevSel, _stateSelected);
         addSymDiff(prevWork, _stateWorking);
+        if (prevWorkColors != _stateWorkingColors && !(prevWorkColors && _stateWorkingColors && [prevWorkColors isEqualToDictionary:_stateWorkingColors])) {
+            for (NSString *k in prevWorkColors) [touched addObject:k];
+            for (NSString *k in _stateWorkingColors) [touched addObject:k];
+        }
         addSymDiff(prevDrag, _stateDragged);
         addSymDiff(prevAcc, _stateLabelAccent);
         BOOL renameChanged = (prevRename != _stateRenamingId) && !(prevRename && _stateRenamingId && [prevRename isEqualToString:_stateRenamingId]);
@@ -4505,10 +4601,11 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
         }
         float screenRadius = (float)fmin(fmax(0.0, item->radius * z), fmin(sw, sh) * 0.5);
         float shadowPad = (z < 0.15) ? 4.0f : (float)fmin(20.0, fmax(6.0, 14.0 * fmin(1.0, z)));
-        if (itemFlags & (METAL_FRAME_SELECTED | METAL_FRAME_HOVERED | METAL_FRAME_WORKING)) {
+        if (itemFlags & (METAL_FRAME_SELECTED | METAL_FRAME_HOVERED)) {
             shadowPad = fmaxf(shadowPad, 6.0f);
         }
         if (itemFlags & METAL_FRAME_WORKING) {
+            shadowPad = fmaxf(shadowPad, 10.0f);
             hasWorkingAnim = YES;
         }
 
@@ -4535,7 +4632,7 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
         fi.radius = screenRadius;
         fi.flags = itemFlags;
         fi.shadowPad = shadowPad;
-        fi._pad = 0.0f;
+        fi.workingRgba = (itemFlags & METAL_FRAME_WORKING) ? item->workingRgba : 0u;
         _frameInstScratch[frameCount++] = fi;
 
         // Texture pyramid resolution
@@ -5003,6 +5100,7 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
     unpackRgbaLinear(_canvasBgRgba, &bgR, &bgG, &bgB, &bgA);
     rpd.colorAttachments[0].clearColor = MTLClearColorMake(bgR, bgG, bgB, 1.0);
 
+    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
     GpuUniforms uniforms;
     uniforms.viewportW = (float)vpW;
     uniforms.viewportH = (float)vpH;
@@ -5011,8 +5109,9 @@ static NSSet<NSString *> *parseStringIdSet(id raw) {
     unpackRgbaLinear(_accentRgba, &uniforms.accentR, &uniforms.accentG, &uniforms.accentB, &uniforms.accentA);
     uniforms.timeSec = (float)(now - _startTimeSec);
     uniforms.darkMode = _darkMode ? 1u : 0u;
-    uniforms._pad0 = 0.0f;
+    uniforms.motion = reduceMotion ? 0.0f : 1.0f;
     uniforms._pad1 = 0.0f;
+    if (reduceMotion) hasWorkingAnim = NO;
 
     id<MTLCommandBuffer> cb = [_commandQueue commandBuffer];
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rpd];

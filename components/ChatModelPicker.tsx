@@ -25,6 +25,7 @@ import {
   setActiveAgentModel,
   setActiveReasoningEffort,
   setAutoApprove,
+  syncAgentSettingsFromDisk,
   toggleFavoriteModel,
 } from "../store";
 import { formatShortcut, HarnessBadgeIcon, UiIcon, UiIconButton, UiPopover, toolTooltip, SQUIRCLE } from "../ui";
@@ -102,6 +103,7 @@ export function ChatModelPicker(props: {
 
   effect(() => {
     if (!props.open) return;
+    untracked(syncAgentSettingsFromDisk);
     modelSearch.set("");
     overflowOpen.set(false);
     approvalOpen.set(false);

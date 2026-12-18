@@ -456,6 +456,7 @@ function CustomAgentRow(props: {
   index: number;
   editDisabled: boolean;
   onToggle: (enabled: boolean) => void;
+  onDuplicate: () => void;
   onEdit: () => void;
   onDelete: () => void;
 }) {
@@ -475,6 +476,16 @@ function CustomAgentRow(props: {
         {formatAgentCommand(props.harness.command)}
       </Text>
       <View class="shrink-0 flex-row items-center gap-0.5">
+        <Button
+          testID={`settings-custom-agent-duplicate-${props.harness.id}`}
+          accessibilityLabel={`Duplicate ${props.harness.label}`}
+          tooltip={toolTooltip("Duplicate")}
+          disabled={props.editDisabled}
+          onPress={props.onDuplicate}
+          class="size-6 items-center justify-center rounded-md hover:bg-field active:scale-[0.96] disabled:opacity-40 transition-transform duration-150"
+        >
+          <UiIcon name="Copy" size={12.5} tone="icon-muted" />
+        </Button>
         <Button
           accessibilityLabel={`Edit ${props.harness.label}`}
           tooltip={toolTooltip("Edit")}
@@ -1426,6 +1437,30 @@ export function SettingsDialog() {
       modelPrefix: harness?.modelPrefix ?? "",
       injectMcp: harness?.injectMcp ?? true,
     });
+  const duplicateHarness = (harness: CustomAcpHarness) =>
+    harnessEditor.set({
+      ...commandEditor(harness.command, harness.args, harness.env),
+      id: "harness-" + nextId++,
+      label: `${harness.label} Copy`,
+      enabled: true,
+      defaultModel: harness.defaultModel ?? "",
+      icon: harness.icon ?? "",
+      modelPrefix: harness.modelPrefix ?? "",
+      injectMcp: harness.injectMcp ?? true,
+    });
+  const refreshAgentsFromDisk = () => {
+    const clean = JSON.stringify(draft()) === JSON.stringify(initialSettings);
+    refreshAgentHarnesses();
+    if (clean) {
+      try {
+        const fresh = nativeGetSettings();
+        initialSettings = fresh;
+        draft.set(fresh);
+      } catch {
+        // Keep current draft if reading settings fails.
+      }
+    }
+  };
   const editServer = (server?: McpServerConfig) =>
     serverEditor.set({
       ...commandEditor(server?.command, server?.args, server?.env),
@@ -1741,7 +1776,7 @@ export function SettingsDialog() {
                               icon="RefreshCw"
                               size="sm"
                               variant="ghost"
-                              onPress={() => refreshAgentHarnesses()}
+                              onPress={refreshAgentsFromDisk}
                             />
                           </View>
                           <View class={SETTINGS_CARD}>
@@ -1848,6 +1883,7 @@ export function SettingsDialog() {
                                       customHarnesses: updateEntry(draft().customHarnesses, { ...harness(), enabled }),
                                     });
                                   }}
+                                  onDuplicate={() => duplicateHarness(harness())}
                                   onEdit={() => editHarness(harness())}
                                   onDelete={() => {
                                     const id = harness().id;

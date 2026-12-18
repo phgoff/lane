@@ -1,4 +1,4 @@
-import { batch, Clipboard, signal } from "nsh";
+import { batch, Clipboard, signal, untracked } from "nsh";
 import {
   type AcpHarness, type AcpHarnessCatalog, type AcpHarnessInfo, type AcpQuestion, type AcpTurnEvent, type AcpTurnStatus,
   nativeAcpCancelTurn, nativeAcpListHarnesses, nativeAcpNextBatch, nativeAcpProbeHarness, nativeAcpReadCatalogCache,
@@ -427,9 +427,155 @@ export function hydrateCatalogCache(): void {
   }
 }
 
+let lastDiskSettingsSignature: string | null = null;
+let lastCustomHarnessSpecs = new Map<string, string>();
+
+function buildCustomHarnessSpecs(settings: LaneSettings): Map<string, string> {
+  const specs = new Map<string, string>();
+  for (const entry of settings.customHarnesses ?? []) {
+    specs.set(
+      entry.id,
+      JSON.stringify({
+        label: entry.label,
+        command: entry.command,
+        args: entry.args ?? [],
+        env: entry.env ?? {},
+        injectMcp: entry.injectMcp !== false,
+        enabled: entry.enabled !== false,
+        defaultModel: entry.defaultModel ?? null,
+        icon: entry.icon ?? null,
+        modelPrefix: entry.modelPrefix ?? null,
+      }),
+    );
+  }
+  return specs;
+}
+
+function agentSettingsSignature(settings: LaneSettings): string {
+  return JSON.stringify({
+    disabledHarnesses: settings.disabledHarnesses ?? [],
+    customHarnesses: settings.customHarnesses ?? [],
+    defaultHarness: settings.defaultHarness ?? "",
+    defaultModel: settings.defaultModel ?? "",
+    defaultReasoningEffort: settings.defaultReasoningEffort ?? "",
+    autoApprove: Boolean(settings.autoApprove),
+    autoCompact: settings.autoCompact !== false,
+    followUpMode: settings.followUpMode ?? "steer",
+    favoriteModels: settings.favoriteModels ?? [],
+  });
+}
+
+export interface AgentSettingsSyncDeps {
+  getSettings?: () => LaneSettings;
+  listHarnesses?: () => AcpHarnessInfo[];
+}
+
+function diffCustomHarnessSpecs(
+  previous: Map<string, string>,
+  next: Map<string, string>,
+): Set<string> {
+  const changed = new Set<string>();
+  for (const [id, spec] of previous.entries()) {
+    if (next.get(id) !== spec) changed.add(id);
+  }
+  for (const id of next.keys()) {
+    if (!previous.has(id)) changed.add(id);
+  }
+  return changed;
+}
+
+function evictChangedCustomCatalogs(changedIds: Set<string>): void {
+  if (changedIds.size === 0) return;
+  catalogsByHarness.update((prev) => {
+    const next = { ...prev };
+    for (const id of changedIds) {
+      delete next[id];
+      catalogUpdatedAtByHarness.delete(id);
+      catalogFailedAtByHarness.delete(id);
+      clearCatalogPoll(id);
+    }
+    return next;
+  });
+}
+
+function pickSelectedHarness(
+  registry: AcpHarnessInfo[],
+  selectable: AcpHarnessInfo[],
+  defaultHarness: string,
+  preferred?: AcpHarnessInfo,
+): AcpHarnessInfo | undefined {
+  return (
+    preferred ??
+    selectable.find((e) => e.id === defaultHarness) ??
+    selectable.find((e) => e.available) ??
+    selectable[0] ??
+    registry.find((e) => e.id === defaultHarness) ??
+    registry.find((e) => e.available) ??
+    registry[0]
+  );
+}
+
+function mergeSavedModels(
+  settings: LaneSettings,
+  base: Record<string, string> = {},
+): Record<string, string> {
+  const saved = settings.lastModelsByHarness;
+  return saved && typeof saved === "object" ? { ...base, ...saved } : { ...base };
+}
+
+export function syncAgentSettingsFromDisk(deps?: AgentSettingsSyncDeps): boolean {
+  try {
+    const readSettings = deps?.getSettings ?? nativeGetSettings;
+    const readHarnesses = deps?.listHarnesses ?? nativeAcpListHarnesses;
+    const settings = readSettings();
+    const nextSignature = agentSettingsSignature(settings);
+    if (lastDiskSettingsSignature !== null && nextSignature === lastDiskSettingsSignature) {
+      return false;
+    }
+
+    const nextSpecs = buildCustomHarnessSpecs(settings);
+    const changedCustomIds = diffCustomHarnessSpecs(lastCustomHarnessSpecs, nextSpecs);
+    const registry = buildHarnessRegistry(readHarnesses(), settings);
+    const selectable = registry.filter(isHarnessSelectable);
+    const currentStillSelectable = selectable.some((entry) => entry.id === untracked(acpHarness));
+    const savedByHarness = mergeSavedModels(settings, untracked(lastModelsByHarness));
+    const fallback = currentStillSelectable
+      ? undefined
+      : pickSelectedHarness(registry, selectable, settings.defaultHarness);
+
+    lastDiskSettingsSignature = nextSignature;
+    lastCustomHarnessSpecs = nextSpecs;
+
+    batch(() => {
+      harnessRegistry.set(registry);
+      evictChangedCustomCatalogs(changedCustomIds);
+      favoriteModels.set(Array.isArray(settings.favoriteModels) ? settings.favoriteModels : []);
+      lastModelsByHarness.set(savedByHarness);
+      autoApprove.set(settings.autoApprove);
+      autoCompactEnabled.set(settings.autoCompact !== false);
+      followUpMode.set(settings.followUpMode ?? "steer");
+      if (fallback) {
+        acpHarness.set(fallback.id);
+        agentModelId.set(resolveInitialModel(fallback, undefined, fallback.id, settings, savedByHarness));
+        reasoningEffort.set(settings.defaultReasoningEffort || "default");
+      }
+    });
+    if (changedCustomIds.size > 0) {
+      diskCatalogHydrated = false;
+      hydrateCatalogCache();
+    }
+    return true;
+  } catch (err) {
+    console.warn("Could not sync external agent settings", err);
+    return false;
+  }
+}
+
 export function refreshAgentHarnesses(): AcpHarnessInfo[] {
   try {
-    const registry = nativeAcpListHarnesses();
+    syncAgentSettingsFromDisk();
+    const settings = nativeGetSettings();
+    const registry = buildHarnessRegistry(nativeAcpListHarnesses(), settings);
     harnessRegistry.set(registry);
     return registry;
   } catch (err) {
@@ -467,26 +613,23 @@ function resolveInitialModel(
   return fallback;
 }
 
-export function applyAgentSettings(next?: LaneSettings): void {
+export function applyAgentSettings(next?: LaneSettings, deps?: AgentSettingsSyncDeps): void {
   try {
-    const settings = next ?? nativeGetSettings();
-    const registry = buildHarnessRegistry(nativeAcpListHarnesses(), settings);
+    const readSettings = deps?.getSettings ?? nativeGetSettings;
+    const readHarnesses = deps?.listHarnesses ?? nativeAcpListHarnesses;
+    const settings = next ?? readSettings();
+    // Snapshot what disk currently reports so syncAgentSettingsFromDisk only triggers
+    // when settings.json actually changes externally after this point.
+    const diskSnapshot = next ? readSettings() : settings;
+    lastDiskSettingsSignature = agentSettingsSignature(diskSnapshot);
+    lastCustomHarnessSpecs = buildCustomHarnessSpecs(settings);
+    const registry = buildHarnessRegistry(readHarnesses(), settings);
     harnessRegistry.set(registry);
     const selectable = registry.filter(isHarnessSelectable);
-    const savedByHarness: Record<string, string> =
-      settings.lastModelsByHarness && typeof settings.lastModelsByHarness === "object"
-        ? { ...settings.lastModelsByHarness }
-        : {};
+    const savedByHarness = mergeSavedModels(settings);
     const lastHarnessId = (settings.lastChatHarness ?? "").trim();
     const lastSelectable = lastHarnessId ? selectable.find((e) => e.id === lastHarnessId) : undefined;
-    const selected =
-      lastSelectable ??
-      selectable.find((e) => e.id === settings.defaultHarness) ??
-      selectable.find((e) => e.available) ??
-      selectable[0] ??
-      registry.find((e) => e.id === settings.defaultHarness) ??
-      registry.find((e) => e.available) ??
-      registry[0];
+    const selected = pickSelectedHarness(registry, selectable, settings.defaultHarness, lastSelectable);
 
     settingsGeneration += 1;
     clearAllCatalogPolls();

@@ -547,22 +547,53 @@ export function deleteCanvasPage(slug: string, pageId: string): void {
   }
 }
 
+export function setFramesHidden(slug: string, frameIds: string[], hidden: boolean): void {
+  const entry = projectBySlug(slug);
+  if (!entry || frameIds.length === 0) return;
+  const idSet = new Set(frameIds);
+  const targets = entry.project.frames.filter((f) => idSet.has(f.id));
+  if (targets.length === 0) return;
+  const nextFrames = entry.project.frames.map((f) =>
+    idSet.has(f.id) ? { ...f, hidden } : f,
+  );
+  lastEditMeta = null;
+  if (!commitManifestUpdate(slug, entry.project, touchProject(entry.project, { frames: nextFrames }), true)) return;
+  if (hidden) {
+    const remainingSelected = selectedFrameIds().filter((id) => !idSet.has(id));
+    if (remainingSelected.length !== selectedFrameIds().length) {
+      setSelectedFrameIds(remainingSelected);
+    }
+    const curActive = activeFrameId();
+    if (curActive && idSet.has(curActive)) {
+      const page = targets.find((f) => f.id === curActive)?.page ?? targets[0]?.page;
+      const fallback = nextFrames.find((f) => f.page === page && !f.hidden);
+      setActiveFrameId(fallback?.id ?? null);
+    }
+  }
+}
+
+export function setFramesLocked(slug: string, frameIds: string[], locked: boolean): void {
+  const entry = projectBySlug(slug);
+  if (!entry || frameIds.length === 0) return;
+  const idSet = new Set(frameIds);
+  if (!entry.project.frames.some((f) => idSet.has(f.id))) return;
+  const nextFrames = entry.project.frames.map((f) =>
+    idSet.has(f.id) ? { ...f, locked } : f,
+  );
+  lastEditMeta = null;
+  commitManifestUpdate(slug, entry.project, touchProject(entry.project, { frames: nextFrames }), true);
+}
+
 export function toggleFrameHidden(slug: string, frameId: string): void {
   const frame = projectBySlug(slug)?.project.frames.find((f) => f.id === frameId);
   if (!frame) return;
-  const nextHidden = !frame.hidden;
-  if (!updateFrame(slug, frameId, { hidden: nextHidden }, true)) return;
-  if (nextHidden && activeFrameId() === frameId) {
-    const remaining = (projectBySlug(slug)?.project.frames ?? []).filter(
-      (f) => f.page === frame.page && !f.hidden && f.id !== frameId,
-    );
-    setActiveFrameId(remaining[0]?.id ?? null);
-  }
+  setFramesHidden(slug, [frameId], !frame.hidden);
 }
 
 export function toggleFrameLocked(slug: string, frameId: string): void {
   const frame = projectBySlug(slug)?.project.frames.find((f) => f.id === frameId);
-  if (frame) updateFrame(slug, frameId, { locked: !frame.locked }, true);
+  if (!frame) return;
+  setFramesLocked(slug, [frameId], !frame.locked);
 }
 
 export function deleteFrames(slug: string, frameIds: string[]): void {
